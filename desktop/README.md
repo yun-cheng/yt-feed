@@ -7,10 +7,10 @@ Google sign-in works (Google allows an `http` sign-in only on `localhost`).
 
 Work in progress, in stages:
 
-1. **App shell** (this): the window, the services behind it, a data folder of
-   its own, the menu-bar icon. Runs from the repository.
-2. The player: YouTube's overlays hidden and the volume boost, built in rather
-   than from the extension; sound allowed without a click.
+1. **App shell**: the window, the services behind it, a data folder of its
+   own, the menu-bar icon. Runs from the repository.
+2. **The player**: YouTube's overlays hidden and the volume boost, built in
+   rather than from the extension; sound without a click.
 3. The extension's youtube.com half pointed at the app: `ytfeed://` links, and
    saves reaching the app's backend.
 4. Packaging: a `.dmg` with Python, Meilisearch and the built frontend inside.
@@ -42,6 +42,14 @@ everything else works.
 - **Closing the window** keeps the app in the menu bar, so scans carry on and
   the window comes back at once. **Quit** stops both services first. A process a
   crashed run left behind is stopped on the next launch (its pid is in `run/`).
+- **The player** gets what the extension's player half does in a browser,
+  built in (`player.js`): at launch the app makes a small extension of its own
+  from `extension/embed.css` and `extension/embed-boost.js` (one copy of each,
+  shared with the browser extension) plus the flag that tells the app they're
+  there, and loads it into the window. Electron runs its content scripts as
+  Chrome would, at document start in YouTube's frames. The window also lets a
+  video start with sound without a click, which a browser allows only after
+  one, so a video opened from YouTube doesn't start muted.
 - **Links off the app** (YouTube, a channel's site, Google's sign-in page) open in
   your usual browser.
 
@@ -53,7 +61,7 @@ everything else works.
 |---|---|
 | `data/` | the backend's data folder: the database, downloads, keys, the search index |
 | `logs/` | `backend.log` and `meili.log`, with the previous run's beside each as `.1` |
-| `run/` | pid files while it runs |
+| `run/` | pid files while it runs, and the player extension made at launch |
 | `browser/` | the window's own cookies and caches |
 
 It reads no `.env` and adopts nothing from the repository's `backend/config/`,
@@ -62,10 +70,12 @@ so a copy run from the repository starts as clean as an installed one.
 ## Tests
 
 ```bash
-npm test          # the services: paths, environment, start/stop, stale processes
-npm run smoke     # the real app, in a temp folder on port 47850, window hidden
+npm test          # the services and the built-in player extension
+npm run smoke     # the real app, in a temp folder on port 47850, hidden and muted
 ```
 
-The smoke run checks a first launch (opens on the feed, set up and signed in),
-that closing the window keeps it serving, that Quit stops both services, and that
-a second launch opens onto the same install.
+The smoke run checks a first launch (opens on the feed, set up and signed in), a
+watch page (plays with sound without a click, under the app's own bar with
+YouTube's overlays hidden, and the volume boost answers), that closing the
+window keeps it serving, that Quit stops both services, and that a second launch
+opens onto the same install.

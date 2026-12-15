@@ -12,6 +12,7 @@ const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell,
 const fs = require('node:fs')
 const path = require('node:path')
 const services = require('./services')
+const player = require('./player')
 
 // Everything this app keeps, in one folder: ~/Library/Application Support/YT
 // Feed, or another when asked (a test run, a second profile). Inside it, data/
@@ -46,8 +47,17 @@ function createWindow() {
     title: 'YT Feed',
     show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff',
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: {
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      // A video starts with sound, whether you clicked your way to it or
+      // opened it from YouTube: in a browser, the latter starts muted.
+      // Electron's default today, spelled out so a change of default can't
+      // quietly bring the muted starts back (the smoke run would catch it).
+      autoplayPolicy: 'no-user-gesture-required',
+    },
   })
+  // For test runs: everything plays as usual, and none of it is heard.
+  if (process.env.YTFEED_SILENT) win.webContents.setAudioMuted(true)
   win.once('ready-to-show', () => { if (!process.env.YTFEED_HIDDEN) win.show() })
 
   // Closing hides: the app stays in the menu bar. Quit is what stops it.
@@ -137,13 +147,26 @@ async function claimIfUnclaimed() {
   if (!ok) throw new Error("couldn't set up this copy (see the backend log)")
 }
 
+/** Load the extension's player half (see player.js) before the first page, so
+ *  its content scripts are in place when the app decides how to build players. */
+async function loadPlayerExtension(repoRoot) {
+  const dir = player.buildPlayerExtension({
+    sourceDir: path.join(repoRoot, 'extension'),
+    outDir: path.join(services.layout(HOME).run, 'player-extension'),
+  })
+  await session.defaultSession.extensions.loadExtension(dir)
+}
+
 async function start() {
   limitPermissions()
   createTray()
   createWindow()
   await showStatus('Starting YT Feed…')
   try {
-    const resources = services.devResources(path.resolve(__dirname, '..'))
+    const repoRoot = path.resolve(__dirname, '..')
+    const resources = services.devResources(repoRoot)
+    // Without it the app still works, as it does in a browser with no extension.
+    await loadPlayerExtension(repoRoot).catch((e) => console.error('player extension:', e))
     if (!fs.existsSync(path.join(resources.spaDir, 'index.html'))) {
       throw new Error('The frontend isn\'t built yet: run `npm run build` in frontend/.')
     }

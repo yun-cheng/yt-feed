@@ -19,7 +19,9 @@ const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-smoke-'))
 const port = 47850
 const origin = `http://localhost:${port}`
-const env = { ...process.env, YTFEED_HOME: home, YTFEED_PORT: String(port), YTFEED_HIDDEN: '1' }
+const env = { ...process.env, YTFEED_HOME: home, YTFEED_PORT: String(port), YTFEED_HIDDEN: '1', YTFEED_SILENT: '1' }
+// "Me at the zoo": 19 seconds, embeddable, and not going anywhere.
+const VIDEO = 'jNQXAC9IVRw'
 
 const step = (s) => console.log(`- ${s}`)
 const up = async (url) => { try { return (await fetch(url)).ok } catch { return false } }
@@ -32,6 +34,16 @@ async function launch() {
   return { app, page }
 }
 
+async function youtubeFrame(page, ms = 90000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    const f = page.frames().find((f) => /youtube(-nocookie)?\.com\/embed\//.test(f.url()))
+    if (f) return f
+    await page.waitForTimeout(250)
+  }
+  throw new Error('no YouTube player on the watch page')
+}
+
 async function quit(app) {
   const closed = new Promise((r) => app.process().once('exit', r))
   await app.evaluate(({ app }) => app.quit())
@@ -41,6 +53,37 @@ async function quit(app) {
 try {
   let { app, page } = await launch()
   step('first launch: the window opens on the feed')
+
+  // First, before anything here runs script in the page: Playwright's evaluate
+  // counts as a click, and the point is that nobody clicked. The player decides
+  // muted or not as it's built, so what it decided can be read afterwards.
+  await page.goto(`${origin}/watch/${VIDEO}`)
+  const yt = await youtubeFrame(page)
+  assert.match(await page.evaluate(() => document.querySelector('iframe[src*="/embed/"]').src), /[?&]controls=0/)
+  await yt.waitForSelector('#player-controls', { state: 'attached', timeout: 60000 })
+  await yt.waitForFunction(() => {
+    const v = document.querySelector('video')
+    return v && !v.paused && v.currentTime > 1
+  }, null, { timeout: 60000 })
+  const playing = await yt.evaluate(() => ({
+    muted: document.querySelector('video').muted,
+    overlays: getComputedStyle(document.querySelector('#player-controls')).display,
+  }))
+  assert.deepEqual(playing, { muted: false, overlays: 'none' })
+  step("a watch page plays with sound, under the app's own bar, YouTube's overlays hidden")
+
+  const boost = await page.evaluate(() => new Promise((resolve) => {
+    addEventListener('message', (e) => {
+      if (e.data?.__ytFeed === 'boost' && e.data.op === 'ready') resolve(true)
+    })
+    document.querySelector('iframe[src*="/embed/"]').contentWindow.postMessage({ __ytFeed: 'boost', op: 'ping' }, '*')
+    setTimeout(() => resolve(false), 5000)
+  }))
+  assert.equal(boost, true, 'the boost script answers in the player')
+  step('the volume boost is there')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.ytfeedEmbedClean), '1')
+  await page.goto(origin)
+  await page.getByText('My Feed').first().waitFor()
 
   // A fresh install never connected YouTube; that's not a token gone bad.
   const token = await page.evaluate(() => fetch('/api/youtube-token').then((r) => r.json()))
