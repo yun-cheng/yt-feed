@@ -707,7 +707,10 @@ def youtube_credentials_status(force: bool = False) -> dict[str, Any]:
     """Report whether the YouTube Data API token is usable.
 
     {"ok": True}  — token loads/refreshes fine.
-    {"ok": False, "reason": "..."} — expired/revoked/missing; stats won't update.
+    {"ok": False, "reason": "..."} — expired or revoked; stats won't update.
+    {"ok": None, "reason": "not connected"} — there's no token at all: a fresh
+        install that never connected YouTube, where nothing has gone wrong and
+        the UI shouldn't say it has.
     Cached briefly so calling it repeatedly doesn't spam token refreshes.
     """
     global _cred_check
@@ -717,6 +720,8 @@ def youtube_credentials_status(force: bool = False) -> dict[str, Any]:
     try:
         _get_creds()
         status: dict[str, Any] = {"ok": True, "reason": ""}
+    except FileNotFoundError:
+        status = {"ok": None, "reason": "not connected"}
     except Exception as e:
         status = {"ok": False, "reason": str(e)[:200]}
     _cred_check = (now, status)

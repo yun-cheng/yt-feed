@@ -1,0 +1,89 @@
+// The services behind the window: where they write, how they're started and
+// stopped, and what a run that died leaves for the next one.
+
+const { after, test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const s = require('../services')
+
+const made = []
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-desktop-')); made.push(d); return d }
+after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }) })
+
+test('everything the app writes is under its one folder', () => {
+  assert.deepEqual(s.layout('/h'), { home: '/h', data: '/h/data', logs: '/h/logs', run: '/h/run' })
+})
+
+test('fixed ports, so the extension can find the app; overridable for a second copy', () => {
+  assert.deepEqual(s.ports({}), { app: 47800, meili: 47801 })
+  assert.deepEqual(s.ports({ YTFEED_PORT: '47900' }), { app: 47900, meili: 47901 })
+})
+
+test("the backend writes into the app's data folder and adopts nothing from the repository", () => {
+  const env = s.backendEnv({
+    base: { PATH: '/usr/bin:/bin', OPENROUTER_API_KEY: 'x' },
+    dataDir: '/h/data', spaDir: '/r/frontend/dist', port: 47800, meiliUrl: 'http://127.0.0.1:47801',
+  })
+  assert.equal(env.DATA_DIR, '/h/data')
+  assert.equal(env.SPA_DIR, '/r/frontend/dist')
+  assert.equal(env.APP_ORIGIN, 'http://localhost:47800')
+  assert.equal(env.MEILI_URL, 'http://127.0.0.1:47801')
+  assert.equal(env.SKIP_CONFIG_ADOPTION, '1')
+  // Started from the Finder, PATH has no Homebrew, where ffmpeg lives.
+  assert.deepEqual(env.PATH.split(':'), ['/usr/bin', '/bin', '/opt/homebrew/bin', '/usr/local/bin'])
+})
+
+test('the backend listens on this Mac only, with one worker', () => {
+  const args = s.backendArgs({ backendDir: '/r/backend', port: 47800 })
+  assert.equal(args[args.indexOf('--host') + 1], '127.0.0.1')
+  assert.equal(args[args.indexOf('--workers') + 1], '1')
+  assert.equal(args[args.indexOf('--app-dir') + 1], '/r/backend')
+  assert.equal(s.meiliArgs({ dataDir: '/h/data', port: 47801 })
+    [s.meiliArgs({ dataDir: '/h/data', port: 47801 }).indexOf('--http-addr') + 1], '127.0.0.1:47801')
+})
+
+test('a process a dead run left behind is stopped, a recycled pid is not', () => {
+  const run = tmp()
+  const killed = []
+  const kill = (pid, sig) => killed.push([pid, sig])
+  fs.writeFileSync(path.join(run, 'backend.pid'), '111')
+  assert.equal(s.reapStale(run, 'backend', 'uvicorn', { ps: () => 'python -m uvicorn app.main:app', kill }), true)
+  fs.writeFileSync(path.join(run, 'backend.pid'), '222')
+  assert.equal(s.reapStale(run, 'backend', 'uvicorn', { ps: () => '/Applications/Safari.app', kill }), false)
+  assert.deepEqual(killed, [[111, 'SIGTERM']])
+  assert.equal(fs.existsSync(path.join(run, 'backend.pid')), false)
+})
+
+test('a service logs to its file, keeps the last run, and stops on request', async () => {
+  const home = tmp()
+  const dirs = s.layout(home)
+  fs.mkdirSync(dirs.logs, { recursive: true })
+  fs.writeFileSync(path.join(dirs.logs, 'demo.log'), 'last time\n')
+  const svc = s.startService({
+    name: 'demo', command: process.execPath,
+    args: ['-e', "console.log('hello'); setInterval(() => {}, 1000)"],
+    cwd: home, env: process.env, dirs, marker: 'node',
+  })
+  assert.ok(fs.existsSync(path.join(dirs.run, 'demo.pid')))
+  await new Promise((r) => setTimeout(r, 300))
+  await svc.stop()
+  assert.ok(svc.exited)
+  assert.match(fs.readFileSync(svc.log, 'utf8'), /hello/)
+  assert.equal(fs.readFileSync(`${svc.log}.1`, 'utf8'), 'last time\n')
+  assert.equal(fs.existsSync(path.join(dirs.run, 'demo.pid')), false)
+})
+
+test('waiting gives up the moment the service dies, naming its log', async () => {
+  const dead = { name: 'backend', log: '/h/logs/backend.log', exited: { code: 1 } }
+  await assert.rejects(s.waitUntilUp('http://127.0.0.1:9/', { service: dead, ms: 2000 }),
+    /backend stopped while starting \(see \/h\/logs\/backend\.log\)/)
+})
+
+test('waiting resolves once the address answers', async () => {
+  let calls = 0
+  const fetchImpl = async () => ({ ok: ++calls >= 3 })
+  await s.waitUntilUp('http://x/api/health', { every: 1, fetchImpl })
+  assert.equal(calls, 3)
+})

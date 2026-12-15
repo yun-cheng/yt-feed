@@ -143,3 +143,23 @@ def test_an_entry_with_no_time_falls_back_to_now_rather_than_the_epoch():
     before = datetime.now(timezone.utc)
     at = _publication_time({})
     assert before <= at <= datetime.now(timezone.utc)
+
+
+def test_no_token_at_all_is_not_connected_rather_than_expired(monkeypatch, tmp_path):
+    """A fresh install has never connected YouTube. That isn't a token that
+    died, and the banner that asks you to re-authenticate shouldn't show."""
+    from app import youtube_api
+    monkeypatch.setattr(youtube_api, "_TOKEN_PATHS", [str(tmp_path / "missing.json")])
+    monkeypatch.setattr(youtube_api, "_cred_check", None)
+    assert youtube_api.youtube_credentials_status(force=True) == {"ok": None, "reason": "not connected"}
+
+
+def test_a_token_that_wont_load_is_still_reported(monkeypatch, tmp_path):
+    from app import youtube_api
+
+    def broken():
+        raise RuntimeError("invalid_grant: Token has been expired or revoked.")
+    monkeypatch.setattr(youtube_api, "_get_creds", broken)
+    monkeypatch.setattr(youtube_api, "_cred_check", None)
+    status = youtube_api.youtube_credentials_status(force=True)
+    assert status["ok"] is False and "revoked" in status["reason"]

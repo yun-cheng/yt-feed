@@ -1,0 +1,17 @@
+{
+  "name": "yt-feed-desktop",
+  "productName": "YT Feed",
+  "version": "0.1.0",
+  "private": true,
+  "description": "YT Feed as a Mac app: one window over the app's own backend, run locally.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "smoke": "node smoke/app.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "playwright-core": "^1.63.0"
+  }
+}

@@ -1,0 +1,181 @@
+// YT Feed as a Mac app: one window over the app's own backend, run on this Mac.
+//
+// The window is a browser pointed at http://localhost:<port>, served by the
+// backend this process starts (services.js). Not a file:// page: YouTube's
+// player refuses to load in a page without a real web origin, and the backend
+// already serves the built frontend for the Docker image.
+//
+// Closing the window keeps the app running in the menu bar, so the scans carry
+// on and the window comes back instantly; Quit stops everything.
+
+const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell, session } = require('electron')
+const fs = require('node:fs')
+const path = require('node:path')
+const services = require('./services')
+
+// Everything this app keeps, in one folder: ~/Library/Application Support/YT
+// Feed, or another when asked (a test run, a second profile). Inside it, data/
+// is the backend's (the database, downloads, keys), logs/ and run/ are the
+// services', and browser/ is the window's own cookies and caches, set before
+// anything reads it so they move with the rest.
+const HOME = process.env.YTFEED_HOME
+  ? path.resolve(process.env.YTFEED_HOME)
+  : path.join(app.getPath('appData'), 'YT Feed')
+app.setPath('userData', path.join(HOME, 'browser'))
+
+let win = null
+let tray = null
+let running = null       // what services.startAll returned
+let quitting = false
+let stopped = false
+
+function appOrigin() {
+  return running ? running.url : `http://localhost:${services.ports().app}`
+}
+
+function isAppUrl(url) {
+  try { return new URL(url).origin === new URL(appOrigin()).origin } catch { return false }
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 720,
+    minHeight: 480,
+    title: 'YT Feed',
+    show: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff',
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+  })
+  win.once('ready-to-show', () => { if (!process.env.YTFEED_HIDDEN) win.show() })
+
+  // Closing hides: the app stays in the menu bar. Quit is what stops it.
+  win.on('close', (e) => {
+    if (!quitting) { e.preventDefault(); win.hide() }
+  })
+  win.on('closed', () => { win = null })
+
+  const wc = win.webContents
+  // Links off the app open in the browser you use, not in here: YouTube itself,
+  // a channel's site, Google's sign-in (which refuses embedded browsers anyway).
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isAppUrl(url)) return { action: 'allow' }
+    void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  const keepInside = (e, url) => {
+    if (url.startsWith('file:') || isAppUrl(url)) return
+    e.preventDefault()
+    void shell.openExternal(url)
+  }
+  wc.on('will-navigate', keepInside)
+  wc.on('will-redirect', keepInside)
+  return win
+}
+
+function showWindow() {
+  if (!win) {
+    createWindow()
+    if (running) void win.loadURL(running.url)
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+function showStatus(message, detail = '') {
+  if (!win) createWindow()
+  return win.loadFile(path.join(__dirname, 'status.html'), { query: { message, detail } })
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'trayTemplate.png'))
+  icon.setTemplateImage(true)
+  tray = new Tray(icon)
+  tray.setToolTip('YT Feed')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open YT Feed', click: showWindow },
+    { type: 'separator' },
+    { label: 'Show Data Folder', click: () => void shell.openPath(HOME) },
+    { label: 'Show Logs', click: () => void shell.openPath(services.layout(HOME).logs) },
+    { type: 'separator' },
+    { label: 'Quit YT Feed', accelerator: 'Command+Q', click: () => app.quit() },
+  ]))
+}
+
+/** Permissions the page asks for: the app's own pages get what they ask (it is
+ *  this app), anything else only fullscreen, which the YouTube player needs. */
+function limitPermissions() {
+  const allowed = (permission, url) => isAppUrl(url) || permission === 'fullscreen'
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(allowed(permission, details.requestingUrl || wc.getURL()))
+  })
+  session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => allowed(permission, origin))
+}
+
+/** Make whoever opened the app its owner, on the first launch.
+ *
+ *  A fresh install is unclaimed, and the backend's way in is the setup token it
+ *  writes into the data folder, meant for the person who started it. Here that
+ *  person is whoever opened the app, and the backend listens on 127.0.0.1 only,
+ *  so the app presents the token itself. From inside the window, so the session
+ *  cookie the claim sets lands in the window's own browser. */
+async function claimIfUnclaimed() {
+  const status = await (await fetch(`${running.url}/api/setup/status`)).json()
+  if (status.claimed) return
+  const token = fs.readFileSync(path.join(running.dirs.data, 'setup-token'), 'utf8').trim()
+  // Any same-origin page will do to send it from; this one renders nothing.
+  await win.loadURL(`${running.url}/api/health`)
+  const ok = await win.webContents.executeJavaScript(`
+    fetch('/api/setup/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(${JSON.stringify({ token })}),
+    }).then((r) => r.ok)
+  `)
+  if (!ok) throw new Error("couldn't set up this copy (see the backend log)")
+}
+
+async function start() {
+  limitPermissions()
+  createTray()
+  createWindow()
+  await showStatus('Starting YT Feed…')
+  try {
+    const resources = services.devResources(path.resolve(__dirname, '..'))
+    if (!fs.existsSync(path.join(resources.spaDir, 'index.html'))) {
+      throw new Error('The frontend isn\'t built yet: run `npm run build` in frontend/.')
+    }
+    running = await services.startAll({ home: HOME, resources })
+    running.backend.child.on('exit', () => {
+      if (!quitting) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`)
+    })
+    await claimIfUnclaimed()
+    await win.loadURL(running.url)
+  } catch (e) {
+    await showStatus("YT Feed couldn't start.", String(e && e.message ? e.message : e))
+  }
+}
+
+if (!app.requestSingleInstanceLock()) {
+  // Opened twice: the first copy brings its window forward (second-instance).
+  app.quit()
+} else {
+  app.setName('YT Feed')
+  app.on('second-instance', showWindow)
+  app.on('activate', showWindow)       // the Dock icon
+  app.on('window-all-closed', () => { /* stay in the menu bar */ })
+  app.on('before-quit', (e) => {
+    quitting = true
+    if (stopped || !running) return
+    // Stop the services first: a backend killed mid-write is how SQLite files
+    // get hurt, and orphans would hold the ports against the next launch.
+    e.preventDefault()
+    running.stop().finally(() => { stopped = true; app.quit() })
+  })
+  app.whenReady().then(start).catch((e) => {
+    dialog.showErrorBox("YT Feed couldn't start", String(e))
+    app.quit()
+  })
+}
