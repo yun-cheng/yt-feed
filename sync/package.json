@@ -1,0 +1,16 @@
+{
+  "name": "yt-feed-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keeps YT Feed's own data the same on each of your Macs: a Cloudflare Worker and its D1 database.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev --local",
+    "deploy": "wrangler deploy",
+    "account": "node scripts/new-account.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

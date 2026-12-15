@@ -129,6 +129,11 @@ class Settings(BaseSettings):
     # so a Mac without Homebrew's deno gets every format too.
     ytdlp_node_path: str = ""
 
+    # Sync with your other Macs (app/sync.py). Normally set in Settings →
+    # Connections; these are the bootstrap defaults, as for the other keys.
+    sync_url: str = ""
+    sync_key: str = ""
+
     model_config = {"env_file": ".env", "extra": "ignore"}
 
     @model_validator(mode="after")

@@ -196,6 +196,39 @@ SPEC: tuple[Spec, ...] = (
         group="Connections",
     ),
     Spec(
+        key="sync_url",
+        # A secret field for its shape (a long value on its own line), not
+        # because the address is one.
+        type="secret",
+        default=lambda: "",
+        scope="app",
+        placeholder="https://ytfeed-sync.<you>.workers.dev",
+        label="Sync server",
+        description=(
+            "Keeps your library, history, notes, playlists, Ask answers and "
+            "translations the same on each of your Macs. The address of your "
+            "sync server (sync/README.md says how to set one up). Each Mac still "
+            "scans YouTube itself and works offline."
+        ),
+        group="Connections",
+    ),
+    Spec(
+        key="sync_key",
+        type="secret",
+        default=lambda: "",
+        scope="app",
+        testable=True,
+        status="/api/sync/status",
+        placeholder="ytf_…",
+        label="Sync key",
+        description=(
+            "Your account on the sync server, the same on each of your Macs. "
+            "Whoever has it can read and change everything that syncs, so treat "
+            "it like a password."
+        ),
+        group="Connections",
+    ),
+    Spec(
         key="theme",
         type="choice",
         # Applied by the frontend's lib/theme.ts, which also keeps a copy in the

@@ -39,6 +39,8 @@ _ENV_FIELD = {
     "google_client_secret": "google_client_secret",
     "meili_master_key": "meili_master_key",
     "youtube_proxy": "youtube_proxy",
+    "sync_url": "sync_url",
+    "sync_key": "sync_key",
 }
 
 _stored: dict[str, str] | None = None

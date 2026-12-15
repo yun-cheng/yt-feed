@@ -348,6 +348,7 @@ async def test_the_page_is_told_which_switches_are_everyones(client, pair):
                     "openrouter_api_key": "app", "google_client_id": "app",
                     "google_client_secret": "app", "youtube_cookies": "app",
                     "youtube_proxy": "app", "meili_master_key": "app",
+                    "sync_url": "app", "sync_key": "app",
                     "archive_fill_enabled": "app",
                     # Everything a person can have an opinion about.
                     "youtube_history_sync": "user",

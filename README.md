@@ -204,6 +204,10 @@ needed, and the browser extension opens videos in it. Each person runs their own
 copy with their own feed. To build the `.dmg`, install it, and bring existing
 data over, see [desktop/README.md](desktop/README.md).
 
+With more than one Mac, [sync/](sync/README.md) keeps your library, history,
+notes and playlists the same on each, through a small server on Cloudflare's
+free plan.
+
 ## Deploy it yourself
 
 ```bash

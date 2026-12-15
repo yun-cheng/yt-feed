@@ -1,0 +1,12 @@
+# The sync server. `npm run deploy` puts it on your Cloudflare account; see
+# README.md for the one-time setup (the D1 database and its id below).
+name = "ytfeed-sync"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ytfeed-sync"
+# Copy this file to wrangler.toml and put in the id `npx wrangler d1 create
+# ytfeed-sync` prints (README.md, step 2). wrangler.toml stays out of git.
+database_id = "00000000-0000-0000-0000-000000000000"

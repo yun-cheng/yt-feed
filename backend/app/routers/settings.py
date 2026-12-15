@@ -53,6 +53,9 @@ async def write_settings(
         raise HTTPException(400, str(e)) from None
     except PermissionError as e:
         raise HTTPException(401, str(e)) from None
+    if {"sync_url", "sync_key"} & set(body.values):
+        from app import sync
+        sync.wake()
     return {"settings": app_settings.described(), "values": values}
 
 
@@ -112,7 +115,27 @@ async def _test_meili() -> tuple[bool, str]:
     return True, "Search is connected."
 
 
-_TESTS = {"openrouter_api_key": _test_openrouter, "meili_master_key": _test_meili}
+async def _test_sync() -> tuple[bool, str]:
+    from app import sync
+
+    cfg = sync.configured()
+    if not cfg:
+        return False, "Set the sync server's address too."
+    try:
+        async with httpx.AsyncClient(base_url=cfg[0], timeout=10,
+                                     headers={"Authorization": f"Bearer {cfg[1]}"}) as c:
+            r = await c.get("/v1/me")
+    except httpx.HTTPError as e:
+        return False, f"Couldn't reach the sync server: {type(e).__name__}"
+    if r.status_code == 401:
+        return False, "The sync server doesn't know this key."
+    if r.status_code != 200:
+        return False, f"The sync server answered {r.status_code}."
+    name = r.json().get("name") or "your account"
+    return True, f"Connected as {name}."
+
+
+_TESTS = {"openrouter_api_key": _test_openrouter, "meili_master_key": _test_meili, "sync_key": _test_sync}
 
 
 @router.post("/test/{key}")

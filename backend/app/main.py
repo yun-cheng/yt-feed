@@ -21,6 +21,7 @@ from app.routers import search as search_router
 from app.routers import settings as settings_router
 from app.routers import setup as setup_router
 from app.routers import watch_later as watch_later_router
+from app.routers import sync as sync_router
 from app.routers import playlists as playlists_router
 from app.auth_google import router as auth_router
 from app.routers.tags import router as tags_router
@@ -63,15 +64,25 @@ async def lifespan(app: FastAPI):
     # manual /api/refresh) are skipped rather than piling up.
     scheduler = asyncio.create_task(_scheduler_loop())
     resyncer = asyncio.create_task(_resync_loop())
+    # Sync with your other Macs, when it's set up (app/sync.py).
+    from app import sync
+    syncer = asyncio.create_task(sync.loop())
     try:
         yield
     finally:
-        for task in (scheduler, resyncer):
+        for task in (scheduler, resyncer, syncer):
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
+        # What changed since the last round goes before the app stops, so the
+        # other Mac has it even if this one stays closed for a week.
+        if sync.configured():
+            try:
+                await asyncio.wait_for(asyncio.to_thread(sync.sync_now, True), timeout=4)
+            except Exception as e:  # noqa: BLE001 — never hold up shutdown
+                print(f"[sync] on the way out: {e}", flush=True)
 
 
 async def _scheduler_loop():
@@ -252,6 +263,7 @@ app.add_middleware(
 )
 
 app.include_router(people.router, prefix="/api")
+app.include_router(sync_router.router, prefix="/api")
 app.include_router(feed.router, prefix="/api")
 app.include_router(channels.router, prefix="/api")
 app.include_router(downloads.router, prefix="/api")
