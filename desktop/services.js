@@ -46,14 +46,28 @@ function findExecutable(name, candidates = [], envPath = process.env.PATH || '')
 }
 
 /** What the app runs, in development: the repository's own backend, its
- *  virtualenv, the built frontend, and the pinned Meilisearch if there is one.
- *  The packaged app carries its own copies (stage 4). */
+ *  virtualenv, the built frontend, and the pinned Meilisearch if there is one. */
 function devResources(repoRoot, envPath) {
   return {
     python: path.join(repoRoot, 'backend', '.venv', 'bin', 'python'),
     backendDir: path.join(repoRoot, 'backend'),
     spaDir: path.join(repoRoot, 'frontend', 'dist'),
     meili: findExecutable('meilisearch', [path.join(repoRoot, 'bin', 'meilisearch')], envPath),
+    extensionDir: path.join(repoRoot, 'extension'),
+    packaged: false,
+  }
+}
+
+/** What the packaged app runs: its own copies, in Contents/Resources (laid out
+ *  by scripts/build-resources.mjs). */
+function packagedResources(resourcesDir) {
+  return {
+    python: path.join(resourcesDir, 'python', 'bin', 'python3'),
+    backendDir: path.join(resourcesDir, 'backend'),
+    spaDir: path.join(resourcesDir, 'frontend'),
+    meili: path.join(resourcesDir, 'meilisearch'),
+    extensionDir: path.join(resourcesDir, 'extension'),
+    packaged: true,
   }
 }
 
@@ -61,7 +75,20 @@ function devResources(repoRoot, envPath) {
  *  no `.env` (it runs from the data folder, where there is none) and adopts
  *  nothing from the repository's own `backend/config/`, so a copy run from the
  *  repository starts as clean as one installed from a disk image. */
-function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl }) {
+/** A `node` for yt-dlp to run YouTube's challenge scripts with: the app's own
+ *  binary, which Electron runs as plain Node when ELECTRON_RUN_AS_NODE is set.
+ *  So a Mac without Homebrew's deno still gets every format. A script rather
+ *  than the binary itself, because yt-dlp takes a path and can't set the
+ *  variable. */
+function writeNodeShim(runDir, execPath) {
+  fs.mkdirSync(runDir, { recursive: true })
+  const file = path.join(runDir, 'node')
+  const quoted = `'${execPath.replaceAll("'", "'\\''")}'`
+  fs.writeFileSync(file, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quoted} "$@"\n`, { mode: 0o755 })
+  return file
+}
+
+function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodePath = '' }) {
   const extraPath = ['/opt/homebrew/bin', '/usr/local/bin']  // ffmpeg, for now
   const pathList = [...(base.PATH || '').split(':').filter(Boolean)]
   for (const p of extraPath) if (!pathList.includes(p)) pathList.push(p)
@@ -78,12 +105,18 @@ function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl }) {
     PYTHONUNBUFFERED: '1',
     // Said in /api/health, so the browser extension opens videos here.
     YTFEED_DESKTOP: '1',
+    ...(nodePath ? { YTDLP_NODE_PATH: nodePath } : {}),
   }
 }
 
-function backendArgs({ backendDir, port }) {
+function backendArgs({ backendDir, port, packaged = false }) {
+  // The packaged app's Python is its own, so nothing of this Mac's Python
+  // setup may reach it (-I: no PYTHONPATH, no user site-packages), and it
+  // writes no bytecode into the app (-B), which would break the app's
+  // signature; the build compiled it all already. -u: -I drops PYTHONUNBUFFERED.
+  const python = packaged ? ['-I', '-B', '-u'] : []
   // One worker: the scan scheduler lives in the process (see the Dockerfile).
-  return ['-m', 'uvicorn', 'app.main:app', '--app-dir', backendDir,
+  return [...python, '-m', 'uvicorn', 'app.main:app', '--app-dir', backendDir,
     '--host', '127.0.0.1', '--port', String(port), '--workers', '1',
     '--timeout-graceful-shutdown', '5']
 }
@@ -169,7 +202,7 @@ async function waitUntilUp(url, { service, ms = 60000, every = 200, fetchImpl = 
 /** Start both, Meilisearch first so the backend's startup reindex finds it.
  *  Search is optional: without the binary, or if it won't come up, the app
  *  still starts and search returns nothing. */
-async function startAll({ home, resources, env = process.env }) {
+async function startAll({ home, resources, env = process.env, execPath = null }) {
   const dirs = layout(home)
   fs.mkdirSync(dirs.data, { recursive: true })
   const p = ports(env)
@@ -191,9 +224,12 @@ async function startAll({ home, resources, env = process.env }) {
 
   const backend = startService({
     name: 'backend', command: resources.python,
-    args: backendArgs({ backendDir: resources.backendDir, port: p.app }),
+    args: backendArgs({ backendDir: resources.backendDir, port: p.app, packaged: resources.packaged }),
     cwd: dirs.data,
-    env: backendEnv({ base: env, dataDir: dirs.data, spaDir: resources.spaDir, port: p.app, meiliUrl }),
+    env: backendEnv({
+      base: env, dataDir: dirs.data, spaDir: resources.spaDir, port: p.app, meiliUrl,
+      nodePath: execPath ? writeNodeShim(dirs.run, execPath) : '',
+    }),
     dirs, marker: 'uvicorn',
   })
   started.push(backend)
@@ -211,6 +247,6 @@ async function startAll({ home, resources, env = process.env }) {
 }
 
 module.exports = {
-  DEFAULT_PORT, layout, ports, findExecutable, devResources, backendEnv, backendArgs,
-  meiliArgs, reapStale, startService, waitUntilUp, startAll,
+  DEFAULT_PORT, layout, ports, findExecutable, devResources, packagedResources, backendEnv, backendArgs,
+  meiliArgs, writeNodeShim, reapStale, startService, waitUntilUp, startAll,
 }

@@ -4,12 +4,15 @@
 // second launch finds the first one's data.
 //
 //   npm run smoke            (the frontend must be built: npm run build in frontend/)
+//   npm run smoke:packaged   the built YT Feed.app instead (npm run dist first),
+//                            plus a ytfeed:// link sent through macOS itself
 //
 // Nothing here touches a real install: the home is a temp folder, and the
 // window stays hidden.
 
 import { _electron as electron } from 'playwright-core'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,8 +29,14 @@ const VIDEO = 'jNQXAC9IVRw'
 const step = (s) => console.log(`- ${s}`)
 const up = async (url) => { try { return (await fetch(url)).ok } catch { return false } }
 
+const PACKAGED = process.argv.includes('--packaged')
+const APP_BUNDLE = path.join(desktop, 'dist', 'mac-arm64', 'YT Feed.app')
+const RESOURCES = path.join(APP_BUNDLE, 'Contents', 'Resources')
+
 async function launch() {
-  const app = await electron.launch({ args: [desktop], env })
+  const app = await electron.launch(PACKAGED
+    ? { executablePath: path.join(APP_BUNDLE, 'Contents', 'MacOS', 'YT Feed'), args: [], env }
+    : { args: [desktop], env })
   const page = await app.firstWindow()
   await page.waitForURL((u) => u.href.startsWith(origin) && !u.pathname.startsWith('/api'), { timeout: 120000 })
   await page.getByText('My Feed').first().waitFor({ timeout: 30000 })
@@ -131,6 +140,26 @@ try {
   await page.waitForTimeout(500)
   assert.equal(new URL(page.url()).pathname, `/watch/${VIDEO}`, 'a link that names no video goes nowhere')
   step('a ytfeed:// link opens its video; one that names none is ignored')
+
+  // yt-dlp's JavaScript runtime: the app's own binary, run as Node.
+  assert.equal(execFileSync(path.join(home, 'run', 'node'), ['-p', '6 * 7'], { encoding: 'utf8' }).trim(), '42')
+  step("yt-dlp gets the app's own Node for YouTube's challenge")
+
+  if (PACKAGED) {
+    // What it runs is its own: the bundled Python and Meilisearch.
+    const commandOf = (name) => execFileSync('ps', ['-o', 'command=', '-p',
+      fs.readFileSync(path.join(home, 'run', `${name}.pid`), 'utf8').trim()], { encoding: 'utf8' })
+    assert.ok(commandOf('backend').startsWith(path.join(RESOURCES, 'python', 'bin', 'python3') + ' -I -B -u'))
+    assert.ok(commandOf('meili').startsWith(path.join(RESOURCES, 'meilisearch')))
+    step('it runs its own Python and Meilisearch')
+
+    // The way Chrome hands one over: macOS finds the app that declares the
+    // scheme, and this one is running, so the link comes to it.
+    await page.goto(origin)
+    execFileSync('open', [`ytfeed://watch/${VIDEO}?t=3`])
+    await page.waitForURL((u) => u.pathname === `/watch/${VIDEO}`, { timeout: 30000 })
+    step('macOS hands a ytfeed:// link to the running app')
+  }
   await quit(app)
   console.log('ok')
 } finally {

@@ -6,6 +6,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { execFileSync } = require('node:child_process')
 const s = require('../services')
 
 const made = []
@@ -43,6 +44,31 @@ test('the backend listens on this Mac only, with one worker', () => {
   assert.equal(args[args.indexOf('--app-dir') + 1], '/r/backend')
   assert.equal(s.meiliArgs({ dataDir: '/h/data', port: 47801 })
     [s.meiliArgs({ dataDir: '/h/data', port: 47801 }).indexOf('--http-addr') + 1], '127.0.0.1:47801')
+})
+
+test("the packaged app runs its own copies, and its Python ignores this Mac's", () => {
+  const r = s.packagedResources('/A/YT Feed.app/Contents/Resources')
+  assert.equal(r.python, '/A/YT Feed.app/Contents/Resources/python/bin/python3')
+  assert.equal(r.spaDir, '/A/YT Feed.app/Contents/Resources/frontend')
+  assert.equal(r.meili, '/A/YT Feed.app/Contents/Resources/meilisearch')
+  assert.equal(r.extensionDir, '/A/YT Feed.app/Contents/Resources/extension')
+  const args = s.backendArgs({ backendDir: r.backendDir, port: 47800, packaged: r.packaged })
+  assert.deepEqual(args.slice(0, 4), ['-I', '-B', '-u', '-m'])
+  // In development it's the repository's virtualenv, as it is.
+  assert.equal(s.backendArgs({ backendDir: '/r/backend', port: 47800 })[0], '-m')
+})
+
+test("yt-dlp's node is the app itself, run as Node", () => {
+  // This Node stands in for the app's binary, at a path with a space and a
+  // quote in it, as "YT Feed.app" and a home folder can have.
+  const dir = path.join(tmp(), "it's here")
+  fs.mkdirSync(dir)
+  fs.symlinkSync(process.execPath, path.join(dir, 'YT Feed'))
+  const shim = s.writeNodeShim(path.join(dir, 'run'), path.join(dir, 'YT Feed'))
+  const out = execFileSync(shim, ['-e', 'console.log(process.env.ELECTRON_RUN_AS_NODE, 6 * 7)'], { encoding: 'utf8' })
+  assert.equal(out.trim(), '1 42')
+  assert.equal(s.backendEnv({ base: {}, dataDir: '/d', spaDir: '/s', port: 1, meiliUrl: 'm', nodePath: shim }).YTDLP_NODE_PATH, shim)
+  assert.equal(s.backendEnv({ base: {}, dataDir: '/d', spaDir: '/s', port: 1, meiliUrl: 'm' }).YTDLP_NODE_PATH, undefined)
 })
 
 test('a process a dead run left behind is stopped, a recycled pid is not', () => {

@@ -124,6 +124,11 @@ class Settings(BaseSettings):
     # a ytfeed:// link, bringing the app forward, rather than in a browser tab.
     ytfeed_desktop: bool = False
 
+    # A Node to run yt-dlp's challenge scripts with, beside the deno it looks
+    # for by default. The Mac app sets it to its own (Electron runs as Node),
+    # so a Mac without Homebrew's deno gets every format too.
+    ytdlp_node_path: str = ""
+
     model_config = {"env_file": ".env", "extra": "ignore"}
 
     @model_validator(mode="after")

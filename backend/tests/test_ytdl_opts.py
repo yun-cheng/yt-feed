@@ -207,3 +207,20 @@ async def test_the_status_endpoint_shapes_it_for_the_settings_page(client):
 
     assert r.status_code == 200
     assert isinstance(r.json()["text"], str) and r.json()["text"]
+
+
+# ── The JavaScript runtime ───────────────────────────────────────────
+
+
+def test_left_alone_yt_dlp_looks_for_deno_itself():
+    assert "js_runtimes" not in ytdl.opts()
+
+
+def test_the_mac_apps_node_is_offered_after_deno(monkeypatch):
+    monkeypatch.setattr(env_settings, "ytdlp_node_path", "/A/YT Feed.app/run/node")
+    assert ytdl.opts()["js_runtimes"] == {"deno": {}, "node": {"path": "/A/YT Feed.app/run/node"}}
+
+
+def test_the_challenge_scripts_are_installed():
+    """Without them the challenge fails whatever runtime is there to run them."""
+    import yt_dlp_ejs  # noqa: F401

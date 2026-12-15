@@ -16,6 +16,10 @@ pyyaml>=6.0
 # `visionos` client this version picks instead. Extraction (titles, captions,
 # storyboards) went on working, which is why it took a caption job to notice.
 yt-dlp>=2026.08.19
+# The scripts yt-dlp runs to answer YouTube's player challenge. Without them the
+# challenge fails and formats go missing, even with a JavaScript runtime there
+# to run them: deno from Homebrew, or the Mac app's own (YTDLP_NODE_PATH).
+yt-dlp-ejs>=0.9.0
 # SessionMiddleware signs the sign-in cookie with it
 itsdangerous>=2.2.0
 

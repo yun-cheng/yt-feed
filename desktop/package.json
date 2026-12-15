@@ -8,10 +8,69 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "smoke": "node smoke/app.mjs"
+    "smoke": "node smoke/app.mjs",
+    "resources": "node scripts/build-resources.mjs",
+    "dist": "node scripts/build-resources.mjs && electron-builder --mac --arm64",
+    "smoke:packaged": "node smoke/app.mjs --packaged"
   },
   "devDependencies": {
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "playwright-core": "^1.63.0"
+  },
+  "build": {
+    "appId": "app.ytfeed.desktop",
+    "productName": "YT Feed",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "services.js",
+      "player.js",
+      "links.js",
+      "status.html",
+      "assets/tray*.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/resources",
+        "to": "."
+      }
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "dir",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "category": "public.app-category.entertainment",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "13.0",
+      "protocols": [
+        {
+          "name": "YT Feed link",
+          "schemes": [
+            "ytfeed"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "YT Feed"
+    }
   }
 }

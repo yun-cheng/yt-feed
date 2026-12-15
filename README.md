@@ -196,6 +196,14 @@ Investigations that shaped a decision, kept so it isn't relitigated:
   why watch history travels YouTube → app and never back, with the four routes
   that were measured and what each one hit.
 
+## As a Mac app
+
+`desktop/` builds **YT Feed.app**: the whole app in one window, with its own
+backend and search running on your Mac. No server, Docker or Python setup is
+needed, and the browser extension opens videos in it. Each person runs their own
+copy with their own feed. To build the `.dmg`, install it, and bring existing
+data over, see [desktop/README.md](desktop/README.md).
+
 ## Deploy it yourself
 
 ```bash

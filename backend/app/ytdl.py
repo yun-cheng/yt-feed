@@ -31,6 +31,7 @@ import time
 from typing import Any
 
 from app import runtime_config
+from app.config import settings
 
 # What YouTube says when it wants a signed-in session. Matched on so that the one
 # failure with a known remedy can be reported as itself rather than as "extraction
@@ -130,6 +131,9 @@ def opts(**extra: Any) -> dict[str, Any]:
     proxy = runtime_config.youtube_proxy()
     if proxy:
         out["proxy"] = proxy
+    if settings.ytdlp_node_path:
+        # deno first, as yt-dlp would on its own, then the Node we were given.
+        out["js_runtimes"] = {"deno": {}, "node": {"path": settings.ytdlp_node_path}}
     out.update(extra)
     return out
 

@@ -5,7 +5,7 @@ running behind it on this Mac. Each person runs their own copy with their own
 feed, so there is no server to keep online, YouTube sees a home connection, and
 Google sign-in works (Google allows an `http` sign-in only on `localhost`).
 
-Work in progress, in stages:
+Built in stages, all four done:
 
 1. **App shell**: the window, the services behind it, a data folder of its
    own, the menu-bar icon. Runs from the repository.
@@ -13,9 +13,78 @@ Work in progress, in stages:
    rather than from the extension; sound without a click.
 3. **The extension**: its youtube.com buttons reach the app, and "open in YT
    Feed" opens videos in it through `ytfeed://` links.
-4. Packaging: a `.dmg` with Python, Meilisearch and the built frontend inside.
+4. **Packaging**: `YT Feed.app` in a `.dmg`, with its own Python, Meilisearch
+   and frontend inside; nothing to install first.
 
-## Running it
+## Building the app
+
+```bash
+cd desktop && npm install
+npm run dist
+```
+
+That leaves `dist/YT Feed-<version>-arm64.dmg` (about 270MB, Apple Silicon only)
+and the app itself in `dist/mac-arm64/`. `scripts/build-resources.mjs` gathers
+what goes inside, into `build/resources/`:
+
+- **Python**: a standalone build from `python-build-standalone`, with the
+  backend's `requirements.txt` installed, less `google-api-python-client`, which
+  only a maintenance script in `backend/scripts/` uses. Speech-to-text (mlx,
+  torch) isn't part of `requirements.txt`, so the app doesn't transcribe.
+- **Meilisearch**, the official release.
+- **The backend** (`backend/app`), **the frontend** (built fresh), and the
+  player half of the extension.
+
+Python and Meilisearch are downloaded once into `build/cache/`, pinned to a
+version, and refused if their checksum isn't the one their GitHub release
+publishes. To move to newer ones, change `PYTHON` / `MEILI` at the top of the
+script.
+
+## Installing it
+
+Open the `.dmg` and drag **YT Feed** to Applications. Then install the browser
+extension as `extension/README.md` describes. With the app running, its buttons
+on youtube.com reach the app with nothing to set up, and "open in YT Feed"
+opens videos in it. Chrome asks once whether youtube.com may open YT Feed.
+
+**The first time it opens**, macOS says it can't check the app for malicious
+software. That's because the app is signed only *ad hoc*, not with an Apple
+Developer ID, and isn't notarized; that needs a paid Apple Developer account. On
+your own Mac, an app you built yourself opens without the warning. A copy
+someone downloads needs **System Settings → Privacy & Security → Open Anyway**,
+once.
+
+**Optional, from Homebrew:** `ffmpeg` (`brew install ffmpeg`). Downloads need it
+to join YouTube's separate video and audio into one file (without it, a download
+falls back to the best single file, usually lower quality), and local folders
+use it for poster frames. The app finds Homebrew's copy itself. YouTube's
+player challenge needs a JavaScript runtime, and the app provides its own: it
+runs its own binary as Node, so Homebrew's `deno` isn't needed.
+
+**Keys.** The app reads no `.env`. The OpenRouter key (translation) and a
+Google OAuth client (importing subscriptions) go in **Settings → Connections**.
+
+## Bringing your data over
+
+To move from the app run from the repository (or another Mac's data folder)
+into the Mac app:
+
+```bash
+cd desktop
+node scripts/import-data.mjs            # the repository's data/
+node scripts/import-data.mjs /path/to/data
+```
+
+Quit the Mac app first. The import refuses to run while the app is running, or
+to overwrite data the app already has. It copies and never moves: the database
+(through SQLite's backup, so the old app may still be running), the session key,
+`config/` (the YouTube sign-in is in there), downloads, chat replays and poster
+frames. It doesn't copy the search index, because the app rebuilds that from the
+database on its next start (about 10 seconds for 190,000 videos). It also lists
+the key names your `backend/.env` sets, as a reminder of what to enter in
+Settings. With one account, the window is that account without signing in.
+
+## Running it from the repository
 
 ```bash
 cd frontend && npm run build      # the window shows the built frontend
@@ -54,10 +123,16 @@ everything else works.
   (`links.js`): `ytfeed://watch/<id>?t=<seconds>` brings the window forward on
   that video, and one that starts the app waits for it. A link can only name a
   watch page. macOS routes the scheme only to an app whose Info.plist declares
-  it, so from the browser this works once the app is packaged (stage 4); the
-  smoke run sends the same event directly. The backend runs with
+  it, so from the browser this works in the packaged app, not `npm start`. The backend runs with
   `YTFEED_DESKTOP=1`, which its `/api/health` reports, and that is how the
   extension tells the Mac app from the app in a browser tab.
+- **YouTube's player challenge** needs yt-dlp to run a script, which needs a
+  JavaScript runtime. The app writes `run/node`, a shim that runs the app's own
+  binary as Node (`ELECTRON_RUN_AS_NODE`), and hands it to the backend as
+  `YTDLP_NODE_PATH`. Homebrew's `deno` is still tried first if it's there.
+- **The packaged Python** runs with `-I -B`: nothing from this Mac's own Python
+  setup reaches it, and it writes no bytecode into the app, which would break
+  the signature. The build compiled everything already.
 - **Links off the app** (YouTube, a channel's site, Google's sign-in page) open in
   your usual browser.
 
@@ -80,11 +155,14 @@ so a copy run from the repository starts as clean as an installed one.
 ```bash
 npm test          # the services and the built-in player extension
 npm run smoke     # the real app, in a temp folder on port 47850, hidden and muted
+npm run smoke:packaged   # the same, against dist/mac-arm64/YT Feed.app (npm run dist first)
 ```
 
 The smoke run checks a first launch (opens on the feed, set up and signed in), a
 watch page (plays with sound without a click, under the app's own bar with
 YouTube's overlays hidden, and the volume boost answers), that closing the
 window keeps it serving, that Quit stops both services, that a second launch
-opens onto the same install, and that a `ytfeed://` link opens its video while
-one naming none goes nowhere.
+opens onto the same install, that a `ytfeed://` link opens its video while one
+naming none goes nowhere, and that yt-dlp's Node shim runs. Against the packaged
+app it also checks that the backend and search are the app's own copies, and
+sends a `ytfeed://` link through macOS itself (`open`), the way Chrome does.

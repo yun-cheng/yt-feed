@@ -167,9 +167,9 @@ async function claimIfUnclaimed() {
 
 /** Load the extension's player half (see player.js) before the first page, so
  *  its content scripts are in place when the app decides how to build players. */
-async function loadPlayerExtension(repoRoot) {
+async function loadPlayerExtension(extensionDir) {
   const dir = player.buildPlayerExtension({
-    sourceDir: path.join(repoRoot, 'extension'),
+    sourceDir: extensionDir,
     outDir: path.join(services.layout(HOME).run, 'player-extension'),
   })
   await session.defaultSession.extensions.loadExtension(dir)
@@ -181,14 +181,15 @@ async function start() {
   createWindow()
   await showStatus('Starting YT Feed…')
   try {
-    const repoRoot = path.resolve(__dirname, '..')
-    const resources = services.devResources(repoRoot)
+    const resources = app.isPackaged
+      ? services.packagedResources(process.resourcesPath)
+      : services.devResources(path.resolve(__dirname, '..'))
     // Without it the app still works, as it does in a browser with no extension.
-    await loadPlayerExtension(repoRoot).catch((e) => console.error('player extension:', e))
+    await loadPlayerExtension(resources.extensionDir).catch((e) => console.error('player extension:', e))
     if (!fs.existsSync(path.join(resources.spaDir, 'index.html'))) {
       throw new Error('The frontend isn\'t built yet: run `npm run build` in frontend/.')
     }
-    running = await services.startAll({ home: HOME, resources })
+    running = await services.startAll({ home: HOME, resources, execPath: process.execPath })
     running.backend.child.on('exit', () => {
       if (!quitting) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`)
     })
@@ -210,7 +211,7 @@ if (!app.requestSingleInstanceLock()) {
   // Before ready: a link that launches the app arrives this early.
   app.on('open-url', (e, url) => { e.preventDefault(); openLink(url) })
   // macOS sends a ytfeed:// link only to an app whose Info.plist declares the
-  // scheme, which the packaged app's does (stage 4); this makes it the handler.
+  // scheme, which the packaged app's does; this makes it the handler.
   if (app.isPackaged) app.setAsDefaultProtocolClient(links.SCHEME)
   app.on('second-instance', showWindow)
   app.on('activate', showWindow)       // the Dock icon
