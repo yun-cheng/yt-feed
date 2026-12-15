@@ -88,7 +88,15 @@ class Settings(BaseSettings):
     # deepseek-v4-flash at the same ~$0.0001 per batch. Gemini mangled batches
     # when it was first tried, but that was our input (cue fragments, not whole
     # sentences) — see _to_sentences — and it went 10/10 once that was fixed.
-    llm_translate_model: str = "google/gemini-2.5-flash-lite"
+    # Google retired 2.5-flash-lite in Dec 2026 (OpenRouter still lists it but
+    # answers 404); 3.1-flash-lite held the same 1.6s median, 4/4 batches
+    # parsed. 3.5-flash-lite can't turn reasoning off, so it's slower.
+    llm_translate_model: str = "google/gemini-3.1-flash-lite"
+    # Tried when the model above fails, which is how a retired model shows up:
+    # an error on every call, and subtitles that silently never came. The
+    # runner-up in the same test, 3.0s median, at about a third of the price.
+    # Empty turns it off.
+    llm_translate_fallback_model: str = "deepseek/deepseek-v4.1-flash"
 
     # --- Local speech-to-text (see app/asr.py) ---
     # For the videos YouTube has no caption track for at all. Optional and NOT

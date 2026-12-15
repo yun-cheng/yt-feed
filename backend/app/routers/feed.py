@@ -838,31 +838,43 @@ _TRANSLATE_BATCH = 40
 _TRANSLATE_TARGET = "zh-Hant"
 
 
+def _translate_models() -> list[str]:
+    """The models a translation tries, in order: the chosen one, then the
+    fallback, which is what keeps subtitles coming when the first is retired."""
+    models = [settings.llm_translate_model, settings.llm_translate_fallback_model]
+    return [m for i, m in enumerate(models) if m and m not in models[:i]]
+
+
 def _translate_batch(batch: list[str], header: str) -> dict[int, str] | None:
     """Translate ONE batch, returning {line number: text}. Blocking.
 
-    Runs in `_translate_pool`. None means the batch failed even after a retry.
+    Runs in `_translate_pool`. None means every model failed it.
     """
     from app import llm
 
     user = header + "\nLines:\n" + "\n".join(f"{n}. {t}" for n, t in enumerate(batch, 1))
-    # Two retries: replies are occasionally mangled or a line short (see
-    # `_parse_numbered`), and losing a batch leaves a stretch untranslated.
-    for _ in range(3):
-        try:
-            raw = llm.chat(
-                _TRANSLATE_SYSTEM, user,
-                model=settings.llm_translate_model,
-                max_tokens=4000,
-                timeout=120,
-                reasoning=False,
-                provider_sort="latency",
-            )
-        except Exception:
-            continue
-        got = _parse_numbered(raw, len(batch))
-        if got:
-            return got
+    for model in _translate_models():
+        # Two retries: replies are occasionally mangled or a line short (see
+        # `_parse_numbered`), and losing a batch leaves a stretch untranslated.
+        # An error is not retried on the same model: a retired model, a
+        # spent key or an outage fails the same way again, so the next one
+        # gets the batch, and the log says why.
+        for _ in range(3):
+            try:
+                raw = llm.chat(
+                    _TRANSLATE_SYSTEM, user,
+                    model=model,
+                    max_tokens=4000,
+                    timeout=120,
+                    reasoning=False,
+                    provider_sort="latency",
+                )
+            except Exception as exc:
+                print(f"[translate] {model} failed: {str(exc)[:300]}")
+                break
+            got = _parse_numbered(raw, len(batch))
+            if got:
+                return got
     return None
 
 
@@ -1785,21 +1797,27 @@ async def translate_comment(body: CommentTranslateBody, db: AsyncSession = Depen
     user = (f"Video title: {title}\n\n" if title else "") + "Comment:\n" + text
 
     from app import llm
-    try:
-        out = await asyncio.get_event_loop().run_in_executor(
-            _translate_pool,
-            lambda: llm.chat(
-                _COMMENT_TRANSLATE_SYSTEM.format(target=target), user,
-                model=settings.llm_translate_model,
-                max_tokens=2000, timeout=60, reasoning=False,
-                provider_sort="latency",
-            ),
-        )
-    except Exception as e:
-        raise HTTPException(502, f"translation failed: {e}") from None
-    out = (out or "").strip()
+    out, error = "", "translation came back empty"
+    for model in _translate_models():
+        try:
+            out = await asyncio.get_event_loop().run_in_executor(
+                _translate_pool,
+                lambda: llm.chat(
+                    _COMMENT_TRANSLATE_SYSTEM.format(target=target), user,
+                    model=model,
+                    max_tokens=2000, timeout=60, reasoning=False,
+                    provider_sort="latency",
+                ),
+            )
+        except Exception as e:
+            print(f"[translate] {model} failed on a comment: {str(e)[:300]}")
+            error = f"translation failed: {e}"
+            continue
+        out = (out or "").strip()
+        if out:
+            break
     if not out:
-        raise HTTPException(502, "translation came back empty")
+        raise HTTPException(502, error)
 
     _ct_comment_cache[key] = out
     if len(_ct_comment_cache) > _CT_COMMENT_MAX:

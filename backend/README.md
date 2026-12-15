@@ -638,10 +638,13 @@ through the bounded/de-duplicated/negatively-cached pool (see Concurrency notes)
   the translation under it still translates the English.
 
   Things that make it fast, in descending order of impact:
-  1. Model: `llm_translate_model` is `google/gemini-2.5-flash-lite`. Read while
-     the video plays, so it's picked for speed — a 1.6s median against 5.0s for
-     deepseek at the same ~$0.0001/batch. (Tagging stays on deepseek, where
-     background latency doesn't matter.)
+  1. Model: `llm_translate_model` is `google/gemini-3.1-flash-lite`. Read while
+     the video plays, so it's picked for speed: on the same 10-sentence batch
+     it held a 1.7s median against 3-6s for every other cheap model tried, at
+     about $0.001/batch. If it fails, `llm_translate_fallback_model`
+     (`deepseek/deepseek-v4.1-flash`, 3.0s) gets the batch and the backend log
+     says why. (Tagging stays on deepseek, where background latency doesn't
+     matter.)
   2. `provider_sort="latency"`, not `"throughput"` — a batch is ~170 output
      tokens, so time-to-first-token dominates and tokens/sec barely matters.
      Over 5 calls, throughput ran a 10.2s median / 20.5s max vs latency's 4.4s /

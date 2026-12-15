@@ -147,3 +147,65 @@ async def test_a_row_keyed_by_position_with_a_source_line_is_dropped(client, db,
     calls = translator(monkeypatch, lambda lines: [f"zh {t}" for t in lines])
     assert await translate(client) == [(0.0, "zh One."), (2.0, "zh Two."), (4.0, "zh Three.")]
     assert calls == [["One.", "Two.", "Three."]]
+
+
+@pytest.fixture
+def models(monkeypatch):
+    monkeypatch.setattr(feed.settings, "llm_translate_model", "main/model")
+    monkeypatch.setattr(feed.settings, "llm_translate_fallback_model", "spare/model")
+
+
+def _llm(monkeypatch, replies):
+    """Stand in for llm.chat: each model answers from its own list of replies
+    in turn, and an Exception in the list is raised. Returns the calls made."""
+    from app import llm
+    calls = []
+
+    def chat(system, user, *, model=None, **kw):
+        calls.append(model)
+        reply = replies[model].pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(llm, "chat", chat)
+    return calls
+
+
+def test_a_failing_model_hands_the_batch_to_the_fallback(monkeypatch, models):
+    from app.llm import LLMError
+    calls = _llm(monkeypatch, {
+        "main/model": [LLMError("OpenRouter 404: no longer available")],
+        "spare/model": ["1. 一。\n2. 二。"],
+    })
+    assert feed._translate_batch(["One.", "Two."], "") == {1: "一。", 2: "二。"}
+    # An error isn't retried on the model that raised it.
+    assert calls == ["main/model", "spare/model"]
+
+
+def test_a_mangled_reply_is_retried_on_the_same_model(monkeypatch, models):
+    calls = _llm(monkeypatch, {
+        "main/model": ["1. 一。", "1. 一。\n2. 二。"],
+        "spare/model": [],
+    })
+    assert feed._translate_batch(["One.", "Two."], "") == {1: "一。", 2: "二。"}
+    assert calls == ["main/model", "main/model"]
+
+
+def test_no_fallback_when_it_is_turned_off(monkeypatch, models):
+    from app.llm import LLMError
+    monkeypatch.setattr(feed.settings, "llm_translate_fallback_model", "")
+    calls = _llm(monkeypatch, {"main/model": [LLMError("down")]})
+    assert feed._translate_batch(["One."], "") is None
+    assert calls == ["main/model"]
+
+
+async def test_a_comment_falls_back_too(monkeypatch, models, db):
+    from app.llm import LLMError
+    calls = _llm(monkeypatch, {
+        "main/model": [LLMError("OpenRouter 404")],
+        "spare/model": ["你好"],
+    })
+    body = feed.CommentTranslateBody(text="Hello", target="zh-Hant")
+    assert await feed.translate_comment(body, db) == {"text": "你好"}
+    assert calls == ["main/model", "spare/model"]
