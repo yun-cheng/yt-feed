@@ -14,6 +14,7 @@ import type { PlayerApi } from './LocalControls'
 import { usePlayerMarks, BookmarkMenu, ChapterMenu, NoteBox, EmbedMarkRail, LoopMenu, MomentThumb, PIN_ICON, LOOP_START_ICON, PENCIL_ICON, loopActive, loopLabel } from './PlayerMarks'
 import { useFileFrames } from '../lib/frameGrab'
 import { hasCleanEmbed } from '../lib/ext'
+import { maySoundAutoplay } from '../lib/autoplay'
 import { formatCount, linkify } from '../lib/richText'
 import Comments, { CommentList, useComments, type Sort as CommentSort } from './Comments'
 import VideoPanel, { PANEL_UNIT, PanelScroll, PanelTab } from './VideoPanel'
@@ -1965,12 +1966,12 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   }, [mainIsWordSegment, secondIsWordSegment, activeLang, activeLang2])
   useEffect(() => { setWordSegLangs(new Set()) }, [videoId])
 
-  // Create the full-size player. Opening the page is a click (a page gesture), so
-  // we FIRST try unmuted autoplay — when the browser honors it, the video plays
-  // with sound immediately (no muted-start, no audio-refetch spinner). But the
-  // browser can still block it (no gesture on a cold load / refresh, or Chrome
-  // deciding the origin lacks media engagement), and a blocked unmuted autoplay
-  // doesn't error — it wedges on a buffering spinner. So a watchdog checks
+  // Create the full-size player, with sound whenever the browser will allow it:
+  // after a click on the page, but also on a reload, or a page opened from
+  // YouTube when the site is set to "Sound: Allow" (see maySoundAutoplay). When
+  // it won't, the player starts MUTED, since a blocked unmuted autoplay doesn't
+  // error, it wedges on a buffering spinner. The answer can still be wrong
+  // (Chrome deciding the origin lacks media engagement), so a watchdog checks
   // whether playback actually started; if not, it recreates the player MUTED,
   // which always plays (unmute via the embed's speaker — that click is a real
   // gesture inside the iframe, so the audio loads properly).
@@ -1980,16 +1981,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     // downloaded copy is played by the <video> below instead — no embed at all,
     // so nothing here (including the muted-autoplay dance) applies.
     if (!sourceChosen || playLocal) return
-    const hasGesture = typeof navigator !== 'undefined' && navigator.userActivation
-      ? navigator.userActivation.hasBeenActive
-      : true
-    const startMuted = !hasGesture || forcedMuted
     let player: { destroy: () => void } | null = null
     let cancelled = false
     let watchdog: number | undefined
     let youtubeCaptionsHidden = false
-    ensureYTApi().then(() => {
+    Promise.all([ensureYTApi(), forcedMuted ? false : maySoundAutoplay()]).then(([, sound]) => {
       if (cancelled || !hostRef.current) return
+      const startMuted = !sound
       // YT.Player replaces the node it's given with an iframe, so hand it a fresh
       // child that React never reconciles (mirrors the VideoCard preview pattern).
       const el = document.createElement('div')

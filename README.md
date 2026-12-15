@@ -278,6 +278,16 @@ meilisearch --db-path data/meili --http-addr 127.0.0.1:7700 --no-analytics
 If Meilisearch isn't running, search returns nothing and everything else works.
 All three are also defined in [`.claude/launch.json`](.claude/launch.json).
 
+### Sound on a fresh page (optional)
+
+Chrome only lets a page start a video with sound after you've clicked on it, so
+a video opened from YouTube, or a refreshed watch page, starts muted. To have
+it start with sound, set the app's site to **Sound: Allow**: the icon left of
+the address → **Site settings** → **Sound** → **Allow** (or add
+`http://localhost:5173` under `chrome://settings/content/sound` → *Allowed to
+play sound*). The watch page asks the browser and starts with sound when it's
+allowed.
+
 ### Browser extension (optional)
 
 What it does is in [the tour](#the-browser-extension-optional). Load
