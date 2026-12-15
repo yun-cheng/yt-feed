@@ -31,6 +31,7 @@ test("the backend writes into the app's data folder and adopts nothing from the 
   assert.equal(env.APP_ORIGIN, 'http://localhost:47800')
   assert.equal(env.MEILI_URL, 'http://127.0.0.1:47801')
   assert.equal(env.SKIP_CONFIG_ADOPTION, '1')
+  assert.equal(env.YTFEED_DESKTOP, '1')  // how the extension knows it's the Mac app
   // Started from the Finder, PATH has no Homebrew, where ffmpeg lives.
   assert.deepEqual(env.PATH.split(':'), ['/usr/bin', '/bin', '/opt/homebrew/bin', '/usr/local/bin'])
 })

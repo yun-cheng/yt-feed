@@ -279,7 +279,9 @@ app.include_router(tags_router, prefix="/api")
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok"}
+    # `desktop`: this is the Mac app, which the browser extension opens videos
+    # in through its ytfeed:// link rather than in a tab (see desktop/).
+    return {"status": "ok", "desktop": settings.ytfeed_desktop}
 
 
 @app.get("/api/youtube-token")

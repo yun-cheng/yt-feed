@@ -13,6 +13,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const services = require('./services')
 const player = require('./player')
+const links = require('./links')
 
 // Everything this app keeps, in one folder: ~/Library/Application Support/YT
 // Feed, or another when asked (a test run, a second profile). Inside it, data/
@@ -27,6 +28,8 @@ app.setPath('userData', path.join(HOME, 'browser'))
 let win = null
 let tray = null
 let running = null       // what services.startAll returned
+let ready = false        // the app's first page is up
+let pendingPath = null   // a ytfeed:// link that came before that
 let quitting = false
 let stopped = false
 
@@ -92,6 +95,21 @@ function showWindow() {
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
+}
+
+/** Open a ytfeed:// link: the window comes forward, on the page it names. One
+ *  that arrives while the app is still starting (it's what started it) waits for
+ *  the first page and takes its place. */
+function openLink(url) {
+  const target = links.pathFor(url)
+  if (target === null) return
+  if (!ready) { pendingPath = target; return }
+  showWindow()
+  if (target !== '/' || !win.webContents.getURL().startsWith(running.url)) {
+    void win.loadURL(running.url + target)
+  }
+  // From another app's click (the extension, in Chrome), so take the focus.
+  app.focus({ steal: true })
 }
 
 function showStatus(message, detail = '') {
@@ -175,7 +193,10 @@ async function start() {
       if (!quitting) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`)
     })
     await claimIfUnclaimed()
-    await win.loadURL(running.url)
+    const first = pendingPath || ''
+    pendingPath = null
+    await win.loadURL(running.url + (first === '/' ? '' : first))
+    ready = true
   } catch (e) {
     await showStatus("YT Feed couldn't start.", String(e && e.message ? e.message : e))
   }
@@ -186,6 +207,11 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.setName('YT Feed')
+  // Before ready: a link that launches the app arrives this early.
+  app.on('open-url', (e, url) => { e.preventDefault(); openLink(url) })
+  // macOS sends a ytfeed:// link only to an app whose Info.plist declares the
+  // scheme, which the packaged app's does (stage 4); this makes it the handler.
+  if (app.isPackaged) app.setAsDefaultProtocolClient(links.SCHEME)
   app.on('second-instance', showWindow)
   app.on('activate', showWindow)       // the Dock icon
   app.on('window-all-closed', () => { /* stay in the menu bar */ })

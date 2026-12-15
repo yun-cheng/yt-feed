@@ -33,14 +33,37 @@
  * default, which is what an unconfigured install uses anyway.
  */
 let appOrigin = 'http://localhost:5173'
+// Whether that's the Mac app, which opens videos itself (see openInApp).
+let appIsDesktop = false
 
-async function refreshOrigin() {
-  const reply = await ask({ type: 'app-origin' })
-  if (reply?.ok && reply.origin) appOrigin = reply.origin
+async function refreshOrigin(force = false) {
+  const reply = await ask({ type: 'app-origin', force })
+  if (reply?.ok && reply.origin) {
+    appOrigin = reply.origin
+    appIsDesktop = reply.desktop === true
+  }
 }
 
 /* Every click gets its own tab, so one video never replaces another. */
 const APP_TAB = '_blank'
+
+/**
+ * Open a video in the app. The Mac app takes a ytfeed:// link, which macOS
+ * hands it (starting it if need be) and which brings it forward on that video;
+ * Chrome asks once whether youtube.com may open it. The app in a browser gets a
+ * tab of its own. Asked fresh each time, so an app started since the page loaded
+ * is the one that opens; the click's permission to open things outlasts the ask.
+ */
+async function openInApp(id, query = '') {
+  await refreshOrigin(true)
+  if (appIsDesktop) {
+    const link = document.createElement('a')
+    link.href = `ytfeed://watch/${id}${query}`
+    link.click()
+    return
+  }
+  window.open(`${appOrigin}/watch/${id}${query}`, APP_TAB)
+}
 
 /* Below this, a link is a chip or a text mention rather than a video card. */
 const MIN_THUMB_WIDTH = 80
@@ -957,7 +980,7 @@ openButton.addEventListener('click', (e) => {
   // The buttons are siblings of the page rather than children of the card's
   // link, so nothing needs preventing — YouTube's navigation never sees this.
   e.stopPropagation()
-  if (currentId) window.open(`${appOrigin}/watch/${currentId}`, APP_TAB)
+  if (currentId) void openInApp(currentId)
   hide()
 })
 
@@ -1137,7 +1160,7 @@ openPill.addEventListener('click', () => {
   seen = null
   samples = 0
 
-  window.open(`${appOrigin}/watch/${barId}${t}`, APP_TAB)
+  void openInApp(barId, t)
 })
 
 savePill.addEventListener('click', () => clickSave(barSave, barId, () => barId))

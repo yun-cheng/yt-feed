@@ -76,6 +76,8 @@ function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl }) {
     MEILI_URL: meiliUrl,
     SKIP_CONFIG_ADOPTION: '1',
     PYTHONUNBUFFERED: '1',
+    // Said in /api/health, so the browser extension opens videos here.
+    YTFEED_DESKTOP: '1',
   }
 }
 

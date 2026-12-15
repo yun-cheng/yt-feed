@@ -28,7 +28,12 @@ Hover any video thumbnail on YouTube — home, search, a channel, the sidebar of
 watch page — and three small buttons appear, stacked, in its top-left corner.
 
 The first opens that video in the app rather than on YouTube, in a new tab each
-time, so opening a second video never takes the place of the first.
+time, so opening a second video never takes the place of the first. If the app
+is the Mac app (`desktop/`), it opens there instead: the button follows a
+`ytfeed://watch/<id>` link, which macOS hands the app (starting it if it isn't
+running) and which brings it forward on that video. Chrome asks the first time
+whether youtube.com may open YT Feed; tick *Always allow* and it won't again.
+The watch page's own Open button does the same, carrying the position over.
 
 The second saves it to the app's Watch Later without leaving the page you're on,
 and is the only thing here that talks to the app rather than just linking to it.
@@ -584,6 +589,14 @@ The app in a browser signs in with Google and gets a cookie. The extension
 can't use it: its worker posts on behalf of a `youtube.com` page, so the cookie
 would need `SameSite=None`, which requires `Secure`, which requires HTTPS —
 a certificate to talk to `http://localhost`. A bearer token has none of that.
+
+**The Mac app** is found without either. Its backend always listens on
+`http://localhost:47800`, and when the configured address doesn't answer, the
+worker tries that one; its `/api/health` says `desktop: true`, which is how the
+buttons know to open videos with a `ytfeed://` link rather than a tab. The API
+key goes only to the address it was set for, so the Mac app found this way gets
+none and answers as its one account. Which app answers is remembered for a
+minute, and forgotten the moment a request fails.
 
 The worker owns both values, and `open-in-app.js` asks it for the address rather
 than keeping its own copy. It used to be a constant in both files: change one and

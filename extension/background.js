@@ -14,6 +14,10 @@
  */
 const CONFIG_KEY = 'config'
 const DEFAULT_ORIGIN = 'http://localhost:5173'
+// Where the Mac app always listens (desktop/services.js). Tried when the
+// address above doesn't answer, so moving from the app in a browser tab to the
+// Mac app needs nothing changed here.
+const MAC_APP_ORIGIN = 'http://localhost:47800'
 
 /*
  * The API key says WHOSE app this is — whose history a video you watch on
@@ -43,6 +47,7 @@ async function config() {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes[CONFIG_KEY]) return
   configMemo = null
+  targetMemo = null
   // Everything cached below belongs to whoever the key named a moment ago.
   // Both layers have to go, not just the in-memory one: the stored copy is
   // what a fetch falls back to when the app is unreachable, so leaving it
@@ -71,12 +76,60 @@ async function adoptIdentity(origin, apiKey) {
   return true
 }
 
+/*
+ * Which app actually answers: the configured address, or failing that the Mac
+ * app's, and whether it IS the Mac app (its /api/health says so), which decides
+ * how a video is opened (see open-in-app.js).
+ *
+ * The API key goes only to the address it was set for. The Mac app found by
+ * the fallback gets none, and answers as its one account, which is what a
+ * single-person install does without a key anyway.
+ *
+ * Remembered for a minute, and forgotten the moment a request fails, so the
+ * app being quit or started shows up on the next click rather than an hour on.
+ */
+const TARGET_TTL_MS = 60 * 1000
+let targetMemo = null // { origin, apiKey, desktop, at }
+
+async function probe(origin) {
+  try {
+    const res = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1500) })
+    if (!res.ok) return null
+    const body = await res.json().catch(() => ({}))
+    return { desktop: body?.desktop === true }
+  } catch {
+    return null
+  }
+}
+
+async function target() {
+  if (targetMemo && Date.now() - targetMemo.at < TARGET_TTL_MS) return targetMemo
+  const { origin, apiKey } = await config()
+  // If neither answers, the configured one: the request then fails as it
+  // always has, and the buttons say the app is closed.
+  let found = { origin, apiKey, desktop: false }
+  for (const candidate of new Set([origin, MAC_APP_ORIGIN])) {
+    const seen = await probe(candidate)
+    if (seen) {
+      found = { origin: candidate, apiKey: candidate === origin ? apiKey : '', desktop: seen.desktop }
+      break
+    }
+  }
+  targetMemo = { ...found, at: Date.now() }
+  return targetMemo
+}
+
 /** `fetch` against the app, carrying whoever this browser is configured as. */
 async function api(path, init = {}) {
-  const { origin, apiKey } = await config()
+  const { origin, apiKey } = await target()
   const headers = { ...(init.headers || {}) }
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
-  return fetch(`${origin}${path}`, { ...init, headers })
+  try {
+    return await fetch(`${origin}${path}`, { ...init, headers })
+  } catch (err) {
+    targetMemo = null
+    throw err
+  }
 }
 
 /* Long enough that a browse session costs one request, short enough that
@@ -387,7 +440,13 @@ const HANDLERS = {
   'history-sync': async (msg) => ({ enabled: await historySync(msg.force) }),
   // The content script's only way to know where the app lives — see the note
   // at the top about why it doesn't keep its own copy.
-  'app-origin': async () => ({ origin: (await config()).origin }),
+  // `desktop`: open videos with a ytfeed:// link, which brings the Mac app
+  // forward on them, rather than in a tab.
+  'app-origin': async (msg) => {
+    if (msg.force) targetMemo = null
+    const { origin, desktop } = await target()
+    return { origin, desktop }
+  },
   // Sent by marker.js from the app's own page. `changed` is for the log more
   // than the caller — the storage listener below does the cache clearing.
   'app-identity': async (msg) => ({

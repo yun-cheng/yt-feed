@@ -119,6 +119,18 @@ try {
   const again = await page.evaluate(() => fetch('/api/auth/me').then((r) => r.json()))
   assert.equal(again.id, me.id, 'the same owner')
   step('a second launch opens straight onto the same install')
+
+  // How the browser extension tells the Mac app from the app in a tab.
+  assert.equal((await (await fetch(`${origin}/api/health`)).json()).desktop, true)
+  // macOS hands a ytfeed:// link to the app as `open-url` (once packaged, it
+  // routes the scheme here); sent directly, it is the same event.
+  const openUrl = (url) => app.evaluate(({ app }, url) => app.emit('open-url', { preventDefault() {} }, url), url)
+  await openUrl(`ytfeed://watch/${VIDEO}?t=5`)
+  await page.waitForURL((u) => u.pathname === `/watch/${VIDEO}`, { timeout: 30000 })
+  await openUrl('ytfeed://watch/../../api/setup')
+  await page.waitForTimeout(500)
+  assert.equal(new URL(page.url()).pathname, `/watch/${VIDEO}`, 'a link that names no video goes nowhere')
+  step('a ytfeed:// link opens its video; one that names none is ignored')
   await quit(app)
   console.log('ok')
 } finally {

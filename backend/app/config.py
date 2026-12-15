@@ -119,6 +119,11 @@ class Settings(BaseSettings):
     # action works either way — this flag only governs the unattended sweep.
     archive_fill_enabled: bool = False
 
+    # Set by the Mac app (desktop/services.js) for the backend it runs. Said in
+    # /api/health, which is how the browser extension knows to open videos with
+    # a ytfeed:// link, bringing the app forward, rather than in a browser tab.
+    ytfeed_desktop: bool = False
+
     model_config = {"env_file": ".env", "extra": "ignore"}
 
     @model_validator(mode="after")

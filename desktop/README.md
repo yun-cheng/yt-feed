@@ -11,8 +11,8 @@ Work in progress, in stages:
    own, the menu-bar icon. Runs from the repository.
 2. **The player**: YouTube's overlays hidden and the volume boost, built in
    rather than from the extension; sound without a click.
-3. The extension's youtube.com half pointed at the app: `ytfeed://` links, and
-   saves reaching the app's backend.
+3. **The extension**: its youtube.com buttons reach the app, and "open in YT
+   Feed" opens videos in it through `ytfeed://` links.
 4. Packaging: a `.dmg` with Python, Meilisearch and the built frontend inside.
 
 ## Running it
@@ -50,6 +50,14 @@ everything else works.
   Chrome would, at document start in YouTube's frames. The window also lets a
   video start with sound without a click, which a browser allows only after
   one, so a video opened from YouTube doesn't start muted.
+- **`ytfeed://` links** are how the browser extension opens a video here
+  (`links.js`): `ytfeed://watch/<id>?t=<seconds>` brings the window forward on
+  that video, and one that starts the app waits for it. A link can only name a
+  watch page. macOS routes the scheme only to an app whose Info.plist declares
+  it, so from the browser this works once the app is packaged (stage 4); the
+  smoke run sends the same event directly. The backend runs with
+  `YTFEED_DESKTOP=1`, which its `/api/health` reports, and that is how the
+  extension tells the Mac app from the app in a browser tab.
 - **Links off the app** (YouTube, a channel's site, Google's sign-in page) open in
   your usual browser.
 
@@ -77,5 +85,6 @@ npm run smoke     # the real app, in a temp folder on port 47850, hidden and mut
 The smoke run checks a first launch (opens on the feed, set up and signed in), a
 watch page (plays with sound without a click, under the app's own bar with
 YouTube's overlays hidden, and the volume boost answers), that closing the
-window keeps it serving, that Quit stops both services, and that a second launch
-opens onto the same install.
+window keeps it serving, that Quit stops both services, that a second launch
+opens onto the same install, and that a `ytfeed://` link opens its video while
+one naming none goes nowhere.
