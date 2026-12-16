@@ -10,7 +10,7 @@
  * The OAuth fields are here rather than left to Settings only because of what
  * happens next: the first thing an owner wants is their subscriptions, and that
  * needs a Google client. Both are optional and skipping them costs nothing —
- * Settings → Connections is the same form.
+ * Settings → Services is the same form.
  *
  * `token` comes from the URL when the deployer clicks the link in the log, so the
  * common path is paste-nothing: open the link, press the button.
@@ -164,7 +164,7 @@ export default function SetupPage({ onClaimed }: { onClaimed: () => void }) {
         </button>
 
         <p className="mt-4 text-xs leading-relaxed text-shade-99">
-          {t('Everything else — the OpenRouter key for AI features, YouTube cookies, search — is set from Settings → Connections once you’re in.')}
+          {t('Everything else — the OpenRouter key for AI features, YouTube cookies, search — is set from Settings → Services once you’re in.')}
         </p>
       </div>
     </div>

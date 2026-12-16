@@ -61,7 +61,7 @@ class OAuthNotConfigured(RuntimeError):
 
 
 def _client_config() -> dict:
-    """The OAuth client, from Settings → Connections.
+    """The OAuth client, from Settings → Services.
 
     A dict rather than a file because that is what a deployment can actually
     supply: this used to read `~/.hermes/google_client_secret.json`, an absolute
@@ -78,7 +78,7 @@ def _client_config() -> dict:
     client_secret = runtime_config.google_client_secret()
     if not (client_id and client_secret):
         raise OAuthNotConfigured(
-            "No Google OAuth client. Add one under Settings → Connections "
+            "No Google OAuth client. Add one under Settings → Services "
             "(Google Cloud console → Credentials → OAuth client ID, type "
             "\"Web application\"), or set GOOGLE_CLIENT_ID and "
             "GOOGLE_CLIENT_SECRET."

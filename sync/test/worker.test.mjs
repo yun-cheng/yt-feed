@@ -39,7 +39,8 @@ test('a wrong or missing key gets nothing', async () => {
   assert.equal((await call({ key: 'ytf_not-a-real-key-at-all-000000' }, 'GET', '/v1/me')).status, 401)
   const res = await mf.dispatchFetch('http://sync/v1/pull?since=0')
   assert.equal(res.status, 401)
-  assert.deepEqual((await call(alice, 'GET', '/v1/me')).body, { account: alice.id, name: 'Alice' })
+  const me = (await call(alice, 'GET', '/v1/me')).body
+  assert.deepEqual([me.account, me.name, me.ai.allowed], [alice.id, 'Alice', false])
   assert.equal((await call(bob, 'GET', '/v1/me')).body.name, "Bob's")
 })
 

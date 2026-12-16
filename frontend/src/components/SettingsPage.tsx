@@ -5,6 +5,8 @@ import PageDefaultsEditor from './PageDefaultsEditor'
 import SpeedsEditor from './SpeedsEditor'
 import ShortcutsEditor from './ShortcutsEditor'
 import SecretField, { type SecretView } from './SecretField'
+import SyncSignIn from './SyncSignIn'
+import { SETTINGS_SAVED } from '../lib/syncAdmin'
 import type { PageDefaultOverrides } from '../lib/pageDefaults'
 import { setCaptionDefaults } from '../lib/captionDefaults'
 import { setCaptionMemory } from '../lib/channelCaptions'
@@ -57,6 +59,34 @@ function StatusLine({ path, refreshKey }: { path: string; refreshKey: unknown })
 type SettingsResponse = {
   settings: SettingSpec[]
   values: Record<string, unknown>
+  /** You run this install. Only then are the keys (Sync, Services) and People here. */
+  owner?: boolean
+}
+
+/** App dispatches this when the sidebar opens Settings, which is its top layer. */
+export const SETTINGS_NAVIGATED = 'ytfeed:settings-navigated'
+
+const sectionFromPath = () => window.location.pathname.match(/^\/settings\/([a-z-]+)/)?.[1] ?? ''
+
+type Section = { id: string; title: string; groups: string[]; people?: boolean; extension?: boolean }
+
+// The order of the first layer: your own preferences, then what's the owner's.
+const ORDER = ['Appearance', 'Language', 'Player', 'Pages', 'Library', 'Sync', 'Services']
+
+/**
+ * Settings as layers, the way a phone's are: a list of sections, each its own
+ * page at /settings/<section>. One section per group of the spec, so a new
+ * group gets a row without this being touched.
+ */
+function sectionsFor(groups: string[], owner: boolean): Section[] {
+  const ordered = [...ORDER.filter((g) => groups.includes(g)), ...groups.filter((g) => !ORDER.includes(g))]
+  const list: Section[] = ordered.map((g) => ({
+    id: g.toLowerCase().replace(/[^a-z]+/g, '-'), title: g, groups: [g],
+    // The extension's key sits with the setting the extension is for.
+    extension: g === 'Library',
+  }))
+  if (owner) list.push({ id: 'people', title: 'People', groups: [], people: true })
+  return list
 }
 
 /**
@@ -168,7 +198,31 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
   const [data, setData] = useState<SettingsResponse | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [sectionId, setSectionId] = useState(sectionFromPath)
 
+  useEffect(() => {
+    const follow = () => setSectionId(sectionFromPath())
+    window.addEventListener('popstate', follow)
+    window.addEventListener(SETTINGS_NAVIGATED, follow)
+    return () => {
+      window.removeEventListener('popstate', follow)
+      window.removeEventListener(SETTINGS_NAVIGATED, follow)
+    }
+  }, [])
+
+  const open = (id: string) => {
+    history.pushState({ settingsLayer: true }, '', `/settings/${id}`)
+    setSectionId(id)
+    window.scrollTo?.(0, 0)
+  }
+  // Back the way you came when you came from the list; straight to it when
+  // the section was opened from a link.
+  const back = () => {
+    if ((history.state as { settingsLayer?: boolean } | null)?.settingsLayer) history.back()
+    else { history.replaceState(null, '', '/settings'); setSectionId('') }
+  }
+
+  const [loads, setLoads] = useState(0)
   useEffect(() => {
     let live = true
     apiFetch('/api/settings')
@@ -176,7 +230,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
       .then((d: SettingsResponse) => { if (live) setData(d) })
       .catch(() => { if (live) setError(t('Could not load settings.')) })
     return () => { live = false }
-  }, [])
+  }, [loads])
 
   const update = useCallback(async (key: string, value: unknown): Promise<boolean> => {
     setBusy(key)
@@ -202,6 +256,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
       setTranslateSetting(next.values.translate_lang)
       setThemeSetting(next.values.theme)
       setData(next)
+      window.dispatchEvent(new Event(SETTINGS_SAVED))
       if (key === 'app_language') setLangSetting(next.values.app_language)
       return true
     } catch {
@@ -219,11 +274,47 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
     return <div className="px-6 py-8 text-sm text-shade-99">{t('Loading…')}</div>
   }
 
-  const groups = [...new Set(data.settings.map((s) => s.group))]
+  const sections = sectionsFor([...new Set(data.settings.map((s) => s.group))], data.owner !== false)
+  const section = sections.find((s) => s.id === sectionId)
+
+  if (!section) {
+    return (
+      <div className="px-6 py-4 max-w-2xl">
+        <h2 className="text-xl font-bold text-white mb-6">{t('Settings')}</h2>
+        <div className="flex flex-col divide-y divide-shade-22 overflow-hidden rounded-xl border border-shade-2a">
+          {sections.map((sec) => {
+            const labels = data.settings.filter((s) => sec.groups.includes(s.group)).map((s) => t(s.label))
+            if (sec.extension) labels.push(t('Your API key'))
+            return (
+              <button
+                key={sec.id}
+                onClick={() => open(sec.id)}
+                className="flex w-full cursor-pointer items-center gap-3 px-4 py-3 text-left hover:bg-shade-1a"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm text-white">{t(sec.title)}</span>
+                  {labels.length > 0 && (
+                    <span className="block truncate text-xs text-shade-99">{labels.join(' · ')}</span>
+                  )}
+                </span>
+                <span aria-hidden className="text-lg text-shade-66">›</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="px-6 py-4 max-w-2xl">
-      <h2 className="text-xl font-bold text-white mb-6">{t('Settings')}</h2>
+      <button
+        onClick={back}
+        className="mb-2 cursor-pointer text-sm text-shade-aa hover:text-white"
+      >
+        ‹ {t('Settings')}
+      </button>
+      <h2 className="text-xl font-bold text-white mb-6">{t(section.title)}</h2>
 
       {error && (
         <div className="mb-4 rounded-lg border border-tint-5c2b2b bg-tint-2a1a1a px-3 py-2 text-xs text-tint-e0a0a0">
@@ -231,13 +322,9 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
         </div>
       )}
 
-      {groups.map((group) => (
-        <section key={group} className="mb-8">
-          <h3 className="mb-3 text-xs font-medium uppercase tracking-wide text-shade-99">
-            {t(group)}
-          </h3>
-          <div className="flex flex-col gap-4">
-            {data.settings.filter((s) => s.group === group).map((spec) => (
+      {section.groups.length > 0 && (
+          <div className="mb-8 flex flex-col gap-4">
+            {data.settings.filter((s) => section.groups.includes(s.group)).map((spec) => (
               // Label and control side by side once there's room for both; on a
               // phone the control goes under its label instead. Side by side at
               // 375px, a wide menu ("The video's own language") leaves the text
@@ -248,7 +335,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                 <div className="w-full min-w-0 sm:flex-1">
                   <label className="text-sm font-medium text-white">
                     {t(spec.label)}
-                    {spec.scope === 'app' && (
+                    {spec.scope === 'app' && spec.type !== 'secret' && (
                       // Some switches govern a shared resource — the archive
                       // fill spends one daily API quota for the whole machine —
                       // so changing them changes them for everybody. Worth
@@ -299,6 +386,12 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                       onSave={(v) => update(spec.key, v)}
                     />
                   )}
+                  {/* A friend's server: Google instead of a key to paste. */}
+                  {spec.key === 'sync_key'
+                    && (data.values.sync_url as SecretView | undefined)?.set
+                    && !(data.values.sync_key as SecretView | undefined)?.set && (
+                    <SyncSignIn onSignedIn={() => setLoads((n) => n + 1)} />
+                  )}
                 </div>
                 {spec.type === 'choice' && spec.options && (
                   <Choice
@@ -318,11 +411,10 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
               </div>
             ))}
           </div>
-        </section>
-      ))}
+      )}
 
-      <People />
-      <ExtensionKey />
+      {section.people && <People bare />}
+      {section.extension && <ExtensionKey />}
     </div>
   )
 }

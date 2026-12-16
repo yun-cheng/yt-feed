@@ -2150,7 +2150,7 @@ extension that's nothing to do with how the server is deployed.
 
 ### Keys are settings too (`runtime_config.py`)
 
-The `Connections` group — the OpenRouter key, the Google OAuth client, YouTube
+The `Services` group — the OpenRouter key, the Google OAuth client, YouTube
 cookies, a proxy, a Meilisearch key — is `type="secret"`, `scope="app"`, and it is
 the one place the `.env`-vs-settings division moved.
 

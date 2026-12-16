@@ -44,6 +44,28 @@ def _record_usage(u: dict | None) -> None:
     usage_totals["total_tokens"] += u.get("total_tokens", 0)
 
 
+def _endpoint() -> tuple[str, str, str]:
+    """Where a completion goes: (base URL, key, what to call it in errors).
+
+    Your own OpenRouter key when there is one. Without one, the sync server's
+    copy of OpenRouter's endpoint, which answers with the key its owner shares,
+    if they share it with your account (see sync/README.md). Which account is
+    allowed is the sync server's to say; what it said last round decides
+    whether to ask at all, so a Mac it isn't shared with doesn't send every
+    tagging batch off to be refused.
+    """
+    key = runtime_config.openrouter_api_key()
+    if key:
+        return settings.openrouter_base_url, key, "OpenRouter"
+    from app import sync
+
+    cfg = sync.configured()
+    standing = sync.status.ai
+    if cfg and (standing is None or standing.get("allowed")):
+        return f"{cfg[0]}/v1/ai", cfg[1], "The shared AI key"
+    raise LLMError("no OpenRouter key — add one under Settings → Services")
+
+
 def chat(
     system: str,
     user: str,
@@ -78,9 +100,7 @@ def chat(
 
     Raises LLMError if the key is missing or the API doesn't return 200.
     """
-    key = runtime_config.openrouter_api_key()
-    if not key:
-        raise LLMError("no OpenRouter key — add one under Settings → Connections")
+    base_url, key, via = _endpoint()
     body: dict = {
         "model": model or settings.llm_tagging_model,
         "messages": [
@@ -96,7 +116,7 @@ def chat(
         body["provider"] = {"sort": provider_sort}
     try:
         resp = httpx.post(
-            f"{settings.openrouter_base_url}/chat/completions",
+            f"{base_url}/chat/completions",
             headers={"Authorization": f"Bearer {key}"},
             json=body,
             timeout=timeout,
@@ -104,7 +124,7 @@ def chat(
     except httpx.HTTPError as e:
         raise LLMError(f"request failed: {e!r}")
     if resp.status_code != 200:
-        raise LLMError(f"OpenRouter {resp.status_code}: {resp.text[:200]}")
+        raise LLMError(f"{via} {resp.status_code}: {resp.text[:200]}")
     data = resp.json()
     _record_usage(data.get("usage"))
     # A 200 doesn't guarantee a completion: providers return null content when the
@@ -160,9 +180,7 @@ async def chat_stream(
     then dies mid-answer raises too, but by then the caller has already sent
     tokens and can only stop.
     """
-    key = runtime_config.openrouter_api_key()
-    if not key:
-        raise LLMError("no OpenRouter key — add one under Settings → Connections")
+    base_url, key, via = _endpoint()
     body: dict = {
         "model": model or settings.llm_tagging_model,
         "messages": [{"role": "system", "content": system}, *messages],
@@ -184,13 +202,13 @@ async def chat_stream(
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream(
                 "POST",
-                f"{settings.openrouter_base_url}/chat/completions",
+                f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {key}"},
                 json=body,
             ) as resp:
                 if resp.status_code != 200:
                     detail = (await resp.aread()).decode("utf-8", "replace")
-                    raise LLMError(f"OpenRouter {resp.status_code}: {detail[:200]}")
+                    raise LLMError(f"{via} {resp.status_code}: {detail[:200]}")
                 async for line in resp.aiter_lines():
                     # Keep-alive comments (": OPENROUTER PROCESSING") and the
                     # blank lines between events both land here and mean nothing.

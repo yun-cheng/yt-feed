@@ -122,6 +122,11 @@ class Status:
     error: str = ""
     pushed: int = 0
     pulled: int = 0
+    # What the server said about sharing its owner's AI key with this account,
+    # last round (see llm._endpoint). None until the first round.
+    ai: dict | None = None
+    # This Mac's account on the server, so the Admin page can tell it apart.
+    account: str | None = None
 
 
 status = Status()
@@ -136,7 +141,12 @@ def status_text() -> str:
         return "Starting…"
     secs = int(time.time() - status.last_ok)
     ago = "just now" if secs < 60 else f"{secs // 60} min ago"
-    return f"In sync, checked {ago}. {status.pushed} changes sent, {status.pulled} received since the app started."
+    text = f"In sync, checked {ago}. {status.pushed} changes sent, {status.pulled} received since the app started."
+    ai = status.ai or {}
+    if ai.get("allowed") and ai.get("available") and not runtime_config.openrouter_api_key():
+        text += (f" AI features use the shared key: ${ai.get('spent_usd', 0):.2f} of "
+                 f"${ai.get('cap_usd', 0):.2f} this month.")
+    return text
 
 
 # ── The local bookkeeping ────────────────────────────────────────────
@@ -500,6 +510,10 @@ def sync_now(push_only: bool = False) -> None:
                 _set_state(conn, "identity", identity)
             snapshot(conn)
             with client_for(*cfg) as client:
+                me = client.get("/v1/me")
+                me.raise_for_status()
+                status.ai = me.json().get("ai")
+                status.account = me.json().get("account")
                 while (n := push_once(conn, client)):
                     status.pushed += n
                 more = not push_only

@@ -73,7 +73,7 @@ still have an account — the claim creates one — and you add channels by hand
    `/api/auth/callback`. Every address people might reach the app at needs to be
    here, because the callback is derived from the request rather than hardcoded —
    see [`_redirect_uri`](../backend/app/auth_google.py).
-5. Paste the client ID and secret into **Settings → Connections** (or into the
+5. Paste the client ID and secret into **Settings → Services** (or into the
    claim form on first run).
 
 **Google only accepts `http` for `localhost` and `127.0.0.1`.** A private LAN
@@ -145,10 +145,10 @@ connections.
 
 From inside the app this does not look like being blocked. It looks like channels
 with no new videos, previews that never load, a download stuck at "error". So the
-cookies field in **Settings → Connections** carries a live status line that says
+cookies field in **Settings → Services** carries a live status line that says
 whether extraction is getting through, and names a bot check as a bot check.
 
-Two levers, both in Settings → Connections:
+Two levers, both in Settings → Services:
 
 **Cookies.** Export `cookies.txt` from a browser signed in to YouTube and paste
 the file in. This is what usually works.

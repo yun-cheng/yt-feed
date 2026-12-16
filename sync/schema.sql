@@ -23,3 +23,49 @@ CREATE TABLE IF NOT EXISTS rows (
   PRIMARY KEY (account, tbl, row_key)
 );
 CREATE INDEX IF NOT EXISTS rows_by_seq ON rows (account, seq);
+
+-- Sharing your AI key (OpenRouter, a Worker secret) with an account: whether it
+-- may, and how much it may spend a month, in US dollars.
+CREATE TABLE IF NOT EXISTS ai_access (
+  account TEXT PRIMARY KEY,
+  allowed INTEGER NOT NULL DEFAULT 0,
+  cap_usd REAL NOT NULL DEFAULT 0
+);
+
+-- What each account spent, by month (UTC, 'YYYY-MM'), as OpenRouter priced it.
+CREATE TABLE IF NOT EXISTS ai_usage (
+  account TEXT NOT NULL,
+  month TEXT NOT NULL,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  requests INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (account, month)
+);
+
+-- The people you've shared with by email: signing in with Google as one of
+-- these is what lets a friend's app in (no key to send them). Lowercase.
+CREATE TABLE IF NOT EXISTS emails (
+  email TEXT PRIMARY KEY,
+  account TEXT NOT NULL UNIQUE
+);
+
+-- A key per Mac that signed in with Google, so a second Mac doesn't sign the
+-- first one out. SHA-256 only, like accounts.key_hash.
+CREATE TABLE IF NOT EXISTS keys (
+  hash TEXT PRIMARY KEY,
+  account TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS keys_by_account ON keys (account);
+
+-- A Google sign-in under way, for ten minutes at most. `challenge` is the
+-- SHA-256 of a secret only the app that started it holds, which it must show
+-- to collect the key: someone who only saw the sign-in link gets nothing.
+CREATE TABLE IF NOT EXISTS logins (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL UNIQUE,
+  challenge TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  account TEXT,
+  email TEXT,
+  refused INTEGER NOT NULL DEFAULT 0
+);

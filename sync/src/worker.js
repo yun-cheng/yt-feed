@@ -9,10 +9,39 @@
  *
  *   POST /v1/push   { changes: [{ tbl, key, data, updated_at, deleted }] } -> { accepted, cursor }
  *   GET  /v1/pull?since=<seq>&limit=<n>                  -> { changes: [...], cursor, more }
- *   GET  /v1/me                                          -> { account, name }
+ *   GET  /v1/me                                          -> { account, name, ai }
  *
  * Every request carries `Authorization: Bearer <sync key>`. Keys are made with
- * scripts/new-account.mjs; the database keeps only their SHA-256.
+ * scripts/new-account.mjs or the admin endpoints below; the database keeps only
+ * their SHA-256.
+ *
+ * **Sharing your AI key.** `POST /v1/ai/chat/completions` is OpenRouter's own
+ * endpoint, answered with the OpenRouter key this Worker holds as a secret
+ * (OPENROUTER_API_KEY), for the accounts you've allowed, up to the monthly
+ * cap you set for each. Streaming passes straight through. What each request
+ * cost is OpenRouter's own figure, from the usage it reports. Only the models
+ * in AI_MODELS (wrangler.toml), the ones the app uses, are let through, so a
+ * key can't be spent on a model priced a hundred times higher.
+ *
+ * **Managing accounts** (`/v1/admin/...`, with `Authorization: Bearer
+ * <ADMIN_KEY>`, another Worker secret): list them with this month's AI
+ * spending, add a friend by email (or make an account with a key, shown
+ * once), allow or stop AI and set its cap, rename it, or delete it with
+ * everything it synced. The app's Admin page does this for whoever holds the
+ * admin key.
+ *
+ * **Signing in with Google**, for an account added by email:
+ *
+ *   POST /v1/auth/google/begin  { challenge }            -> { login, url }
+ *   GET  /v1/auth/google/callback?code&state             (Google sends the browser here)
+ *   POST /v1/auth/google/finish { login, verifier }      -> 202 until signed in, then { key, name, email }
+ *
+ * The app opens `url`, the person signs in with Google, and the server keeps
+ * the login only if Google vouches for an email on the list. The app then
+ * collects a key for this Mac with the secret whose hash it began with, so a
+ * sign-in link that leaks gives nobody else a key. Needs GOOGLE_CLIENT_ID and
+ * GOOGLE_CLIENT_SECRET (an OAuth client of type Web application whose
+ * redirect URI is this Worker's /v1/auth/google/callback).
  */
 
 const MAX_PUSH = 200
@@ -31,11 +60,323 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'content-type': 'application/json' },
 })
 
-async function account(request, db) {
+function bearer(request) {
   const header = request.headers.get('authorization') || ''
-  const key = header.startsWith('Bearer ') ? header.slice(7).trim() : ''
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : ''
+}
+
+async function account(request, db) {
+  const key = bearer(request)
   if (key.length < 20) return null
-  return db.prepare('SELECT id, name FROM accounts WHERE key_hash = ?').bind(await sha256(key)).first()
+  const hash = await sha256(key)
+  return db.prepare(`
+    SELECT id, name FROM accounts WHERE key_hash = ?1
+    UNION ALL
+    SELECT a.id, a.name FROM keys k JOIN accounts a ON a.id = k.account WHERE k.hash = ?1
+    LIMIT 1`).bind(hash).first()
+}
+
+const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/
+/** An account added by email holds no key of its own until a Mac signs in. */
+const NO_KEY = () => `none:${crypto.randomUUID()}`
+
+export const month = (now = new Date()) => now.toISOString().slice(0, 7)
+
+/** Whether an account may use the shared key, and how much of its cap is left. */
+async function aiStanding(db, id, env) {
+  const access = await db.prepare('SELECT allowed, cap_usd FROM ai_access WHERE account = ?').bind(id).first()
+  const used = await db.prepare('SELECT cost_usd, requests FROM ai_usage WHERE account = ? AND month = ?')
+    .bind(id, month()).first()
+  return {
+    available: !!env.OPENROUTER_API_KEY,
+    allowed: !!access?.allowed,
+    cap_usd: access?.cap_usd ?? 0,
+    spent_usd: used?.cost_usd ?? 0,
+    requests: used?.requests ?? 0,
+  }
+}
+
+async function recordCost(db, id, cost) {
+  await db.prepare(`
+    INSERT INTO ai_usage (account, month, cost_usd, requests) VALUES (?, ?, ?, 1)
+    ON CONFLICT (account, month) DO UPDATE SET
+      cost_usd = cost_usd + excluded.cost_usd, requests = requests + 1`)
+    .bind(id, month(), Number.isFinite(cost) && cost > 0 ? cost : 0).run()
+}
+
+/**
+ * What a call cost you, from OpenRouter's usage. `cost` is what OpenRouter
+ * charged. With your own provider key on OpenRouter (BYOK) that's only its fee,
+ * often 0, and the provider bills you the price itself, reported as
+ * `upstream_inference_cost`. Without BYOK that price is already in `cost`.
+ */
+export function usageCost(usage) {
+  if (!usage) return 0
+  const cost = Number(usage.cost) || 0
+  const upstream = usage.is_byok ? Number(usage.cost_details?.upstream_inference_cost) || 0 : 0
+  return cost + upstream
+}
+
+/** The cost OpenRouter reported in a stream's final usage chunk, read on the
+ *  way past while the stream itself goes to the app unchanged. */
+function costWatcher(onDone) {
+  let tail = ''
+  let cost = 0
+  const decoder = new TextDecoder()
+  return new TransformStream({
+    transform(chunk, controller) {
+      controller.enqueue(chunk)
+      tail += decoder.decode(chunk, { stream: true })
+      const lines = tail.split('\n')
+      tail = lines.pop()
+      for (const line of lines) {
+        if (!line.startsWith('data:') || !line.includes('"usage"')) continue
+        try {
+          const usage = JSON.parse(line.slice(5)).usage
+          if (usage) cost = usageCost(usage)
+        } catch { /* not ours */ }
+      }
+    },
+    flush() { onDone(cost) },
+  })
+}
+
+const OPENROUTER = 'https://openrouter.ai/api/v1/chat/completions'
+
+async function ai(request, env, ctx, acct) {
+  const standing = await aiStanding(env.DB, acct.id, env)
+  if (!standing.available) return json({ error: 'AI sharing isn\'t set up on this sync server' }, 503)
+  if (!standing.allowed) return json({ error: 'AI isn\'t shared with this account' }, 403)
+  if (standing.spent_usd >= standing.cap_usd) {
+    return json({ error: `this month's AI allowance ($${standing.cap_usd.toFixed(2)}) is used up` }, 402)
+  }
+  let body
+  try { body = await request.json() } catch { return json({ error: 'body is not JSON' }, 400) }
+  const models = String(env.AI_MODELS || '').split(',').map((m) => m.trim()).filter(Boolean)
+  if (!models.includes(body?.model)) return json({ error: `model ${body?.model} isn't shared` }, 403)
+  // Always ask for usage, which is where OpenRouter says what the call cost.
+  body.usage = { include: true }
+  const upstream = await fetch(OPENROUTER, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!upstream.ok) {
+    ctx.waitUntil(recordCost(env.DB, acct.id, 0))
+    return new Response(upstream.body, { status: upstream.status, headers: upstream.headers })
+  }
+  if (body.stream) {
+    // Registered now, while the request is live: a waitUntil made from the
+    // stream's end comes after Cloudflare has closed the request, and is dropped.
+    let finished
+    ctx.waitUntil(new Promise((resolve) => { finished = resolve }).then((cost) => recordCost(env.DB, acct.id, cost)))
+    const watched = upstream.body.pipeThrough(costWatcher((cost) => finished(cost)))
+    return new Response(watched, { status: 200, headers: upstream.headers })
+  }
+  const data = await upstream.json()
+  ctx.waitUntil(recordCost(env.DB, acct.id, usageCost(data?.usage)))
+  return json(data)
+}
+
+// ── Managing accounts ────────────────────────────────────────────────
+
+async function isAdmin(request, env) {
+  const key = bearer(request)
+  if (!env.ADMIN_KEY || key.length < 20) return false
+  // Compared as hashes: equal-length strings, so the time taken says nothing.
+  return (await sha256(key)) === (await sha256(env.ADMIN_KEY))
+}
+
+function newKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return 'ytf_' + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function listAccounts(db) {
+  const { results } = await db.prepare(`
+    SELECT a.id, a.name, a.created_at, e.email,
+      (a.key_hash NOT LIKE 'none:%' OR EXISTS (SELECT 1 FROM keys k WHERE k.account = a.id)) AS signed_in,
+      COALESCE(x.allowed, 0) AS ai_allowed, COALESCE(x.cap_usd, 0) AS ai_cap_usd,
+      COALESCE(u.cost_usd, 0) AS ai_spent_usd, COALESCE(u.requests, 0) AS ai_requests,
+      (SELECT COUNT(*) FROM rows r WHERE r.account = a.id AND r.deleted = 0) AS rows
+    FROM accounts a
+    LEFT JOIN emails e ON e.account = a.id
+    LEFT JOIN ai_access x ON x.account = a.id
+    LEFT JOIN ai_usage u ON u.account = a.id AND u.month = ?
+    ORDER BY a.created_at`).bind(month()).all()
+  return results.map((r) => ({ ...r, ai_allowed: !!r.ai_allowed, signed_in: !!r.signed_in }))
+}
+
+async function admin(request, env, url) {
+  const db = env.DB
+  const id = url.pathname.split('/')[4] || ''
+  if (request.method === 'GET' && !id) return json({ accounts: await listAccounts(db), month: month() })
+  let body = {}
+  if (request.method === 'POST' || request.method === 'PATCH') {
+    try { body = await request.json() } catch { return json({ error: 'body is not JSON' }, 400) }
+  }
+  const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : undefined
+  if (request.method === 'POST' && !id && body.email !== undefined) {
+    // A friend, by email: they sign in with Google, so there's no key to show.
+    const email = String(body.email).trim().toLowerCase()
+    if (!EMAIL.test(email)) return json({ error: 'that isn\'t an email address' }, 400)
+    if (await db.prepare('SELECT 1 FROM emails WHERE email = ?').bind(email).first()) {
+      return json({ error: `${email} is already on the list` }, 409)
+    }
+    const cap = body.ai_cap_usd === undefined ? 5 : Number(body.ai_cap_usd)
+    if (!(Number.isFinite(cap) && cap >= 0 && cap <= 1000)) return json({ error: 'ai_cap_usd must be between 0 and 1000' }, 400)
+    const acct = { id: crypto.randomUUID(), name: name || email, email }
+    await db.batch([
+      db.prepare('INSERT INTO accounts (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)')
+        .bind(acct.id, acct.name, NO_KEY(), Date.now()),
+      db.prepare('INSERT INTO emails (email, account) VALUES (?, ?)').bind(email, acct.id),
+      db.prepare('INSERT INTO ai_access (account, allowed, cap_usd) VALUES (?, ?, ?)')
+        .bind(acct.id, body.ai_allowed === false ? 0 : 1, cap),
+    ])
+    return json({ ...acct, accounts: await listAccounts(db) }, 201)
+  }
+  if (request.method === 'POST' && !id) {
+    const key = newKey()
+    const acct = { id: crypto.randomUUID(), name: name || '' }
+    await db.prepare('INSERT INTO accounts (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)')
+      .bind(acct.id, acct.name, await sha256(key), Date.now()).run()
+    return json({ ...acct, key }, 201)
+  }
+  if (!id || !(await db.prepare('SELECT 1 FROM accounts WHERE id = ?').bind(id).first())) {
+    return json({ error: 'no such account' }, 404)
+  }
+  if (request.method === 'PATCH') {
+    if (name !== undefined) await db.prepare('UPDATE accounts SET name = ? WHERE id = ?').bind(name, id).run()
+    if (body.ai_allowed !== undefined || body.ai_cap_usd !== undefined) {
+      const cap = body.ai_cap_usd === undefined ? null : Number(body.ai_cap_usd)
+      if (cap !== null && !(Number.isFinite(cap) && cap >= 0 && cap <= 1000)) {
+        return json({ error: 'ai_cap_usd must be between 0 and 1000' }, 400)
+      }
+      await db.prepare(`
+        INSERT INTO ai_access (account, allowed, cap_usd) VALUES (?1, COALESCE(?2, 0), COALESCE(?3, 0))
+        ON CONFLICT (account) DO UPDATE SET
+          allowed = COALESCE(?2, allowed), cap_usd = COALESCE(?3, cap_usd)`)
+        .bind(id, body.ai_allowed === undefined ? null : (body.ai_allowed ? 1 : 0), cap).run()
+    }
+    return json({ accounts: await listAccounts(db) })
+  }
+  if (request.method === 'DELETE') {
+    await db.batch([
+      db.prepare('DELETE FROM rows WHERE account = ?').bind(id),
+      db.prepare('DELETE FROM ai_access WHERE account = ?').bind(id),
+      db.prepare('DELETE FROM ai_usage WHERE account = ?').bind(id),
+      db.prepare('DELETE FROM emails WHERE account = ?').bind(id),
+      db.prepare('DELETE FROM keys WHERE account = ?').bind(id),
+      db.prepare('DELETE FROM logins WHERE account = ?').bind(id),
+      db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
+    ])
+    return json({ deleted: id, accounts: await listAccounts(db) })
+  }
+  return json({ error: 'not found' }, 404)
+}
+
+// ── Signing in with Google ────────────────────────────────────────────
+
+const LOGIN_TTL = 10 * 60 * 1000
+const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth'
+const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token'
+
+const callbackUrl = (url) => `${url.origin}/v1/auth/google/callback`
+
+const escape = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+function page(title, text, status = 200) {
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>YT Feed</title><body style="font:16px system-ui;background:#0f0f0f;color:#eee;display:grid;place-items:center;min-height:90vh;margin:0">
+<div style="max-width:420px;padding:24px"><h2 style="margin:0 0 8px">${escape(title)}</h2><p style="color:#aaa;line-height:1.5">${escape(text)}</p></div>`,
+  { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+}
+
+/** The claims in an ID token Google sent straight back over TLS, which is
+ *  all the checking such a token needs (Google's own advice). */
+function idClaims(token) {
+  const part = String(token || '').split('.')[1] || ''
+  const b64 = part.replace(/-/g, '+').replace(/_/g, '/')
+  try {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    return JSON.parse(new TextDecoder().decode(bytes))
+  } catch { return {} }
+}
+
+async function googleBegin(request, env, url) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    return json({ error: 'Google sign-in isn\'t set up on this sync server' }, 503)
+  }
+  let body
+  try { body = await request.json() } catch { return json({ error: 'body is not JSON' }, 400) }
+  const challenge = String(body.challenge || '')
+  if (!/^[0-9a-f]{64}$/.test(challenge)) return json({ error: 'challenge must be a SHA-256, in hex' }, 400)
+  const db = env.DB
+  await db.prepare('DELETE FROM logins WHERE created_at < ?').bind(Date.now() - LOGIN_TTL).run()
+  const login = crypto.randomUUID()
+  const state = newKey().slice(4)
+  await db.prepare('INSERT INTO logins (id, state, challenge, created_at) VALUES (?, ?, ?, ?)')
+    .bind(login, state, challenge, Date.now()).run()
+  const q = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID, redirect_uri: callbackUrl(url), response_type: 'code',
+    scope: 'openid email', state, prompt: 'select_account',
+  })
+  return json({ login, url: `${GOOGLE_AUTH}?${q}` })
+}
+
+async function googleCallback(env, url) {
+  const db = env.DB
+  const state = url.searchParams.get('state') || ''
+  const login = state && await db.prepare('SELECT id FROM logins WHERE state = ? AND created_at >= ?')
+    .bind(state, Date.now() - LOGIN_TTL).first()
+  if (!login) return page('That sign-in expired', 'Go back to YT Feed and press Sign in with Google again.', 400)
+  if (url.searchParams.get('error') || !url.searchParams.get('code')) {
+    await db.prepare('UPDATE logins SET refused = 1 WHERE id = ?').bind(login.id).run()
+    return page('Not signed in', 'Google sign-in was cancelled. You can close this tab.', 400)
+  }
+  const res = await fetch(GOOGLE_TOKEN, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code: url.searchParams.get('code'), client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: callbackUrl(url), grant_type: 'authorization_code',
+    }),
+  })
+  const claims = res.ok ? idClaims((await res.json()).id_token) : {}
+  const email = String(claims.email || '').toLowerCase()
+  const issuer = ['accounts.google.com', 'https://accounts.google.com'].includes(claims.iss)
+  if (!res.ok || !issuer || claims.aud !== env.GOOGLE_CLIENT_ID || claims.email_verified !== true || !email) {
+    return page('Couldn\'t sign in', 'Google didn\'t confirm an email address. Try again from YT Feed.', 400)
+  }
+  const listed = await db.prepare('SELECT account FROM emails WHERE email = ?').bind(email).first()
+  await db.prepare('UPDATE logins SET email = ?, account = ?, refused = ? WHERE id = ?')
+    .bind(email, listed?.account ?? null, listed ? 0 : 1, login.id).run()
+  if (!listed) {
+    return page('Not on the list', `${email} hasn't been added to this sync server. Ask the person who runs it to add this address, then sign in again.`, 403)
+  }
+  return page('Signed in', `Signed in as ${email}. Go back to YT Feed; you can close this tab.`)
+}
+
+async function googleFinish(request, env) {
+  let body
+  try { body = await request.json() } catch { return json({ error: 'body is not JSON' }, 400) }
+  const db = env.DB
+  const row = await db.prepare('SELECT * FROM logins WHERE id = ? AND created_at >= ?')
+    .bind(String(body.login || ''), Date.now() - LOGIN_TTL).first()
+  if (!row || row.challenge !== await sha256(String(body.verifier || ''))) {
+    return json({ error: 'no such sign-in, or it expired' }, 404)
+  }
+  if (row.refused) {
+    await db.prepare('DELETE FROM logins WHERE id = ?').bind(row.id).run()
+    return json({ error: row.email ? `${row.email} isn't on this sync server's list` : 'sign-in was cancelled', email: row.email }, 403)
+  }
+  if (!row.account) return json({ pending: true }, 202)
+  const key = newKey()
+  const acct = await db.prepare('SELECT name FROM accounts WHERE id = ?').bind(row.account).first()
+  await db.batch([
+    db.prepare('INSERT INTO keys (hash, account, created_at) VALUES (?, ?, ?)').bind(await sha256(key), row.account, Date.now()),
+    db.prepare('DELETE FROM logins WHERE id = ?').bind(row.id),
+  ])
+  return json({ key, name: acct?.name || row.email, email: row.email })
 }
 
 /** The change as stored, or a reason it can't be. */
@@ -104,16 +445,26 @@ async function pull(url, db, acct) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const route = `${request.method} ${url.pathname}`
     if (route === 'GET /') return json({ service: 'yt-feed-sync' })
-    if (!['POST /v1/push', 'GET /v1/pull', 'GET /v1/me'].includes(route)) {
+    if (route === 'POST /v1/auth/google/begin') return googleBegin(request, env, url)
+    if (route === 'GET /v1/auth/google/callback') return googleCallback(env, url)
+    if (route === 'POST /v1/auth/google/finish') return googleFinish(request, env)
+    if (url.pathname.startsWith('/v1/admin/accounts')) {
+      if (!(await isAdmin(request, env))) return json({ error: 'not the admin key' }, 401)
+      return admin(request, env, url)
+    }
+    if (!['POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions'].includes(route)) {
       return json({ error: 'not found' }, 404)
     }
     const acct = await account(request, env.DB)
     if (!acct) return json({ error: 'unknown sync key' }, 401)
-    if (route === 'GET /v1/me') return json({ account: acct.id, name: acct.name })
+    if (route === 'GET /v1/me') {
+      return json({ account: acct.id, name: acct.name, ai: await aiStanding(env.DB, acct.id, env) })
+    }
+    if (route === 'POST /v1/ai/chat/completions') return ai(request, env, ctx, acct)
     if (route === 'POST /v1/push') return push(request, env.DB, acct)
     return pull(url, env.DB, acct)
   },

@@ -4,6 +4,13 @@ name = "ytfeed-sync"
 main = "src/worker.js"
 compatibility_date = "2026-12-01"
 
+# Sharing your AI key: the models the app uses (backend/app/config.py), and no
+# others. Secrets go with it, set with `npx wrangler secret put <NAME>`:
+# OPENROUTER_API_KEY (yours), ADMIN_KEY (for the app's Admin page), and
+# GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (friends signing in; README.md).
+[vars]
+AI_MODELS = "google/gemini-3.1-flash-lite,deepseek/deepseek-v4.1-flash,deepseek/deepseek-v4-flash"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "ytfeed-sync"

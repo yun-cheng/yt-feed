@@ -1,7 +1,7 @@
 """The keys and connection details, as the code that uses them sees them.
 
 Two places can supply a value. `app_settings` stores what was typed into
-**Settings → Connections**, which is how a deployment nobody wants to hand-edit
+**Settings → Services**, which is how a deployment nobody wants to hand-edit
 files for gets configured. `config.py` reads the environment, which is how this
 app was configured before there was a UI and how a deployer who prefers files
 still can. **Stored wins**, and an unset stored value falls through rather than
@@ -41,6 +41,7 @@ _ENV_FIELD = {
     "youtube_proxy": "youtube_proxy",
     "sync_url": "sync_url",
     "sync_key": "sync_key",
+    "sync_admin_key": "sync_admin_key",
 }
 
 _stored: dict[str, str] | None = None

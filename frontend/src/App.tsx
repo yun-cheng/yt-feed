@@ -29,7 +29,8 @@ import type { ImportResult } from './components/ImportDialog'
 import LocalPage, { addLocalFolder } from './components/LocalPage'
 import LocalFolderPage from './components/LocalFolderPage'
 import LocalWatchPage from './components/LocalWatchPage'
-import SettingsPage from './components/SettingsPage'
+import SettingsPage, { SETTINGS_NAVIGATED } from './components/SettingsPage'
+import AdminPage from './components/AdminPage'
 import { fetchFolders, fetchFolderVideos } from './lib/local'
 import type { LocalFolder, LocalVideo } from './lib/local'
 import { DEFAULT_RANGE, formatAge, inWindow, parseAge, stampMs } from './lib/timeWindow'
@@ -220,7 +221,7 @@ export function filterByLength<T extends VideoItem>(videos: T[], lengths: string
 // mounted underneath with its scroll and loaded videos intact.
 // 'local' is the list of local folders; 'localfolder' is one folder's videos.
 // /local/:folderId/:videoId is likewise an OVERLAY over the folder page.
-type Page = 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings'
+type Page = 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
 
 type PathState = {
   page: Page
@@ -270,7 +271,9 @@ function parsePath(): PathState {
   if (path === '/search') return { page: 'search', ...base }
   if (path === '/playlists') return { page: 'playlists', ...base }
   if (path === '/local') return { page: 'local', ...base }
-  if (path === '/settings') return { page: 'settings', ...base }
+  // /settings/<section> is a layer inside Settings, which reads it itself.
+  if (path === '/settings' || path.startsWith('/settings/')) return { page: 'settings', ...base }
+  if (path === '/admin') return { page: 'admin', ...base }
   // /local/:folderId, optionally with a video — the video is an overlay over the
   // folder page, the same arrangement /watch/:id has over the feed.
   const lm = path.match(/^\/local\/(\d+)(?:\/([^/]+))?/)
@@ -450,6 +453,8 @@ export function buildPath(s: UrlState): string {
     : page === 'playlist' && s.playlistId != null ? `/playlist/${s.playlistId}`
     // A folder's own path is /local/:id, pushed directly.
     : page === 'localfolder' ? '/local'
+    // A section of Settings keeps its own path (SettingsPage owns it).
+    : page === 'settings' && location.pathname.startsWith('/settings/') ? location.pathname
     : `/${page}`
   return qs ? `${path}?${qs}` : path
 }
@@ -725,6 +730,7 @@ const PAGE_TITLES: Partial<Record<Page, string>> = {
   history: 'History',
   local: 'Local',
   settings: 'Settings',
+  admin: 'Admin',
 }
 
 export default function App() {
@@ -1685,11 +1691,13 @@ export default function App() {
 
   // ── Actions ───────────────────────────────────────────
   // pushState for explicit navigations (page/channel changes create a history entry)
-  const setPage = useCallback((p: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings') => {
+  const setPage = useCallback((p: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
     if (p !== page) leavePresetRef.current()
     // Push the bare page path; the URL-sync effect appends that page's filters
     // (replaceState) once the state below has settled.
-    history.pushState(null, '', buildPath({ page: p, channelId: selectedChannelId, tags: selectedTags }))
+    // Settings from the sidebar is always its top layer, even from inside a section.
+    history.pushState(null, '', p === 'settings' ? '/settings' : buildPath({ page: p, channelId: selectedChannelId, tags: selectedTags }))
+    if (p === 'settings') window.dispatchEvent(new Event(SETTINGS_NAVIGATED))
     setPageRaw(p)
     setSelectedPlaylistId(null)
     mainRef.current?.scrollTo({ top: 0 })
@@ -2307,6 +2315,8 @@ export default function App() {
         )}
         {page === 'settings' ? (
           <SettingsPage onPageDefaultsChange={applyPageDefaults} />
+        ) : page === 'admin' ? (
+          <AdminPage />
         ) : page === 'search' ? (
           <SearchPage
             query={searchInput}

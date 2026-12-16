@@ -56,20 +56,77 @@ You need a free Cloudflare account. Then, from this folder:
 
    `deploy` prints the address, like `https://ytfeed-sync.<you>.workers.dev`.
 
-4. Make an account for each person (you included). Each prints a sync key,
-   once:
+4. Make an account for yourself. It prints a sync key, once. (Friends sign in
+   with Google instead; see Sharing with friends, below.)
 
    ```bash
    npm run account -- "Zeke"
    ```
 
-5. On each Mac, in YT Feed's **Settings → Connections**, enter the address as
+5. On each Mac, in YT Feed's **Settings → Sync**, enter the address as
    **Sync server** and the key as **Sync key**. **Test** says whose account the
    key is; the line under it says how syncing is going.
 
 Turn on the Mac with the data first and let it sync, then the other one. A Mac
 that already holds the same data (copied with the import script) is fine too:
 rows that are the same on both arrive once, not twice.
+
+## Sharing with friends
+
+Add a friend's Google email on your app's **Admin** page. They then sign in
+with Google from their own YT Feed and get two things:
+
+- **Sync of their own data** between their Macs, kept apart from yours. It's
+  stored on your server, so you could read it, as you can read your own.
+- **Your AI key**, if **Share AI** is on: the app's AI features (translation,
+  summaries, Ask, tagging) work for them with your OpenRouter key, up to the
+  monthly limit you set for each person, billed to you.
+
+They never receive your OpenRouter key. It lives on the server as a secret.
+Their app sends its AI requests to the server, which checks that you share AI
+with them and how much of their monthly limit is left. It then passes the
+request to OpenRouter and adds OpenRouter's price for it to their month. Only
+the models the app uses (`AI_MODELS` in `wrangler.toml`) get through. A Mac with
+its own OpenRouter key always uses that. On one without, the sync status line
+in Settings shows how much is left this month. At the limit, AI features stop
+for them until the next month (UTC) or until you raise it.
+
+**How a friend signs in.** Only emails you added get in, and only once Google
+confirms the person owns that email. Their app starts the sign-in holding a
+secret and gives the server only its hash. The server hands out a key for that
+Mac only to whoever shows the secret, so someone who sees the sign-in link gets
+nothing. Each Mac gets its own key. Removing a friend signs out every one of
+their Macs and deletes what they synced.
+
+**Setting it up (once):**
+
+1. In the Google Cloud console, under APIs & Services → Credentials, create an
+   OAuth client ID of type **Web application**. Its authorized redirect URI is
+   your Worker's address plus `/v1/auth/google/callback`, e.g.
+   `https://ytfeed-sync.<you>.workers.dev/v1/auth/google/callback`. Then, on
+   the OAuth consent screen, **publish the app**. It asks only for an email
+   address, so Google needs no review. Left in Testing, only the test users
+   you list can sign in.
+2. Then:
+
+   ```bash
+   npx wrangler d1 execute ytfeed-sync --remote --file schema.sql   # the new tables
+   npx wrangler secret put OPENROUTER_API_KEY                       # paste your key when asked
+   npx wrangler secret put ADMIN_KEY                                # a long random string
+   npx wrangler secret put GOOGLE_CLIENT_ID
+   npx wrangler secret put GOOGLE_CLIENT_SECRET
+   npm run deploy
+   ```
+
+3. In your own app, enter the same admin key under **Settings → Sync →
+   Sync server admin key**. An **Admin** page appears in the sidebar, only for
+   the app's owner. It shows the address to send friends and who has access.
+   There you can turn **Share AI** on or off, set each person's **monthly
+   limit**, and see what each spent this month. The admin key never reaches
+   the page: the app's backend adds it to each request.
+
+**For the friend:** in their YT Feed, paste your server's address into
+**Settings → Sync → Sync server**, then press **Sign in with Google**.
 
 ## Developing
 

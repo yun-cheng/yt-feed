@@ -5,7 +5,7 @@ import { t } from '../lib/i18n'
 
 export type TopBarVariant =
   | 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search'
-  | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'settings'
+  | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'settings' | 'admin'
 
 export type ContentMode = 'videos' | 'shorts'
 

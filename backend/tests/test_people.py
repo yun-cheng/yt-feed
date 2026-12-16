@@ -298,3 +298,34 @@ async def test_a_family_member_signing_in_leaves_the_shared_token_alone(
     # …and they're signed in as themselves, on their own row.
     me = (await client.get("/api/auth/me")).json()
     assert me["id"] == made["id"]
+
+
+# ── The app's keys are the owner's ───────────────────────────────────
+
+
+async def test_the_owner_sees_and_sets_the_keys(client, owner):
+    body = (await client.get("/api/settings")).json()
+    assert body["owner"] is True
+    assert {"openrouter_api_key", "sync_key"} <= {s["key"] for s in body["settings"]}
+    r = await client.put("/api/settings", json={"values": {"youtube_proxy": "http://proxy.example:8080"}})
+    assert r.status_code == 200
+
+
+async def test_someone_else_sees_only_their_own_settings(client, owner):
+    """Changing the OpenRouter key would change whose account pays; changing
+    the sync key would send the household's data somewhere else."""
+    made = (await client.post("/api/users", json={"name": "Sister"})).json()
+    await client.get(f"/api/users/join/{made['login_token']}")
+
+    body = (await client.get("/api/settings")).json()
+    assert body["owner"] is False
+    keys = {s["key"] for s in body["settings"]}
+    assert "theme" in keys
+    assert not {"openrouter_api_key", "sync_url", "sync_key", "sync_admin_key", "youtube_cookies"} & keys
+    assert "openrouter_api_key" not in body["values"]
+
+    refused = await client.put("/api/settings", json={"values": {"openrouter_api_key": "sk-or-theirs"}})
+    assert refused.status_code == 403
+    assert (await client.post("/api/settings/test/openrouter_api_key")).status_code == 403
+    # Their own preferences still save.
+    assert (await client.put("/api/settings", json={"values": {"theme": "light"}})).status_code == 200

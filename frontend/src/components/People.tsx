@@ -34,7 +34,7 @@ function loginUrl(token: string) {
  * The link is shown once here and again on demand, because it IS the credential
  * — there is nothing else to look up if it's lost, only a new one to mint.
  */
-export default function People() {
+export default function People({ bare = false }: { bare?: boolean } = {}) {
   const [people, setPeople] = useState<Person[] | null>(null)
   const [name, setName] = useState('')
   const [link, setLink] = useState<{ id: number; url: string } | null>(null)
@@ -92,9 +92,12 @@ export default function People() {
 
   return (
     <section className="mb-8">
-      <h3 className="mb-3 text-xs font-medium uppercase tracking-wide text-shade-99">
-        {t('People')}
-      </h3>
+      {/* On its own Settings page, whose title already says People. */}
+      {!bare && (
+        <h3 className="mb-3 text-xs font-medium uppercase tracking-wide text-shade-99">
+          {t('People')}
+        </h3>
+      )}
 
       <p className="mb-3 text-xs leading-relaxed text-shade-99">
         {t('Everyone here keeps their own history, playlists, tags and saved videos. Channels and downloads are shared — one copy, fetched once.')}

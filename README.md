@@ -220,7 +220,7 @@ That last line prints a link with a one-time token in it. Open it, claim the
 deployment, and you are its owner — after which nobody else can sign in unless
 you invite them from **Settings → People**.
 
-Then fill in what you want under **Settings → Connections**. Nothing there is
+Then fill in what you want under **Settings → Services**. Nothing there is
 required to get a feed:
 
 | | what it turns on | without it |
@@ -248,7 +248,7 @@ be deployed anywhere else.
 **A hosted address may get refused by YouTube.** Datacenter IP ranges are asked
 to "confirm you're not a bot" far more often than home connections, and yt-dlp
 is what the scan, the previews, the captions and the downloads all go through.
-Settings → Connections takes a cookie jar or a proxy to answer that, and the
+Settings → Services takes a cookie jar or a proxy to answer that, and the
 line under the cookies field says whether extraction is currently getting
 through. A machine at home remains the reliable host. Full detail, including the
 account-safety caveat on cookies, is in **[docs/deploying.md](docs/deploying.md)**.
@@ -345,7 +345,7 @@ on top of it; they add channels by hand rather than importing subscriptions.
 ### AI tagging (optional)
 
 LLM channel tagging needs an [OpenRouter](https://openrouter.ai) key. Paste it
-into **Settings → Connections** — there is a **Test** button next to it — or set
+into **Settings → Services** — there is a **Test** button next to it — or set
 `OPENROUTER_API_KEY` in `backend/.env` if you'd rather keep it in a file. A
 stored key wins over the file; see
 [`backend/app/runtime_config.py`](backend/app/runtime_config.py).

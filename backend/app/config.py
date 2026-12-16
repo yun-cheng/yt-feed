@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     # --- OAuth (optional, only for initial subscription import) ---
     # A bootstrap default only. The live values are stored in the database and
-    # set from Settings → Connections — see app/runtime_config.py, which reads
+    # set from Settings → Services — see app/runtime_config.py, which reads
     # these when nothing has been stored.
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -62,7 +62,7 @@ class Settings(BaseSettings):
 
     # --- YouTube extraction (yt-dlp) ---
     # Route yt-dlp's requests through a proxy, for a host whose address YouTube
-    # refuses. Bootstrap default; normally set from Settings → Connections. Kept
+    # refuses. Bootstrap default; normally set from Settings → Services. Kept
     # as env too because it is the one value you may want in place BEFORE first
     # boot: the first scan starts 30 seconds in, and on a blocked address that is
     # a scan that fetches nothing.
@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     meili_master_key: str = ""
 
     # --- LLM (OpenRouter — shared by AI features like channel tagging) ---
-    # Bootstrap default. Normally set from Settings → Connections instead; see
+    # Bootstrap default. Normally set from Settings → Services instead; see
     # app/runtime_config.py for which wins.
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -130,9 +130,10 @@ class Settings(BaseSettings):
     ytdlp_node_path: str = ""
 
     # Sync with your other Macs (app/sync.py). Normally set in Settings →
-    # Connections; these are the bootstrap defaults, as for the other keys.
+    # Services; these are the bootstrap defaults, as for the other keys.
     sync_url: str = ""
     sync_key: str = ""
+    sync_admin_key: str = ""
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 

@@ -24,10 +24,22 @@ async def read_settings(user: User | None = Depends(auth.user_or_sole)):
     Each entry carries its `scope`, so the page can say which switches it's
     changing for everyone.
     """
-    return {
-        "settings": app_settings.described(),
-        "values": await app_settings.all_values(user.id if user else None),
-    }
+    owner = await auth.is_owner(user)
+    specs = app_settings.described()
+    values = await app_settings.all_values(user.id if user else None)
+    if not owner:
+        # The keys are the owner's to see and change; the rest of the page
+        # doesn't show anyone else a field they'd be refused at.
+        hidden = {s["key"] for s in specs if s["type"] == "secret"}
+        specs = [s for s in specs if s["key"] not in hidden]
+        values = {k: v for k, v in values.items() if k not in hidden}
+    return {"settings": specs, "values": values, "owner": owner}
+
+
+async def _require_owner_for_keys(keys, user: User | None) -> None:
+    secret = [k for k in keys if (spec := app_settings._BY_KEY.get(k)) and spec.type == "secret"]
+    if secret and not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner changes its keys.")
 
 
 @router.put("")
@@ -47,6 +59,7 @@ async def write_settings(
     from app.routers.setup import authorize_write
 
     await authorize_write(request, user)
+    await _require_owner_for_keys(body.values, user)
     try:
         values = await app_settings.put(body.values, user.id if user else None)
     except (KeyError, ValueError) as e:
@@ -135,11 +148,25 @@ async def _test_sync() -> tuple[bool, str]:
     return True, f"Connected as {name}."
 
 
-_TESTS = {"openrouter_api_key": _test_openrouter, "meili_master_key": _test_meili, "sync_key": _test_sync}
+async def _test_sync_admin() -> tuple[bool, str]:
+    from app.routers.sync import admin_call
+
+    try:
+        r = await admin_call("GET", "")
+    except HTTPException as e:
+        return False, str(e.detail)
+    n = len(r.get("accounts", []))
+    return True, f"Managing {n} account{'' if n == 1 else 's'}."
+
+
+_TESTS = {
+    "openrouter_api_key": _test_openrouter, "meili_master_key": _test_meili,
+    "sync_key": _test_sync, "sync_admin_key": _test_sync_admin,
+}
 
 
 @router.post("/test/{key}")
-async def test_setting(key: str, user: User | None = Depends(auth.user_or_sole)):
+async def test_setting(key: str, request: Request, user: User | None = Depends(auth.user_or_sole)):
     """Check one credential against the service it's for.
 
     Behind the same auth as writing it, and it reports only whether the thing
@@ -148,5 +175,9 @@ async def test_setting(key: str, user: User | None = Depends(auth.user_or_sole))
     check = _TESTS.get(key)
     if check is None:
         raise HTTPException(404, f"{key} can't be tested")
+    from app.routers.setup import authorize_write
+
+    await authorize_write(request, user)
+    await _require_owner_for_keys([key], user)
     ok, text = await check()
     return {"ok": ok, "text": text}

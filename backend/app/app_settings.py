@@ -9,7 +9,7 @@ server. A switch that governs an unattended background job especially: turning i
 *on* deserves to be deliberate, but turning it *off* has to be immediate, and
 "edit .env, restart uvicorn" is the wrong shape for a kill switch.
 
-**API keys live here too** (the `Connections` group, `type="secret"`), which is
+**API keys live here too** (the `Services` and `Sync` groups, `type="secret"`), which is
 the one place that division moved. A key is a property of the deployment rather
 than a preference — but requiring a file before the app will start is the step a
 person deploying this gets wrong, and it is a bad step to get wrong: the app
@@ -87,7 +87,7 @@ class Spec:
 
 
 SPEC: tuple[Spec, ...] = (
-    # --- Connections -------------------------------------------------------
+    # --- Services (and, after them, Sync) -----------------------------------
     # The keys and credentials a deployment needs, so that deploying this app is
     # `docker compose up` and then filling in a form — rather than creating a
     # file the app won't start without. All `scope="app"`: they are properties of
@@ -111,7 +111,7 @@ SPEC: tuple[Spec, ...] = (
             "works and channels are tagged by language alone. "
             "Get one at openrouter.ai."
         ),
-        group="Connections",
+        group="Services",
     ),
     Spec(
         key="google_client_id",
@@ -126,7 +126,7 @@ SPEC: tuple[Spec, ...] = (
             "address + /api/auth/callback as a redirect URI. Without it, channels "
             "are added by hand."
         ),
-        group="Connections",
+        group="Services",
     ),
     Spec(
         key="google_client_secret",
@@ -135,7 +135,7 @@ SPEC: tuple[Spec, ...] = (
         scope="app",
         label="Google OAuth client secret",
         description="The secret from the same OAuth client as the ID above.",
-        group="Connections",
+        group="Services",
     ),
     Spec(
         key="youtube_cookies",
@@ -159,7 +159,7 @@ SPEC: tuple[Spec, ...] = (
             "a known way to get an account flagged. Use a throwaway account, "
             "never your main one."
         ),
-        group="Connections",
+        group="Services",
     ),
     Spec(
         key="youtube_proxy",
@@ -177,7 +177,7 @@ SPEC: tuple[Spec, ...] = (
             "datacenter address doesn't. Applies to metadata, captions and "
             "downloads alike."
         ),
-        group="Connections",
+        group="Services",
     ),
     Spec(
         key="meili_master_key",
@@ -193,7 +193,7 @@ SPEC: tuple[Spec, ...] = (
             "from outside. Search is optional throughout: without it, search "
             "returns nothing and everything else is unaffected."
         ),
-        group="Connections",
+        group="Services",
     ),
     Spec(
         key="sync_url",
@@ -210,7 +210,7 @@ SPEC: tuple[Spec, ...] = (
             "sync server (sync/README.md says how to set one up). Each Mac still "
             "scans YouTube itself and works offline."
         ),
-        group="Connections",
+        group="Sync",
     ),
     Spec(
         key="sync_key",
@@ -226,7 +226,23 @@ SPEC: tuple[Spec, ...] = (
             "Whoever has it can read and change everything that syncs, so treat "
             "it like a password."
         ),
-        group="Connections",
+        group="Sync",
+    ),
+    Spec(
+        key="sync_admin_key",
+        type="secret",
+        default=lambda: "",
+        scope="app",
+        testable=True,
+        placeholder="only on the Mac of whoever runs the sync server",
+        label="Sync server admin key",
+        description=(
+            "For whoever runs the sync server. Adds an Admin page to the "
+            "sidebar, where you share the server and your AI key with friends "
+            "by their Google email, each up to a monthly amount. It's the "
+            "ADMIN_KEY secret on the server (sync/README.md)."
+        ),
+        group="Sync",
     ),
     Spec(
         key="theme",

@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLang, setLangSetting } from '../lib/i18n'
 import { captionDefaults, setCaptionDefaults } from '../lib/captionDefaults'
 import { formatCount } from '../lib/richText'
@@ -86,7 +86,9 @@ describe('the settings page', () => {
       return respond({ ...values })
     }))
   }
-  afterEach(() => { vi.unstubAllGlobals() })
+  // Settings is layered: these live on its Language page.
+  beforeEach(() => { window.history.pushState(null, '', '/settings/language') })
+  afterEach(() => { vi.unstubAllGlobals(); window.history.pushState(null, '', '/') })
 
   it('offers a choice as a menu and saves the pick', async () => {
     serve({ app_language: 'auto', caption_lang: '' })

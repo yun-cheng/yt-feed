@@ -62,7 +62,7 @@ player challenge needs a JavaScript runtime, and the app provides its own: it
 runs its own binary as Node, so Homebrew's `deno` isn't needed.
 
 **Keys.** The app reads no `.env`. The OpenRouter key (translation) and a
-Google OAuth client (importing subscriptions) go in **Settings → Connections**.
+Google OAuth client (importing subscriptions) go in **Settings → Services**.
 
 ## Bringing your data over
 

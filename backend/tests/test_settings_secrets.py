@@ -233,5 +233,5 @@ def test_every_connection_setting_is_the_deployments_not_a_persons():
     """A per-person copy of an API key would mean whoever saved last decides
     whose account gets billed."""
     for s in app_settings.described():
-        if s["group"] == "Connections":
+        if s["group"] in ("Services", "Sync"):
             assert s["scope"] == "app", s["key"]

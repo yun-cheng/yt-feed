@@ -20,7 +20,7 @@ alongside a rewrite of every query in the app.
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -178,3 +178,19 @@ async def account(user: User | None = Depends(user_or_sole)) -> User:
     if user is None:
         raise HTTPException(401, "Sign in first — /api/auth/login")
     return user
+
+
+async def is_owner(user: User | None) -> bool:
+    """Whether `user` runs this install: the first account, the one that
+    claimed it. Before anyone has (`user` None on an empty database), whoever
+    passed the setup check is setting it up, which is the owner's job.
+
+    The app-wide keys (Settings → Services and Sync) and the Admin page are the
+    owner's alone: on a household server, a family member changing the
+    OpenRouter key would change whose account pays.
+    """
+    async with async_session() as session:
+        first = await session.scalar(select(func.min(User.id)))
+    if user is None:
+        return first is None
+    return user.id == first

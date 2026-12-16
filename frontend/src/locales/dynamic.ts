@@ -119,8 +119,9 @@ export const DYNAMIC_MESSAGES: string[] = [
   'Translate comments into',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.',
   'Same as the app',
-  // Connections — the keys and credentials a deployment needs.
-  'Connections',
+  // Services and Sync — the keys and credentials a deployment needs.
+  'Services',
+  'Sync',
   'OpenRouter API key',
   'Turns on the AI features: channel and video tagging, caption translation, video summaries and Ask. Without it the rest of the app works and channels are tagged by language alone. Get one at openrouter.ai.',
   'Google OAuth client ID',
@@ -133,4 +134,11 @@ export const DYNAMIC_MESSAGES: string[] = [
   'The other answer to the same problem: send yt-dlp\'s requests from somewhere else. A residential proxy is what usually works where a datacenter address doesn\'t. Applies to metadata, captions and downloads alike.',
   'Meilisearch key',
   'Only for pointing MEILI_URL at a Meilisearch that requires a key. The one in the bundled compose file needs none — it isn\'t reachable from outside. Search is optional throughout: without it, search returns nothing and everything else is unaffected.',
+  // Sync (backend/app/app_settings.py)
+  'Sync server',
+  'Keeps your library, history, notes, playlists, Ask answers and translations the same on each of your Macs. The address of your sync server (sync/README.md says how to set one up). Each Mac still scans YouTube itself and works offline.',
+  'Sync key',
+  'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.',
+  'Sync server admin key',
+  'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).',
 ]

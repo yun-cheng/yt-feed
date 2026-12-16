@@ -64,12 +64,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const envFile = path.join(REPO, 'backend', '.env')
     if (fs.existsSync(envFile)) {
       // Names only. The app reads no .env, so keys set there have to be
-      // entered once in its Settings → Connections.
+      // entered once in its Settings → Services.
       const names = fs.readFileSync(envFile, 'utf8').split('\n')
         .map((l) => l.match(/^\s*([A-Z][A-Z0-9_]*)\s*=\s*\S/)?.[1]).filter(Boolean)
       if (names.length) {
         console.log(`\n${path.relative(process.cwd(), envFile)} sets ${names.join(', ')}.`)
-        console.log('The Mac app reads no .env: enter the keys you use in Settings → Connections.')
+        console.log('The Mac app reads no .env: enter the keys you use in Settings → Services.')
       }
     }
   } catch (e) {

@@ -25,6 +25,8 @@ class Server:
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.headers.get("authorization") != "Bearer ytf_test_key_000000000000":
             return httpx.Response(401, json={"error": "unknown sync key"})
+        if request.url.path == "/v1/me":
+            return httpx.Response(200, json={"account": "a", "name": "Me", "ai": {"allowed": False}})
         if request.url.path == "/v1/push":
             accepted = 0
             for c in json.loads(request.content)["changes"]:

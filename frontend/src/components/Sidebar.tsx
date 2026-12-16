@@ -3,6 +3,7 @@ import type { TagInfo, LabelCount } from '../App'
 import { WATCH_STATUSES, VIDEO_LENGTHS, isExcluded, tagName } from '../App'
 import type { Preset } from '../lib/presets'
 import { t } from '../lib/i18n'
+import { useSyncAdmin } from '../lib/syncAdmin'
 
 type Props = {
   tags: TagInfo[]
@@ -13,8 +14,8 @@ type Props = {
   // neither meaning is reached by cycling past the other.
   onExcludeTag?: (tag: string) => void
   onSetTags: (tags: string[]) => void
-  page: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings'
-  onPageChange: (p: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings') => void
+  page: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
+  onPageChange: (p: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => void
   onHome: () => void
   onToggleCollapse: () => void
   onClearFilter: () => void
@@ -120,6 +121,13 @@ const SettingsIcon = () => (
   <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
     <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
     <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+  </svg>
+)
+
+const AdminIcon = () => (
+  <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4"/>
   </svg>
 )
 
@@ -443,6 +451,8 @@ const ALL_FILTERS = { watchStatus: true, tags: true, hidden: true, contentMode: 
 
 export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag, onSetTags, page, onPageChange, onHome, onToggleCollapse, onClearFilter, collapsed, watchLaterCount, downloadsCount, playlistsCount, importedCount, localFoldersCount, watchStatuses, onToggleWatchStatus, watchStatusOptions = WATCH_STATUSES, tagFilteredCounts, filters = ALL_FILTERS, lengths, onToggleLength, presets, activePresetId, onSavePreset, onApplyPreset, onDeletePreset, hiddenCount, showHidden, onToggleShowHidden, summarisedOnly, onToggleSummarised, channelMode, channelLabels, channelLabelsBuilding, channelHasTopics, selectedLabel, onToggleLabel }: Props) {
   const showHiddenToggle = filters.hidden && !!hiddenCount
+  // Only where this app manages a sync server, for its owner.
+  const admin = useSyncAdmin()
   const grouped = new Map<string, TagInfo[]>()
   for (const tag of tags) {
     const g = tag.group || 'Other'
@@ -723,6 +733,19 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
           <SettingsIcon />
           {t('Settings')}
         </button>
+        {(admin.enabled || page === 'admin') && (
+          <button
+            onClick={() => onPageChange('admin')}
+            className={`w-full flex items-center gap-4 px-4 py-2.5 text-sm transition-colors ${
+              page === 'admin'
+                ? 'bg-shade-27 text-white font-medium'
+                : 'text-shade-aa hover:bg-shade-1a hover:text-white'
+            }`}
+          >
+            <AdminIcon />
+            {t('Admin')}
+          </button>
+        )}
       </div>
 
       <div className="border-t border-shade-27 mx-4" />

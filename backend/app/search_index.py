@@ -51,7 +51,7 @@ _ID_PAGE = 50_000
 
 def _headers() -> dict[str, str]:
     # Read per call rather than captured: the key is a setting now (Settings →
-    # Connections), so pointing this at a different Meilisearch has to take
+    # Services), so pointing this at a different Meilisearch has to take
     # effect without a restart.
     key = runtime_config.meili_master_key()
     return {"Authorization": f"Bearer {key}"} if key else {}
