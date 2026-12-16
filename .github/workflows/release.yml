@@ -44,7 +44,9 @@ jobs:
 
       - name: Install
         run: |
-          npm ci --prefix frontend
+          # --legacy-peer-deps as in the Dockerfile: react-headroom still names
+          # React 18 as its peer, and a plain npm ci refuses the tree.
+          npm ci --prefix frontend --legacy-peer-deps
           npm ci --prefix desktop
 
       - name: Take the version from the tag
