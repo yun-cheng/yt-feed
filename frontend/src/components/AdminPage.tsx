@@ -36,6 +36,8 @@ export default function AdminPage() {
   const [cap, setCap] = useState('5')
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  // The account whose Google email is being typed in, and what's typed.
+  const [attaching, setAttaching] = useState<{ id: string; email: string } | null>(null)
 
   /** One account by id, or with none, the list. */
   const call = useCallback(async (id: string, init?: RequestInit) => {
@@ -60,6 +62,7 @@ export default function AdminPage() {
   async function change(id: string, patch: Partial<Account>) {
     const d = await call(id, { method: 'PATCH', body: JSON.stringify(patch) })
     if (d) setAccounts(d.accounts)
+    return !!d
   }
 
   async function add() {
@@ -160,11 +163,45 @@ export default function AdminPage() {
             <div key={a.id} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3">
               <div className="min-w-0 flex-1">
                 <span className="break-all text-sm text-white">{a.email || a.name || a.id.slice(0, 8)}</span>
+                {a.email && a.name && a.name !== a.email && <span className="ml-2 text-xs text-shade-99">{a.name}</span>}
                 {a.is_you && <span className="ml-2 text-xs text-shade-99">{t('you')}</span>}
                 <p className="text-xs text-shade-99">
                   {a.signed_in ? t('{n} rows synced', { n: a.rows.toLocaleString() }) : t('Hasn’t signed in yet')}
                   {a.ai_allowed && <> · {t('{spent} of {cap} this month', { spent: usd(a.ai_spent_usd), cap: usd(a.ai_cap_usd) })}</>}
                 </p>
+                {/* An account made with a key has no email: attaching one lets
+                    Google sign in to it, on a new Mac say, with its data. */}
+                {!a.email && (attaching?.id === a.id ? (
+                  <form
+                    className="mt-1.5 flex items-center gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void change(a.id, { email: attaching.email.trim() }).then((ok) => { if (ok) setAttaching(null) })
+                    }}
+                  >
+                    <input
+                      type="email"
+                      autoFocus
+                      value={attaching.email}
+                      onChange={(e) => setAttaching({ id: a.id, email: e.target.value })}
+                      placeholder={t('Google email')}
+                      className="min-w-0 flex-1 rounded-lg border border-shade-3f bg-shade-1c px-2 py-1 text-xs text-white"
+                    />
+                    <button type="submit" disabled={!attaching.email.trim()} className="cursor-pointer rounded-full bg-white px-3 py-1 text-xs font-medium text-black disabled:opacity-50">
+                      {t('Save')}
+                    </button>
+                    <button type="button" onClick={() => setAttaching(null)} className="cursor-pointer text-xs text-shade-99 hover:text-white">
+                      {t('Cancel')}
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    onClick={() => setAttaching({ id: a.id, email: '' })}
+                    className="mt-0.5 cursor-pointer text-xs text-shade-aa underline hover:text-white"
+                  >
+                    {t('Add Google email')}
+                  </button>
+                ))}
               </div>
               <label className="flex flex-shrink-0 cursor-pointer items-center gap-1.5 text-xs text-shade-dd">
                 <input

@@ -103,6 +103,8 @@ class NewAccount(BaseModel):
 
 class AccountChange(BaseModel):
     name: str | None = None
+    # The Google email that signs in to this account; "" detaches it.
+    email: str | None = None
     ai_allowed: bool | None = None
     ai_cap_usd: float | None = None
 

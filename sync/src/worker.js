@@ -246,6 +246,17 @@ async function admin(request, env, url) {
     return json({ error: 'no such account' }, 404)
   }
   if (request.method === 'PATCH') {
+    if (body.email !== undefined) {
+      // Attach a Google email to an account, a key-made one included, so
+      // signing in with Google lands in it; empty detaches it. Its keys stay.
+      const email = String(body.email || '').trim().toLowerCase()
+      if (email && !EMAIL.test(email)) return json({ error: 'that isn\'t an email address' }, 400)
+      const holder = email && await db.prepare('SELECT account FROM emails WHERE email = ?').bind(email).first()
+      if (holder && holder.account !== id) return json({ error: `${email} belongs to another account` }, 409)
+      const steps = [db.prepare('DELETE FROM emails WHERE account = ?').bind(id)]
+      if (email) steps.push(db.prepare('INSERT INTO emails (email, account) VALUES (?, ?)').bind(email, id))
+      await db.batch(steps)
+    }
     if (name !== undefined) await db.prepare('UPDATE accounts SET name = ? WHERE id = ?').bind(name, id).run()
     if (body.ai_allowed !== undefined || body.ai_cap_usd !== undefined) {
       const cap = body.ai_cap_usd === undefined ? null : Number(body.ai_cap_usd)

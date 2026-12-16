@@ -706,4 +706,6 @@ export const ko: Record<string, string> = {
   'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.': '동기화 서버의 내 계정으로, 모든 Mac에 같은 키를 넣습니다. 이 키가 있으면 동기화되는 모든 것을 읽고 바꿀 수 있으니 비밀번호처럼 다루세요.',
   'Sync server admin key': '동기화 서버 관리자 키',
   'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).': '동기화 서버를 운영하는 사람용입니다. 사이드바에 관리 페이지가 생기고, 그곳에서 친구의 Google 이메일로 서버와 내 AI 키를 월 한도와 함께 공유할 수 있습니다. 서버의 ADMIN_KEY 비밀 값입니다(sync/README.md).',
+  'Add Google email': 'Google 이메일 추가',
+  'Google email': 'Google 이메일',
 }

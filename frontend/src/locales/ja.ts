@@ -706,4 +706,6 @@ export const ja: Record<string, string> = {
   'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.': '同期サーバー上のあなたのアカウントです。どの Mac にも同じものを入れます。これを持つ人は同期されるすべてを読み書きできるので、パスワードと同じように扱ってください。',
   'Sync server admin key': '同期サーバーの管理キー',
   'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).': '同期サーバーを運用する人向けです。サイドバーに「管理」ページが加わり、友人の Google メールを使って、サーバーとあなたの AI キーを月の上限付きで共有できます。サーバー上の ADMIN_KEY シークレットです（sync/README.md）。',
+  'Add Google email': 'Google メールを追加',
+  'Google email': 'Google メール',
 }

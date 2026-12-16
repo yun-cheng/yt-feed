@@ -120,11 +120,32 @@ test('someone with only the sign-in link, not the secret, collects nothing', asy
   assert.equal((await call('', 'POST', '/v1/auth/google/finish', { login: begun.body.login, verifier })).status, 200)
 })
 
+test('your own account, made with a key, can take your email; Google then lands in it', async () => {
+  const mine = (await call(ADMIN, 'POST', '/v1/admin/accounts', { name: 'Zeke' })).body
+  await call(mine.key, 'POST', '/v1/push', { changes: [{ tbl: 'watch_later', key: '["v"]', data: { a: 1 }, updated_at: 1 }] })
+  // An email someone else has is refused; a bad one too.
+  assert.equal((await call(ADMIN, 'PATCH', `/v1/admin/accounts/${mine.id}`, { email: 'friend@example.com' })).status, 409)
+  assert.equal((await call(ADMIN, 'PATCH', `/v1/admin/accounts/${mine.id}`, { email: 'nope' })).status, 400)
+  const set = await call(ADMIN, 'PATCH', `/v1/admin/accounts/${mine.id}`, { email: 'Zeke@Example.com' })
+  assert.equal(set.body.accounts.find((a) => a.id === mine.id).email, 'zeke@example.com')
+  const { done } = await signIn('zeke@example.com')
+  assert.equal(done.status, 200)
+  const me = (await call(done.body.key, 'GET', '/v1/me')).body
+  assert.deepEqual([me.account, me.name], [mine.id, 'Zeke'])
+  // The same data, and the key it was made with still works.
+  assert.equal((await call(done.body.key, 'GET', '/v1/pull?since=0')).body.changes.length, 1)
+  assert.equal((await call(mine.key, 'GET', '/v1/me')).status, 200)
+  // Detached, Google no longer gets in; the keys still do.
+  await call(ADMIN, 'PATCH', `/v1/admin/accounts/${mine.id}`, { email: '' })
+  assert.equal((await signIn('zeke@example.com')).done.status, 403)
+  assert.equal((await call(mine.key, 'GET', '/v1/me')).status, 200)
+})
+
 test('removing a friend signs every one of their Macs out', async () => {
   const del = await call(ADMIN, 'DELETE', `/v1/admin/accounts/${friend.id}`)
   assert.equal(del.status, 200)
   assert.equal((await call(friend.key, 'GET', '/v1/me')).status, 401)
-  assert.equal(env.DB.db.prepare('SELECT COUNT(*) AS n FROM keys').get().n, 0)
+  assert.equal(env.DB.db.prepare('SELECT COUNT(*) AS n FROM keys WHERE account = ?').get(friend.id).n, 0)
   // And they can't sign back in.
   assert.equal((await signIn('friend@example.com')).done.status, 403)
 })

@@ -706,4 +706,6 @@ export const vi: Record<string, string> = {
   'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.': 'Tài khoản của bạn trên máy chủ đồng bộ, giống nhau trên mọi máy Mac. Ai có khóa này đều đọc và sửa được mọi thứ được đồng bộ, nên hãy giữ nó như mật khẩu.',
   'Sync server admin key': 'Khóa quản trị máy chủ đồng bộ',
   'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).': 'Dành cho người vận hành máy chủ đồng bộ. Thêm trang Quản trị vào thanh bên, nơi bạn chia sẻ máy chủ và khóa AI với bạn bè qua email Google của họ, mỗi người có hạn mức hằng tháng. Đây là bí mật ADMIN_KEY trên máy chủ (sync/README.md).',
+  'Add Google email': 'Thêm email Google',
+  'Google email': 'Email Google',
 }

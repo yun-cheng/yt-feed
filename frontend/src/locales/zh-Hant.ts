@@ -707,4 +707,6 @@ export const zhHant: Record<string, string> = {
   'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.': '你在同步伺服器上的帳號，每台 Mac 都填同一把。拿到它的人可以讀取和修改所有同步的資料，請像密碼一樣保管。',
   'Sync server admin key': '同步伺服器管理金鑰',
   'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).': '給架設同步伺服器的人使用。設定後側邊欄會出現「管理」頁面，你可以在那裡用朋友的 Google 電子郵件分享伺服器和你的 AI 金鑰，每人有每月額度。它是伺服器上的 ADMIN_KEY 機密（見 sync/README.md）。',
+  'Add Google email': '加入 Google 電子郵件',
+  'Google email': 'Google 電子郵件',
 }

@@ -706,4 +706,6 @@ export const th: Record<string, string> = {
   'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.': 'บัญชีของคุณบนเซิร์ฟเวอร์ซิงก์ ใช้คีย์เดียวกันกับ Mac ทุกเครื่อง ใครมีคีย์นี้จะอ่านและแก้ไขทุกอย่างที่ซิงก์ได้ จึงควรเก็บเหมือนรหัสผ่าน',
   'Sync server admin key': 'คีย์ผู้ดูแลเซิร์ฟเวอร์ซิงก์',
   'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).': 'สำหรับคนที่ดูแลเซิร์ฟเวอร์ซิงก์ จะเพิ่มหน้าผู้ดูแลในแถบด้านข้าง ซึ่งคุณใช้แชร์เซิร์ฟเวอร์และคีย์ AI ให้เพื่อนผ่านอีเมล Google ของเขา โดยมีวงเงินรายเดือนต่อคน นี่คือค่า ADMIN_KEY ที่เป็นความลับบนเซิร์ฟเวอร์ (sync/README.md)',
+  'Add Google email': 'เพิ่มอีเมล Google',
+  'Google email': 'อีเมล Google',
 }

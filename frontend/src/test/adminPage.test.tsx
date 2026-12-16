@@ -85,6 +85,21 @@ describe('the Admin page', () => {
   })
 })
 
+describe('attaching a Google email', () => {
+  it('gives an account made with a key your email, so Google signs in to it', async () => {
+    const calls = admin([me()])
+    render(<AdminPage />)
+    fireEvent.click(await screen.findByText('Add Google email'))
+    fireEvent.change(screen.getByPlaceholderText('Google email'), { target: { value: 'zeke@example.com' } })
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(calls.at(-1)).toMatchObject({ url: '/api/sync/accounts/me', method: 'PATCH', body: { email: 'zeke@example.com' } }))
+    // Shown by its email now, with its name beside it, and nothing left to add.
+    expect(await screen.findByText('zeke@example.com')).toBeTruthy()
+    expect(screen.getByText('Zeke')).toBeTruthy()
+    expect(screen.queryByText('Add Google email')).toBeNull()
+  })
+})
+
 describe('signing in with Google', () => {
   it('opens Google, waits, and says who you are once the key is saved', async () => {
     let signedIn = false
