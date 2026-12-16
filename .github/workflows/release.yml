@@ -1,34 +1,47 @@
-# Builds YT Feed.app as a .dmg on an Apple Silicon runner.
-#
-#   - A pushed tag like v0.2.0 builds that version and publishes it as a
-#     GitHub release, with the .dmg attached.
-#   - Run by hand (Actions → Release the Mac app → Run workflow), it only
-#     builds, and leaves the .dmg as a download on the run: a dry run.
-#
-# The tag sets the version: desktop/package.json's own is only for local builds.
-
-name: Release the Mac app
+# Builds YT Feed.app and publishes it as a GitHub release whenever what goes
+# inside the app changes on main (as notes-app's Mac release does), or when run
+# by hand. Without Apple's paid Developer Program there's no Developer ID to sign
+# with, so the app is signed ad hoc and not notarized: macOS asks once, on each
+# Mac, before it first opens (desktop/README.md, "Releasing it").
+name: Mac release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'backend/app/**'
+      - 'backend/requirements.txt'
+      - 'frontend/**'
+      - 'extension/embed.css'
+      - 'extension/embed-boost.js'
+      - '.github/workflows/release.yml'
+      - '.github/release-notes.md'
+      - '!**/*.md'
+      - '!frontend/e2e/**'
+      - '!frontend/src/test/**'
+      - '!desktop/smoke/**'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# One release at a time, in order.
 concurrency:
-  group: release-${{ github.ref }}
+  group: mac-release
   cancel-in-progress: false
 
 jobs:
-  mac:
-    runs-on: macos-15
+  release:
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tags, to name this release and start its notes from the last one.
+          fetch-depth: 0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -37,10 +50,26 @@ jobs:
             desktop/package-lock.json
 
       # Python and Meilisearch, pinned and checksummed by build-resources.mjs.
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: desktop/build/cache
           key: resources-${{ hashFiles('desktop/scripts/build-resources.mjs', 'backend/requirements.txt') }}
+
+      - name: Work out the version
+        id: version
+        run: |
+          # Named by the day of the commit: 2026.12.17, then 2026.12.17.2 for a
+          # second release that day. The app's own version has to be semver, so
+          # that one is 2026.12.17 or 2026.12.17-2.
+          day=$(git log -1 --format=%cd --date=format:%Y.%m.%d)
+          name=$day
+          n=1
+          while git rev-parse -q --verify "refs/tags/mac-v$name" >/dev/null; do
+            n=$((n + 1))
+            name="$day.$n"
+          done
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "semver=$(echo "$name" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3; if (NF > 3) printf "-%s", $4 }')" >> "$GITHUB_OUTPUT"
 
       - name: Install
         run: |
@@ -48,11 +77,7 @@ jobs:
           # React 18 as its peer, and a plain npm ci refuses the tree.
           npm ci --prefix frontend --legacy-peer-deps
           npm ci --prefix desktop
-
-      - name: Take the version from the tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: desktop
-        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          npm version "${{ steps.version.outputs.semver }}" --prefix desktop --no-git-tag-version --allow-same-version
 
       - name: Test
         working-directory: desktop
@@ -62,22 +87,46 @@ jobs:
         working-directory: desktop
         run: |
           npm run resources
-          npx electron-builder --mac --arm64 --publish never
+          npx electron-builder --mac --arm64 --dir --publish never
 
-      - name: Keep the .dmg on the run
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: YT-Feed-dmg
-          path: desktop/dist/*.dmg
-          retention-days: 7
+      - name: Make the disk image
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          # The app next to a link to Applications, to drag it across.
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          app="$stage/YT Feed.app"
+          ditto "desktop/dist/mac-arm64/YT Feed.app" "$app"
+          ln -s /Applications "$stage/Applications"
+          codesign --verify --deep --strict "$app"
+          # It has to open: start it, and it must still be running a while later.
+          "$app/Contents/MacOS/YT Feed" &
+          opened=$!
+          sleep 20
+          kill -0 $opened
+          kill $opened
+          wait $opened || true
+          # hdiutil now and then finds the folder busy on a fresh runner; it works on a second try.
+          for try in 1 2 3; do
+            hdiutil create -volname "YT Feed" -srcfolder "$stage" -fs APFS -format UDZO -ov "yt-feed-$VERSION.dmg" && break
+            sleep 5
+          done
+          test -f "yt-feed-$VERSION.dmg"
 
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
         run: |
-          gh release create "$GITHUB_REF_NAME" desktop/dist/*.dmg \
-            --title "YT Feed ${GITHUB_REF_NAME#v}" \
-            --notes-file .github/release-notes.md \
-            --generate-notes
+          dmg="yt-feed-$VERSION.dmg"
+          # What changed in the app since the last release, one line a commit.
+          last=$(git describe --tags --match 'mac-v*' --abbrev=0 2>/dev/null || true)
+          {
+            cat .github/release-notes.md
+            echo
+            echo "## Changes"
+            echo
+            git log --format='- %s' ${last:+$last..}HEAD -- desktop backend/app backend/requirements.txt frontend extension | head -50
+          } > notes.md
+          gh release create "mac-v$VERSION" "$dmg" --title "Mac $VERSION" --notes-file notes.md --target "$GITHUB_SHA"

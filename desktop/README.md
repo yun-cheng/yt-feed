@@ -42,17 +42,14 @@ script.
 
 ## Releasing it
 
-`.github/workflows/release.yml` builds the `.dmg` on GitHub's Apple Silicon
-runners. Pushing a version tag publishes it as a release:
-
-```bash
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-The tag sets the version, so `package.json`'s needn't change. The release gets
-the `.dmg`, the install steps in `.github/release-notes.md`, and the commits
-since the last release. Run the workflow by hand from the Actions tab for a dry
-run: it builds, and keeps the `.dmg` on the run for a week instead of releasing.
+`.github/workflows/release.yml` builds the app on GitHub's Apple Silicon
+runners and publishes it as a release whenever what goes inside the app
+(`desktop/`, `backend/app`, `frontend/`, the player half of `extension/`)
+changes on `main`; run it from the Actions tab to release by hand. Releases are
+named by the day, `mac-v2026.12.17`, then `mac-v2026.12.17.2` for a second
+that day. Before it publishes, the workflow checks the app opens. The release
+gets `yt-feed-<day>.dmg`, the install steps in `.github/release-notes.md`, and
+the commits since the last release.
 
 ## Installing it
 
