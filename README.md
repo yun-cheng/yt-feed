@@ -201,8 +201,10 @@ Investigations that shaped a decision, kept so it isn't relitigated:
 `desktop/` builds **YT Feed.app**: the whole app in one window, with its own
 backend and search running on your Mac. No server, Docker or Python setup is
 needed, and the browser extension opens videos in it. Each person runs their own
-copy with their own feed. To build the `.dmg`, install it, and bring existing
-data over, see [desktop/README.md](desktop/README.md).
+copy with their own feed. Download it from the
+[latest release](https://github.com/yun-cheng/yt-feed/releases/latest). To
+build the `.dmg` yourself, release a new version, and bring existing data over,
+see [desktop/README.md](desktop/README.md).
 
 With more than one Mac, [sync/](sync/README.md) keeps your library, history,
 notes and playlists the same on each, through a small server on Cloudflare's

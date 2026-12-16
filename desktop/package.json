@@ -70,7 +70,8 @@
       ]
     },
     "dmg": {
-      "title": "YT Feed"
+      "title": "YT Feed",
+      "artifactName": "YT-Feed-${version}-${arch}.${ext}"
     }
   }
 }

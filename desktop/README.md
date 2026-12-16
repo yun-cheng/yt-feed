@@ -23,7 +23,7 @@ cd desktop && npm install
 npm run dist
 ```
 
-That leaves `dist/YT Feed-<version>-arm64.dmg` (about 270MB, Apple Silicon only)
+That leaves `dist/YT-Feed-<version>-arm64.dmg` (about 270MB, Apple Silicon only)
 and the app itself in `dist/mac-arm64/`. `scripts/build-resources.mjs` gathers
 what goes inside, into `build/resources/`:
 
@@ -40,9 +40,25 @@ version, and refused if their checksum isn't the one their GitHub release
 publishes. To move to newer ones, change `PYTHON` / `MEILI` at the top of the
 script.
 
+## Releasing it
+
+`.github/workflows/release.yml` builds the `.dmg` on GitHub's Apple Silicon
+runners. Pushing a version tag publishes it as a release:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The tag sets the version, so `package.json`'s needn't change. The release gets
+the `.dmg`, the install steps in `.github/release-notes.md`, and the commits
+since the last release. Run the workflow by hand from the Actions tab for a dry
+run: it builds, and keeps the `.dmg` on the run for a week instead of releasing.
+
 ## Installing it
 
-Open the `.dmg` and drag **YT Feed** to Applications. Then install the browser
+Download the `.dmg` from the
+[latest release](https://github.com/yun-cheng/yt-feed/releases/latest), or build
+it as above. Open the `.dmg` and drag **YT Feed** to Applications. Then install the browser
 extension as `extension/README.md` describes. With the app running, its buttons
 on youtube.com reach the app with nothing to set up, and "open in YT Feed"
 opens videos in it. Chrome asks once whether youtube.com may open YT Feed.
