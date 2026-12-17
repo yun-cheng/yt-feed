@@ -91,6 +91,30 @@ describe('VideoCard', () => {
   // and the title text itself.
   const overlayLink = () => screen.getAllByRole('link', { name: 'Test Video Title' })[0]
 
+  it('leaves a ⌘-click on its links to the link: a new tab, and nothing in this one', () => {
+    const onWatch = vi.fn()
+    const onChannelClick = vi.fn()
+    window.addEventListener('app:watch', onWatch)
+    render(<VideoCard video={mockVideo} isHovered={false} onHover={vi.fn()} onChannelClick={onChannelClick} />)
+    const links = [
+      ...screen.getAllByRole('link', { name: 'Test Video Title' }),
+      ...screen.getAllByRole('link').filter((a) => a.getAttribute('href') === '/channel/chan1'),
+    ]
+    expect(links.length).toBeGreaterThanOrEqual(3)
+    for (const link of links) {
+      for (const mod of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
+        // fireEvent returns false when the default (the link opening) was cancelled.
+        expect(fireEvent.click(link, mod)).toBe(true)
+      }
+    }
+    expect(onWatch).not.toHaveBeenCalled()
+    expect(onChannelClick).not.toHaveBeenCalled()
+    // A plain click still opens it here.
+    expect(fireEvent.click(links[1])).toBe(false)
+    expect(onWatch).toHaveBeenCalledTimes(1)
+    window.removeEventListener('app:watch', onWatch)
+  })
+
   it('keeps real YouTube anchors so right-click offers "open in new tab"', () => {
     render(<VideoCard video={mockVideo} isHovered={false} onHover={vi.fn()} onChannelClick={vi.fn()} />)
     for (const link of screen.getAllByRole('link', { name: 'Test Video Title' })) {
@@ -98,20 +122,7 @@ describe('VideoCard', () => {
     }
   })
 
-  it('currently opens the watch page on a modifier-click as well as the new tab', () => {
-    // Pins a known wrong answer so a fix is a deliberate change, not a surprise.
-    // The overlay anchor returns early on a modifier-click so the browser opens
-    // YouTube natively — but it doesn't stopPropagation, so the click still
-    // reaches the card wrapper's onClick and opens the watch overlay too.
-    const onWatch = vi.fn()
-    window.addEventListener('app:watch', onWatch)
-    render(<VideoCard video={mockVideo} isHovered={false} onHover={vi.fn()} onChannelClick={vi.fn()} />)
-    fireEvent.click(overlayLink(), { metaKey: true })
-    expect(onWatch).toHaveBeenCalled()
-    window.removeEventListener('app:watch', onWatch)
-  })
-
-  it.fails('should leave a modifier-click to YouTube alone', () => {
+  it('leaves a modifier-click to YouTube alone', () => {
     const onWatch = vi.fn()
     window.addEventListener('app:watch', onWatch)
     render(<VideoCard video={mockVideo} isHovered={false} onHover={vi.fn()} onChannelClick={vi.fn()} />)

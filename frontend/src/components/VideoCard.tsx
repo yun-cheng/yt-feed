@@ -13,6 +13,7 @@ import type { SummaryLength } from '../hooks/summaryStore'
 import { formatCount } from '../lib/richText'
 import { t } from '../lib/i18n'
 import { MENU_LAYER, inPortal, usePopover } from '../lib/popover'
+import { opensElsewhere } from '../lib/links'
 
 // Minimal YT IFrame API types
 declare global {
@@ -788,9 +789,11 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
             aria-label={video.title}
             className="absolute inset-0 z-10"
             onClick={(e) => {
-              // Let modifier-clicks open in a new tab natively (real anchor).
-              if (e.metaKey || e.ctrlKey || e.shiftKey) return
-              e.preventDefault(); e.stopPropagation()
+              // A modifier-click opens the link in a new tab, natively (a real
+              // anchor), and nothing else: not the card's own click too.
+              e.stopPropagation()
+              if (opensElsewhere(e)) return
+              e.preventDefault()
               handleVideoActivate()
             }}
           />
@@ -1183,7 +1186,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
         {video.channel_thumbnail && (
           <a
             href={`/channel/${video.channel_id}`}
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); onChannelClick(video.channel_id) }}
+            onClick={(e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(video.channel_id) }}
             className="flex-shrink-0 self-start mt-0.5"
             title={video.channel_name || t('Channel')}
           >
@@ -1201,7 +1204,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
           ) : (
             <a
               href={videoUrl}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); openVideo() }}
+              onClick={(e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); openVideo() }}
               className="block text-sm font-medium text-white line-clamp-2 leading-5"
             >
               {video.title}
@@ -1210,7 +1213,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
           {/* Channel — a real link to the channel page (right-click → open in new tab) */}
           <a
             href={`/channel/${video.channel_id}`}
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); onChannelClick(video.channel_id) }}
+            onClick={(e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(video.channel_id) }}
             className="inline-block text-xs text-shade-aa mt-0.5 hover:text-blue-400 transition-colors"
           >
             {video.channel_name || t('Unknown')}
