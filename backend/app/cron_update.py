@@ -194,6 +194,28 @@ async def batch_update_stats(new_ids: list[str], ytdlp_fallback: bool = False):
         print(f"  [stats] YouTube API: {updated} videos updated")
 
 
+MISSING_COUNTS_PER_RUN = 5000
+
+
+async def fill_missing_counts(limit: int = MISSING_COUNTS_PER_RUN) -> int:
+    """Ask for the counts of videos that have none: 0 views and 0 likes.
+
+    At most `limit` a run (a hundred requests), so a Mac with a whole library
+    to catch up spreads it over a few runs. A video that truly has no views yet
+    is asked again next run, which costs one request per 50 of them.
+    """
+    async with async_session() as session:
+        ids = [r[0] for r in await session.execute(
+            select(Video.youtube_id)
+            .where(Video.view_count == 0, Video.like_count == 0)
+            .order_by(Video.published_at.desc())
+            .limit(limit)
+        )]
+    for i in range(0, len(ids), 250):
+        await batch_update_stats(ids[i:i + 250])
+    return len(ids)
+
+
 async def label_channel_shorts(channel_id: str) -> int:
     """Correct the is_short flag for a channel, from the /shorts tab.
 
@@ -335,6 +357,19 @@ async def run_update():
         print(f"  Total API quota: ~{get_quota_used()} units")
     else:
         print("No stale videos to refresh.")
+
+    # Phase 3b: counts that never arrived, whatever the video's age. Phase 3
+    # leaves anything past six months alone, so a Mac that listed a channel's
+    # back catalogue before it could ask for counts would show 0 views forever.
+    if not out_of_quota:
+        try:
+            filled = await fill_missing_counts()
+            if filled:
+                print(f"Phase 3b: asked for counts on {filled} videos that had none")
+        except QuotaExceeded as e:
+            out_of_quota = True
+            print(f"  [quota] {e}; stopping the catch-up")
+        await quota.record(take_quota_delta())
 
     # Lifetime upload counts, so the channel pages can say how much of each
     # archive we hold. ~3 units for a whole library; never gated, because the

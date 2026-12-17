@@ -3,7 +3,9 @@ YouTube Data API v3 helper — batch video stats lookups.
 
 Uses the app's OAuth token (config/youtube_oauth_token.json, youtube.readonly
 scope) written by the in-app login flow. This is MUCH faster than yt-dlp full
-extraction for getting view counts, timestamps, and durations.
+extraction for getting view counts, timestamps, and durations. A Mac with no
+token of its own asks its sync server instead, which answers with its own key
+(GET /v1/youtube/videos, see sync/src/worker.js).
 
 Usage:
     stats = batch_fetch_video_stats(["id1", "id2", ...])
@@ -32,6 +34,8 @@ APP_TOKEN_PATH = str(Path(settings.config_dir) / "youtube_oauth_token.json")
 _TOKEN_PATHS = [APP_TOKEN_PATH]
 SCOPES = ["https://www.googleapis.com/auth/youtube.readonly"]
 BATCH_SIZE = 50  # max IDs per videos.list request
+YT_VIDEOS = "https://www.googleapis.com/youtube/v3/videos"
+VIDEO_PARTS = {"part": "statistics,snippet,contentDetails", "hl": "zh-TW"}
 CACHE_TTL = 3600  # 1 hour cache for recently-fetched video IDs
 
 # Simple in-memory cache: vid → timestamp of last fetch
@@ -126,6 +130,39 @@ def _parse_iso8601_duration(duration_str: str) -> int:
     return int(d * 86400 + h * 3600 + m * 60 + s)
 
 
+def _ask_youtube(client: httpx.Client, creds: Credentials, ids: str) -> httpx.Response | None:
+    """videos.list with our own token, refreshed once if it went stale."""
+    resp = client.get(YT_VIDEOS, headers={"Authorization": f"Bearer {creds.token}"},
+                      params={**VIDEO_PARTS, "id": ids})
+    if resp.status_code != 403:
+        return resp
+    if _quota_refusal(resp):
+        # Out of allowance, not out of token. Every remaining batch would be
+        # refused the same way, so stop rather than spend the rest of the run
+        # being told no.
+        raise QuotaExceeded("video stats lookup hit the daily allowance")
+    try:
+        creds.refresh(GoogleRequest())
+        return client.get(YT_VIDEOS, headers={"Authorization": f"Bearer {creds.token}"},
+                          params={**VIDEO_PARTS, "id": ids})
+    except Exception:
+        return None
+
+
+def _ask_sync_server(client: httpx.Client, server: tuple[str, str], ids: str) -> httpx.Response | None:
+    """videos.list answered by the sync server with its own key. None when no
+    batch will do better: this Mac isn't an account there, or it shares no key."""
+    url, key = server
+    resp = client.get(f"{url}/v1/youtube/videos", headers={"Authorization": f"Bearer {key}"},
+                      params={"id": ids, "hl": VIDEO_PARTS["hl"]})
+    if resp.status_code == 403 and _quota_refusal(resp):
+        raise QuotaExceeded("the sync server's view counts hit the daily allowance")
+    if resp.status_code in (401, 503):
+        print(f"[youtube_api] the sync server gives no view counts ({resp.status_code})")
+        return None
+    return resp
+
+
 def batch_fetch_video_stats(video_ids: list[str]) -> dict[str, dict[str, Any]]:
     """
     Fetch stats for a list of video IDs via YouTube Data API videos.list.
@@ -148,13 +185,19 @@ def batch_fetch_video_stats(video_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {}
 
     results: dict[str, dict[str, Any]] = {}
+    creds = None
+    shared = None
     try:
         creds = _get_creds()
     except Exception as e:
-        # Token missing/expired/revoked — don't crash the caller; let it fall back
-        # (e.g. cron_update uses yt-dlp for stats when the Data API is unavailable).
-        print(f"[youtube_api] credentials unavailable, skipping API stats: {e}")
-        return {}
+        # No token of our own: the sync server's key, if it shares one.
+        from app import sync
+        shared = sync.configured()
+        if shared is None:
+            # Don't crash the caller; let it fall back (cron_update uses yt-dlp
+            # for stats when the Data API is unavailable).
+            print(f"[youtube_api] credentials unavailable, skipping API stats: {e}")
+            return {}
     global _quota_used
 
     # Process in batches of 50
@@ -163,35 +206,14 @@ def batch_fetch_video_stats(video_ids: list[str]) -> dict[str, dict[str, Any]]:
     with httpx.Client(timeout=30.0) as client:
         for batch in batches:
             ids_param = ",".join(batch)
-            resp = client.get(
-                "https://www.googleapis.com/youtube/v3/videos",
-                headers={"Authorization": f"Bearer {creds.token}"},
-                params={
-                    "part": "statistics,snippet,contentDetails",
-                    "id": ids_param,
-                    "hl": "zh-TW",
-                },
-            )
-            _quota_used += 1
-
-            if resp.status_code == 403:
-                if _quota_refusal(resp):
-                    # Out of allowance, not out of token. Every remaining batch
-                    # would be refused the same way, so stop rather than spend
-                    # the rest of the run being told no.
-                    raise QuotaExceeded("video stats lookup hit the daily allowance")
-                # Token expired, refresh and retry once
-                try:
-                    creds.refresh(GoogleRequest())
-                    resp = client.get(
-                        "https://www.googleapis.com/youtube/v3/videos",
-                        headers={"Authorization": f"Bearer {creds.token}"},
-                        params={
-                            "part": "statistics,snippet,contentDetails",
-                            "id": ids_param,
-                        },
-                    )
-                except Exception:
+            if shared is not None:
+                resp = _ask_sync_server(client, shared, ids_param)
+                if resp is None:
+                    break
+            else:
+                resp = _ask_youtube(client, creds, ids_param)
+                _quota_used += 1
+                if resp is None:
                     continue
 
             if resp.status_code != 200:

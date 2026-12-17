@@ -126,6 +126,26 @@ their Macs and deletes what they synced.
    limit**, and see what each spent this month. The admin key never reaches
    the page: the app's backend adds it to each request.
 
+**Sharing view and like counts.** A Mac with no YouTube sign-in of its own
+(every friend's, and yours too once the Mac app has its own data) gets its
+counts from the server, which asks YouTube with an API key of yours. The key
+reads only public video data and stays on the server. YouTube allows 10,000
+units a day for free; each request covers 50 videos and costs one unit, so a
+new Mac's whole library is a few hundred. To turn it on:
+
+1. In the same Google Cloud project, under APIs & Services → Library, enable
+   **YouTube Data API v3**.
+2. Under Credentials, **Create credentials → API key**. Edit it: under API
+   restrictions choose **Restrict key** and tick only YouTube Data API v3.
+3. Then:
+
+   ```bash
+   npx wrangler secret put YOUTUBE_API_KEY   # paste the key when asked
+   ```
+
+Any account on the server can ask. The worst one could do is use up the
+day's allowance, which stops counts updating until midnight Pacific.
+
 **For the friend:** install YT Feed from the
 [latest release](https://github.com/yun-cheng/yt-feed/releases/latest). It
 opens on a welcome screen with this project's server already filled in; they

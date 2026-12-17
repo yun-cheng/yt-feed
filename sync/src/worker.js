@@ -9,7 +9,7 @@
  *
  *   POST /v1/push   { changes: [{ tbl, key, data, updated_at, deleted }] } -> { accepted, cursor }
  *   GET  /v1/pull?since=<seq>&limit=<n>                  -> { changes: [...], cursor, more }
- *   GET  /v1/me                                          -> { account, name, ai }
+ *   GET  /v1/me                                          -> { account, name, ai, youtube }
  *
  * Every request carries `Authorization: Bearer <sync key>`. Keys are made with
  * scripts/new-account.mjs or the admin endpoints below; the database keeps only
@@ -22,6 +22,13 @@
  * cost is OpenRouter's own figure, from the usage it reports. Only the models
  * in AI_MODELS (wrangler.toml), the ones the app uses, are let through, so a
  * key can't be spent on a model priced a hundred times higher.
+ *
+ * **Sharing view and like counts.** `GET /v1/youtube/videos?id=<up to 50 ids>`
+ * is the YouTube Data API's videos.list (statistics, snippet, contentDetails),
+ * asked with the API key this Worker holds as a secret (YOUTUBE_API_KEY). A
+ * Mac without a YouTube sign-in of its own fills in its counts this way. Any
+ * account on this server may ask; the key reads only public video data, and
+ * YouTube's own daily allowance (10,000 units, one per request) caps it.
  *
  * **Managing accounts** (`/v1/admin/...`, with `Authorization: Bearer
  * <ADMIN_KEY>`, another Worker secret): list them with this month's AI
@@ -176,6 +183,32 @@ async function ai(request, env, ctx, acct) {
   const data = await upstream.json()
   ctx.waitUntil(recordCost(env.DB, acct.id, usageCost(data?.usage)))
   return json(data)
+}
+
+const YT_VIDEOS = 'https://www.googleapis.com/youtube/v3/videos'
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/
+const YT_LANG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/
+
+/** videos.list with the server's key, for at most 50 public video ids. */
+async function youtubeVideos(env, url) {
+  if (!env.YOUTUBE_API_KEY) return json({ error: 'view counts aren\'t shared on this sync server' }, 503)
+  const ids = (url.searchParams.get('id') || '').split(',').filter(Boolean)
+  if (ids.length === 0 || ids.length > 50 || !ids.every((id) => VIDEO_ID.test(id))) {
+    return json({ error: 'id must be 1 to 50 video ids, comma-separated' }, 400)
+  }
+  const ask = new URL(YT_VIDEOS)
+  ask.searchParams.set('part', 'statistics,snippet,contentDetails')
+  ask.searchParams.set('id', ids.join(','))
+  const hl = url.searchParams.get('hl') || ''
+  if (YT_LANG.test(hl)) ask.searchParams.set('hl', hl)
+  ask.searchParams.set('key', env.YOUTUBE_API_KEY)
+  const upstream = await fetch(ask)
+  // Google's own answer, errors included: the app tells a used-up allowance
+  // apart from other refusals by the reason in it.
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: { 'content-type': upstream.headers.get('content-type') || 'application/json' },
+  })
 }
 
 // ── Managing accounts ────────────────────────────────────────────────
@@ -467,14 +500,17 @@ export default {
       if (!(await isAdmin(request, env))) return json({ error: 'not the admin key' }, 401)
       return admin(request, env, url)
     }
-    if (!['POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions'].includes(route)) {
+    if (!['POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions', 'GET /v1/youtube/videos'].includes(route)) {
       return json({ error: 'not found' }, 404)
     }
     const acct = await account(request, env.DB)
     if (!acct) return json({ error: 'unknown sync key' }, 401)
     if (route === 'GET /v1/me') {
-      return json({ account: acct.id, name: acct.name, ai: await aiStanding(env.DB, acct.id, env) })
+      return json({
+        account: acct.id, name: acct.name, ai: await aiStanding(env.DB, acct.id, env), youtube: !!env.YOUTUBE_API_KEY,
+      })
     }
+    if (route === 'GET /v1/youtube/videos') return youtubeVideos(env, url)
     if (route === 'POST /v1/ai/chat/completions') return ai(request, env, ctx, acct)
     if (route === 'POST /v1/push') return push(request, env.DB, acct)
     return pull(url, env.DB, acct)
