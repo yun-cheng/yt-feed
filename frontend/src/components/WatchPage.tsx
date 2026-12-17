@@ -15,6 +15,7 @@ import { usePlayerMarks, BookmarkMenu, ChapterMenu, NoteBox, EmbedMarkRail, Loop
 import { useFileFrames } from '../lib/frameGrab'
 import { hasCleanEmbed } from '../lib/ext'
 import { maySoundAutoplay } from '../lib/autoplay'
+import { useTabShown, whenTabShown } from '../lib/tabShown'
 import { formatCount, linkify } from '../lib/richText'
 import Comments, { CommentList, useComments, type Sort as CommentSort } from './Comments'
 import VideoPanel, { PANEL_UNIT, PanelScroll, PanelTab } from './VideoPanel'
@@ -42,6 +43,7 @@ import { CAPTION_DISPLAY_DEFAULTS, CAPTION_PREFS_KEY, CAPTION_SIZE_MAX, CAPTION_
 import { savePref } from '../lib/prefs'
 import { EMBED_RANGE, FILE_RANGE, holdKeys, nextSkip, rememberSpeed, stepSpeed, toggleBadge, toggleSpeed, announce } from '../lib/speedKeys'
 import SpeedBadge from './SpeedBadge'
+import { opensElsewhere } from '../lib/links'
 
 // Turn YouTube's own controls off and drive the embed with OUR control bar — the
 // same one a downloaded file gets.
@@ -495,7 +497,11 @@ function markLine(note: string, found: string, aside?: string) {
 
 export default function WatchPage({ videoId, video, nextFilter = '', startAt, initialPanel, onChannelClick, onDownload, isDownloaded, hasLocalFile, downloadsKnown }: Props) {
   const [meta, setMeta] = useState<VideoItem | null>(video ?? null)
-  useDocumentTitle(meta?.youtube_id === videoId ? meta.title : null, TITLE_RANK.video)
+  useDocumentTitle(
+    meta?.youtube_id === videoId ? meta.title : null,
+    TITLE_RANK.video,
+    meta?.youtube_id === videoId ? meta.channel_thumbnail : null,
+  )
   // Fetched separately and never stored server-side (see /api/feed/description).
   // Usually a cache hit: hovering the card already warmed it. The chapters come
   // with it — yt-dlp's reading of the description's timestamp list — and go on
@@ -720,6 +726,14 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // The <video> for a downloaded file. Same-origin, so the range requests that
   // make seeking work go straight to the backend's FileResponse.
   const videoRef = useRef<HTMLVideoElement>(null)
+  // A tab opened behind the one you're in holds its video until you come to it.
+  const tabShown = useTabShown()
+  const heldBack = useRef(!tabShown)
+  useEffect(() => {
+    if (!tabShown || !heldBack.current) return
+    heldBack.current = false
+    void videoRef.current?.play().catch(() => { /* autoplay policy */ })
+  }, [tabShown])
   const localSrc = `/api/downloads/${videoId}/file`
   // Our control bar shows while the pointer is over the player (or it's paused).
   const [pointerOverPlayer, setPointerOverPlayer] = useState(false)
@@ -2022,7 +2036,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     let cancelled = false
     let watchdog: number | undefined
     let youtubeCaptionsHidden = false
-    Promise.all([ensureYTApi(), forcedMuted ? false : maySoundAutoplay()]).then(([, sound]) => {
+    // A tab opened behind the one you're in builds its player when you come
+    // to it, and starts playing then (lib/tabShown).
+    Promise.all([ensureYTApi(), forcedMuted ? false : maySoundAutoplay(), whenTabShown()]).then(([, sound]) => {
       if (cancelled || !hostRef.current) return
       const startMuted = !sound
       // YT.Player replaces the node it's given with an iframe, so hand it a fresh
@@ -2424,7 +2440,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-shade-aa">
                     <a
                       href={`/channel/${meta.channel_id}`}
-                      onClick={(e) => { e.preventDefault(); onChannelClick(meta.channel_id) }}
+                      onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(meta.channel_id) }}
                       className="font-medium text-white transition-colors hover:text-blue-400"
                     >
                       {meta.channel_name || t('Unknown')}
@@ -3276,7 +3292,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             {meta.channel_thumbnail && (
               <a
                 href={`/channel/${meta.channel_id}`}
-                onClick={(e) => { e.preventDefault(); onChannelClick(meta.channel_id) }}
+                onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(meta.channel_id) }}
                 className="flex-shrink-0"
                 title={meta.channel_name || t('Channel')}
               >
@@ -3292,7 +3308,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             <div className="flex min-w-0 flex-col">
               <a
                 href={`/channel/${meta.channel_id}`}
-                onClick={(e) => { e.preventDefault(); onChannelClick(meta.channel_id) }}
+                onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(meta.channel_id) }}
                 className="font-medium text-white hover:text-blue-400 transition-colors"
               >
                 {meta.channel_name || t('Unknown')}
@@ -3665,7 +3681,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                 if (el.paused) void el.play().catch(() => { /* autoplay policy */ })
                 else el.pause()
               }}
-              autoPlay
+              // Behind another tab, it waits to be seen (lib/tabShown).
+              autoPlay={tabShown}
               playsInline
               className="absolute inset-0 h-full w-full bg-black"
             />

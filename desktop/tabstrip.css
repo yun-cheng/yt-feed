@@ -1,0 +1,148 @@
+/* The tab strip. Its colours are the app's: the page's own background for the
+   tab shown, so it reads as the top of the page below it. */
+:root {
+  /* The tab shown is the page's own colour, joined to it; the rest sit
+     back on a strip a clear step away, their titles dimmed. */
+  --strip: #d3d3d8;
+  --tab-hover: rgba(0, 0, 0, 0.07);
+  --tab-shown: #ffffff;
+  --text: #6b6b70;
+  --text-shown: #0f0f0f;
+  --rule: rgba(0, 0, 0, 0.16);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --strip: #2c2c30;
+    --tab-hover: rgba(255, 255, 255, 0.08);
+    --tab-shown: #0f0f0f;
+    --text: #8e8e93;
+    --text-shown: #ffffff;
+    --rule: rgba(255, 255, 255, 0.14);
+  }
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--strip);
+  font: 12px/1 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  color: var(--text);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+/* The whole strip moves the window, and a double-click zooms it, as a title
+   bar does; the tabs and buttons on it don't. */
+#strip {
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  box-sizing: border-box;
+  /* Room for the traffic lights (main.js puts them at 14, centred). */
+  padding: 0 8px 0 78px;
+  -webkit-app-region: drag;
+}
+body.fullscreen #strip { padding-left: 8px; }
+
+#tabs {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 32px;
+  align-items: stretch;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* A width, not just a basis: the strip sizes itself from its tabs'. */
+  width: 220px;
+  flex: 0 1 auto;
+  min-width: 36px;
+  box-sizing: border-box;
+  padding: 0 6px 0 10px;
+  margin-right: 1px;
+  border-radius: 8px 8px 0 0;
+  -webkit-app-region: no-drag;
+}
+.tab:hover { background: var(--tab-hover); }
+.tab.shown { background: var(--tab-shown); color: var(--text-shown); font-weight: 600; }
+/* The others' icons sit back too. */
+.tab:not(.shown) .icon { opacity: 0.6; }
+.tab:not(.shown):hover .icon { opacity: 0.85; }
+/* A thin rule between two tabs neither of which is shown. */
+.tab:not(.shown):not(:hover) + .tab:not(.shown):not(:hover)::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  border-left: 1px solid var(--rule);
+}
+.tab.dragging { z-index: 2; background: var(--tab-shown); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); }
+.tab.leaving { opacity: 0.45; }
+.tab.unseen .title { font-style: italic; }
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  /* Fades out rather than an ellipsis: more of the title fits. */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+}
+
+.icon, .close, .sound {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon img { width: 16px; height: 16px; object-fit: contain; }
+.icon img.avatar { border-radius: 50%; object-fit: cover; }
+.icon svg, .close svg, .sound svg, #new svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.6px solid var(--rule);
+  border-top-color: currentColor;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+button {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  -webkit-app-region: no-drag;
+}
+.close, .sound { border-radius: 4px; }
+.close:hover, .sound:hover { background: var(--tab-hover); }
+/* The close button shows on the tab shown and under the pointer, as Chrome's. */
+.tab:not(.shown):not(:hover) .close { visibility: hidden; }
+/* Narrow tabs give the close button up to the title, except the one shown. */
+.tab.narrow:not(.shown) .close { display: none; }
+
+#new {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin: 0 0 2px 4px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#new:hover { background: var(--tab-hover); }

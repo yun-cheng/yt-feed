@@ -25,4 +25,32 @@ function pathFor(raw) {
   return /^\d{1,6}$/.test(t || '') && Number(t) > 0 ? `/watch/${id}?t=${Number(t)}` : `/watch/${id}`
 }
 
-module.exports = { SCHEME, pathFor }
+const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/
+const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'])
+
+/** A YouTube address as a page of this app, or null if the app has none for
+ *  it: a video (watch, Shorts, youtu.be) or a channel by its id. The cards
+ *  link to YouTube itself, so a browser's middle click opens YouTube; in the
+ *  app, the same click opens the app's own page in a tab. */
+function youtubePath(raw) {
+  let url
+  try { url = new URL(raw) } catch { return null }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  const host = url.hostname.toLowerCase()
+  const parts = url.pathname.split('/').filter(Boolean)
+  let id = null
+  if (host === 'youtu.be' && parts.length === 1) id = parts[0]
+  else if (YOUTUBE_HOSTS.has(host)) {
+    if (parts.length === 1 && parts[0] === 'watch') id = url.searchParams.get('v')
+    else if (parts.length === 2 && (parts[0] === 'shorts' || parts[0] === 'live')) id = parts[1]
+    else if (parts.length === 2 && parts[0] === 'channel' && CHANNEL_ID.test(parts[1])) return `/channel/${parts[1]}`
+  }
+  if (!id || !VIDEO_ID.test(id)) return null
+  // t=90 or t=90s; YouTube's 1m30s form too.
+  const t = url.searchParams.get('t') || ''
+  const m = /^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s?)?$/.exec(t)
+  const seconds = m && t ? Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0) : 0
+  return seconds > 0 ? `/watch/${id}?t=${seconds}` : `/watch/${id}`
+}
+
+module.exports = { SCHEME, pathFor, youtubePath }

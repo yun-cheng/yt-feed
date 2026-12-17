@@ -1,20 +1,27 @@
-// YT Feed as a Mac app: one window over the app's own backend, run on this Mac.
+// YT Feed as a Mac app: windows and tabs over the app's own backend, run on
+// this Mac.
 //
-// The window is a browser pointed at http://localhost:<port>, served by the
+// Each window is a browser pointed at http://localhost:<port>, served by the
 // backend this process starts (services.js). Not a file:// page: YouTube's
 // player refuses to load in a page without a real web origin, and the backend
 // already serves the built frontend for the Docker image.
 //
-// Closing the window keeps the app running in the menu bar, so the scans carry
-// on and the window comes back instantly; Quit stops everything.
+// Tabs are the app's own, in the title bar as in Safari and Chrome: each
+// window is a tab strip (tabstrip.html) over one page per tab, and a tab can
+// be dragged to another window or off into one of its own.
+//
+// Closing the last window keeps the app running in the menu bar, so the scans
+// carry on and the window comes back instantly; Quit stops everything.
 
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell, session } = require('electron')
+const { app, BaseWindow, Menu, Notification, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell, session } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const services = require('./services')
 const player = require('./player')
 const links = require('./links')
 const updates = require('./updates')
+const menus = require('./menus')
+const tabsLib = require('./tabs')
 
 // Everything this app keeps, in one folder: ~/Library/Application Support/YT
 // Feed, or another when asked (a test run, a second profile). Inside it, data/
@@ -26,7 +33,6 @@ const HOME = process.env.YTFEED_HOME
   : path.join(app.getPath('appData'), 'YT Feed')
 app.setPath('userData', path.join(HOME, 'browser'))
 
-let win = null
 let tray = null
 let running = null       // what services.startAll returned
 let ready = false        // the app's first page is up
@@ -44,18 +50,211 @@ function isAppUrl(url) {
   try { return new URL(url).origin === new URL(appOrigin()).origin } catch { return false }
 }
 
-function createWindow() {
-  win = new BrowserWindow({
+// ── Windows and tabs ────────────────────────────────────────────────────────
+//
+// A window ("frame") is a BaseWindow with no title bar of its own: across its
+// top, the tab strip (tabstrip.html, in a view of its own, with the traffic
+// lights at its left), and below it the pages, one view per tab, only the one
+// shown visible. A tab can move to another window: its view moves with it,
+// page and all.
+
+const STRIP_HEIGHT = 38
+const frames = new Set()
+let firstFrame = null    // the window the app starts in: the starting screen, the claim, the first page
+let lastFocused = null   // the window to bring back, or to open a tab in
+let nextTabId = 1
+// Closed, newest last, for File → Reopen Closed Tab: a tab, or a whole window.
+const closed = []
+const MAX_CLOSED = 25
+// The window put away when the last one was closed: the app is in the menu bar
+// only, and that window is the one that comes back, as it was.
+const parked = new Set()
+
+function frameList() {
+  return [...frames].filter((f) => !f.win.isDestroyed())
+}
+
+/** The window you're in, or were in last. */
+function currentFrame() {
+  const focused = BaseWindow.getFocusedWindow()
+  const f = focused && frameList().find((x) => x.win === focused)
+  if (f) return f
+  if (lastFocused && frames.has(lastFocused) && !lastFocused.win.isDestroyed()) return lastFocused
+  return frameList().find((x) => !parked.has(x)) || frameList()[0] || null
+}
+
+function anyOpen() {
+  return frameList().some((f) => !parked.has(f))
+}
+
+function findTab(id) {
+  for (const frame of frames) {
+    const index = frame.tabs.findIndex((t) => t.id === id)
+    if (index >= 0) return { frame, tab: frame.tabs[index], index }
+  }
+  return null
+}
+
+function tabOfContents(wc) {
+  for (const frame of frames) {
+    const tab = frame.tabs.find((t) => t.view.webContents === wc)
+    if (tab) return { frame, tab }
+  }
+  return null
+}
+
+function frameOfStrip(wc) {
+  return frameList().find((f) => f.strip && f.strip.webContents === wc) || null
+}
+
+/** Where a new window goes: down and right of `from`, as macOS cascades them. */
+function stepFrom(from) {
+  const b = from.win.getBounds()
+  return { x: b.x + 24, y: b.y + 24, width: b.width, height: b.height }
+}
+
+/** A new, empty window. Tabs come with addTab; it shows with its first. */
+function createFrame({ bounds = null } = {}) {
+  const near = currentFrame()
+  const win = new BaseWindow({
     width: 1440,
     height: 900,
     minWidth: 720,
     minHeight: 480,
+    ...(bounds || (near && !parked.has(near) ? stepFrom(near) : {})),
     title: 'YT Feed',
     show: false,
+    // The tab strip is the title bar: the traffic lights sit at its left,
+    // centred in its height.
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 14, y: 13 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff',
+  })
+  const frame = { win, strip: null, tabs: [], active: null, fullscreen: false, videoFull: null, enteredForVideo: false }
+  frames.add(frame)
+  if (!firstFrame) firstFrame = frame
+
+  win.on('focus', () => {
+    lastFocused = frame
+    if (frame.active) {
+      markSeen(frame.active)
+      frame.active.view.webContents.focus()
+    }
+  })
+  win.on('resize', () => layout(frame))
+  win.on('enter-full-screen', () => { frame.fullscreen = true; sendState(frame); layout(frame) })
+  win.on('leave-full-screen', () => {
+    frame.fullscreen = false
+    frame.enteredForVideo = false
+    sendState(frame)
+    layout(frame)
+  })
+  // Back and forward as a Mac sends them: a swipe, from a trackpad set to
+  // three-finger swipes, or from a mouse whose own software (Logi Options)
+  // turns its back and forward buttons into one. Buttons that reach the page
+  // as buttons are preload.js's.
+  win.on('swipe', (_e, direction) => {
+    navLog('swipe', direction)
+    if (direction === 'left') goBack(frame)
+    else if (direction === 'right') goForward(frame)
+  })
+  win.on('moved', saveSoon)
+  win.on('resized', saveSoon)
+  // Closing the last window puts it away: the app stays in the menu bar, and
+  // the window comes back as it was. Any other closes, and can be reopened.
+  win.on('close', (e) => {
+    if (quitting) return
+    if (!frameList().some((o) => o !== frame && !parked.has(o))) {
+      e.preventDefault()
+      park(frame)
+      return
+    }
+    if (frame.tabs.length) {
+      remember(frame.tabs.length === 1
+        ? { kind: 'tab', url: tabUrl(frame.tabs[0]) }
+        : { kind: 'window', bounds: win.getBounds(), tabs: frame.tabs.map((t) => ({ url: tabUrl(t), title: t.title, icon: t.icon })) })
+    }
+  })
+  win.on('closed', () => {
+    for (const t of frame.tabs) closeContents(t)
+    frame.tabs = []
+    if (frame.strip && !frame.strip.webContents.isDestroyed()) frame.strip.webContents.close()
+    frames.delete(frame)
+    parked.delete(frame)
+    if (lastFocused === frame) lastFocused = null
+    if (firstFrame === frame) firstFrame = frameList()[0] || null
+    saveSoon()
+  })
+  return frame
+}
+
+function ensureStrip(frame) {
+  if (frame.strip) return
+  const strip = new WebContentsView({
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false,
-      // The version and updates, for Settings (preload.js; answered by appBridge).
+      preload: path.join(__dirname, 'strip-preload.js'),
+    },
+  })
+  strip.setBackgroundColor('#00000000')
+  frame.strip = strip
+  frame.win.contentView.addChildView(strip)
+  // The strip never keeps the keyboard: a click on it hands it back to the page.
+  strip.webContents.on('focus', () => { if (frame.active) frame.active.view.webContents.focus() })
+  void strip.webContents.loadFile(path.join(__dirname, 'tabstrip.html'))
+  layout(frame)
+}
+
+/** Lay the strip and the page shown over the window. A video full screen
+ *  takes it all. */
+function layout(frame) {
+  if (frame.win.isDestroyed()) return
+  const [width, height] = frame.win.getContentSize()
+  const full = !!frame.videoFull
+  const top = full ? 0 : STRIP_HEIGHT
+  if (frame.strip) {
+    frame.strip.setVisible(!full)
+    frame.strip.setBounds({ x: 0, y: 0, width, height: STRIP_HEIGHT })
+  }
+  if (frame.active) frame.active.view.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) })
+}
+
+function tabUrl(tab) {
+  const wc = tab.view.webContents
+  const at = wc.isDestroyed() ? '' : wc.getURL()
+  return at && at !== 'about:blank' ? at : tab.url
+}
+
+function stateOf(frame) {
+  return {
+    tabs: frame.tabs.map((t) => ({
+      id: t.id, title: t.title, icon: t.icon || '', loading: t.loading, audible: t.audible,
+      muted: !t.view.webContents.isDestroyed() && t.view.webContents.isAudioMuted() && !process.env.YTFEED_SILENT,
+      unseen: t.unseen,
+    })),
+    active: frame.active ? frame.active.id : null,
+    fullscreen: frame.fullscreen,
+  }
+}
+
+function sendState(frame) {
+  if (frame.strip && !frame.strip.webContents.isDestroyed()) frame.strip.webContents.send('strip:state', stateOf(frame))
+  if (frame.active && !frame.win.isDestroyed()) frame.win.setTitle(frame.active.title || 'YT Feed')
+}
+
+/**
+ * A new tab in `frame`.
+ *   url         what it opens (null: nothing yet, as the first tab at launch)
+ *   index       where in the strip (default: after the one shown)
+ *   activate    show it (otherwise it opens behind, and its video waits)
+ *   lazy        don't load it until it's shown (tabs brought back at launch)
+ */
+function addTab(frame, { url = null, index = null, activate = true, lazy = false, title = '', icon = '', opener = null } = {}) {
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      // The version, updates, and whether this tab has been seen (preload.js;
+      // answered by appBridge).
       preload: path.join(__dirname, 'preload.js'),
       // A video starts with sound, whether you clicked your way to it or
       // opened it from YouTube: in a browser, the latter starts muted.
@@ -64,62 +263,534 @@ function createWindow() {
       autoplayPolicy: 'no-user-gesture-required',
     },
   })
+  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff')
+  const tab = {
+    id: nextTabId++, view, url, title: title || 'YT Feed', icon, loading: false, audible: false,
+    lazy: lazy && !!url, unseen: !activate && !lazy, waiting: [],
+    // The tab it was opened from, while that's remembered (tabs.js, openers).
+    opener: null,
+  }
+  tab.opener = opener
+  wireTab(frame, tab)
+  const at = index ?? tabsLib.insertIndex(frame.tabs.length, frame.tabs.indexOf(frame.active))
+  frame.tabs.splice(Math.max(0, Math.min(at, frame.tabs.length)), 0, tab)
+  view.setVisible(false)
+  frame.win.contentView.addChildView(view)
+  // The page first, then the strip: the first page made is the window's
+  // first page (Playwright's firstWindow in the smoke run).
+  if (url && !tab.lazy) void view.webContents.loadURL(url)
+  ensureStrip(frame)
+  if (activate || !frame.active) selectTab(frame, tab)
+  else sendState(frame)
+  if (!frame.win.isVisible() && !parked.has(frame) && !process.env.YTFEED_HIDDEN) frame.win.show()
+  saveSoon()
+  return tab
+}
+
+function wireTab(frame, tab) {
+  const wc = tab.view.webContents
   // For test runs: everything plays as usual, and none of it is heard.
-  if (process.env.YTFEED_SILENT) win.webContents.setAudioMuted(true)
-  win.once('ready-to-show', () => { if (!process.env.YTFEED_HIDDEN) win.show() })
-
-  // Closing hides: the app stays in the menu bar. Quit is what stops it.
-  win.on('close', (e) => {
-    if (!quitting) { e.preventDefault(); win.hide() }
+  if (process.env.YTFEED_SILENT) wc.setAudioMuted(true)
+  const owner = () => tabOfContents(wc)?.frame || frame
+  wc.on('page-title-updated', (_e, title) => { tab.title = title; sendState(owner()); saveSoon() })
+  wc.on('did-start-loading', () => { tab.loading = true; sendState(owner()) })
+  wc.on('did-stop-loading', () => { tab.loading = false; sendState(owner()) })
+  wc.on('did-navigate', () => { tab.url = wc.getURL(); saveSoon() })
+  wc.on('did-navigate-in-page', () => { tab.url = wc.getURL(); navLog('page now', tab.url); saveSoon() })
+  wc.on('audio-state-changed', (e) => { tab.audible = !!e.audible; sendState(owner()) })
+  // The page's icon: the channel's avatar on a video or channel page, the
+  // app's own elsewhere (the frontend's title.ts). Only an image address.
+  wc.on('page-favicon-updated', (_e, icons) => {
+    const icon = (icons || []).find((u) => /^(https?:|data:image\/)/.test(u)) || ''
+    if (icon === tab.icon) return
+    tab.icon = icon
+    sendState(owner())
   })
-  win.on('closed', () => { win = null })
-
-  const wc = win.webContents
+  // Off the app's pages (the starting screen), no icon of theirs stays. A
+  // page back from the cache keeps its own without telling again.
+  wc.on('did-navigate', (_e, to) => { if (!isAppUrl(to) && tab.icon) { tab.icon = ''; sendState(owner()) } })
+  // A video's full screen: the window goes full screen if it wasn't, and the
+  // page takes all of it, strip and all.
+  wc.on('enter-html-full-screen', () => {
+    const f = owner()
+    f.videoFull = tab
+    if (!f.win.isFullScreen()) { f.enteredForVideo = true; f.win.setFullScreen(true) }
+    layout(f)
+  })
+  wc.on('leave-html-full-screen', () => {
+    const f = owner()
+    f.videoFull = null
+    if (f.enteredForVideo && f.win.isFullScreen()) f.win.setFullScreen(false)
+    f.enteredForVideo = false
+    layout(f)
+  })
   // Links off the app open in the browser you use, not in here: YouTube itself,
   // a channel's site, Google's sign-in (which refuses embedded browsers anyway).
-  wc.setWindowOpenHandler(({ url }) => {
-    if (isAppUrl(url)) return { action: 'allow' }
-    void shell.openExternal(url)
+  // The app's own, opened anew (⌘-click, a middle click, shift-click), get a
+  // tab or a window of this app's, as they would in a browser.
+  wc.setWindowOpenHandler(({ url: opened, disposition }) => {
+    // A card's link is YouTube's own (so a browser's middle click opens
+    // YouTube); here it opens the app's page for that video or channel.
+    const to = isAppUrl(opened) ? opened : appUrlForYouTube(opened) || opened
+    if (isAppUrl(to)) {
+      if (disposition === 'new-window') openWindow(to)
+      else openTab(to, { frame: owner(), background: disposition === 'background-tab', after: tab })
+    } else {
+      void shell.openExternal(to)
+    }
     return { action: 'deny' }
   })
-  const keepInside = (e, url) => {
-    if (url.startsWith('file:') || isAppUrl(url)) return
+  const keepInside = (e, to) => {
+    if (to.startsWith('file:') || isAppUrl(to)) return
     e.preventDefault()
-    void shell.openExternal(url)
+    void shell.openExternal(to)
   }
   wc.on('will-navigate', keepInside)
   wc.on('will-redirect', keepInside)
-  return win
+  wc.on('context-menu', (_e, params) => showContextMenu(owner(), params, tab))
 }
 
-function showWindow() {
-  if (!win) {
-    createWindow()
-    if (running) void win.loadURL(running.url)
+/** Seen: a tab opened behind, come to at last, lets its video start. */
+function markSeen(tab) {
+  if (!tab.unseen) return
+  tab.unseen = false
+  const waiting = tab.waiting
+  tab.waiting = []
+  waiting.forEach((resolve) => resolve())
+}
+
+function selectTab(frame, tab) {
+  if (frame.active && frame.active !== tab && !frame.active.view.webContents.isDestroyed()) {
+    frame.active.view.setVisible(false)
   }
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
+  frame.active = tab
+  tab.view.setVisible(true)
+  layout(frame)
+  if (tab.lazy) { tab.lazy = false; void tab.view.webContents.loadURL(tab.url) }
+  markSeen(tab)
+  if (frame.win.isFocused()) tab.view.webContents.focus()
+  sendState(frame)
+  saveSoon()
 }
 
-/** Open a ytfeed:// link: the window comes forward, on the page it names. One
- *  that arrives while the app is still starting (it's what started it) waits for
- *  the first page and takes its place. */
+function closeContents(tab) {
+  markSeen(tab)
+  if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
+}
+
+/** Take a tab out of its window, leaving the rest as they were. Its page goes
+ *  on, unless `destroy`. */
+function detach(frame, tab, { destroy = false } = {}) {
+  const index = frame.tabs.indexOf(tab)
+  if (index < 0) return
+  const wasShown = frame.active === tab
+  const next = tabsLib.afterCloseWithOpener(openerList(frame), index, frame.tabs.indexOf(frame.active))
+  frame.tabs.splice(index, 1)
+  // Tabs it opened take its opener, as in Chrome; it takes none with it.
+  for (const t of frame.tabs) if (t.opener === tab) t.opener = tab.opener
+  tab.opener = null
+  frame.win.contentView.removeChildView(tab.view)
+  if (destroy) closeContents(tab)
+  if (frame.tabs.length === 0) {
+    frame.active = null
+  } else if (wasShown) {
+    selectTab(frame, frame.tabs[next])
+  } else {
+    sendState(frame)
+  }
+}
+
+function closeTab(frame, tab) {
+  if (frame.tabs.length === 1) { frame.win.close(); return }
+  remember({ kind: 'tab', url: tabUrl(tab) })
+  detach(frame, tab, { destroy: true })
+  saveSoon()
+}
+
+/** Move a tab, page and all, to `to` at `index`, shown there. A window left
+ *  with no tabs closes, quietly: nothing was closed, only moved. */
+function moveTab(tab, from, to, index) {
+  if (from === to) {
+    const fromIndex = from.tabs.indexOf(tab)
+    const at = tabsLib.moveTarget(fromIndex, index, from.tabs.length)
+    from.tabs.splice(fromIndex, 1)
+    from.tabs.splice(at, 0, tab)
+    sendState(from)
+    saveSoon()
+    return
+  }
+  detach(from, tab)
+  tab.view.setVisible(false)
+  to.tabs.splice(Math.max(0, Math.min(index, to.tabs.length)), 0, tab)
+  to.win.contentView.addChildView(tab.view)
+  ensureStrip(to)
+  selectTab(to, tab)
+  if (from.tabs.length === 0) from.win.destroy()
+  if (!to.win.isVisible() && !process.env.YTFEED_HIDDEN) to.win.show()
+  if (!process.env.YTFEED_HIDDEN) to.win.focus()
+  saveSoon()
+}
+
+/** A tab dropped away from its strip: onto another window's strip, it joins
+ *  that window there; anywhere else, it becomes a window of its own under the
+ *  pointer (a window's only tab just moves the window there). */
+async function dropTab(frame, tab, screenX, screenY, grab) {
+  for (const other of frameList()) {
+    if (parked.has(other) || !other.strip || !other.win.isVisible()) continue
+    const b = other.win.getContentBounds()
+    if (screenX >= b.x && screenX < b.x + b.width && screenY >= b.y && screenY < b.y + STRIP_HEIGHT) {
+      const at = await other.strip.webContents.executeJavaScript(`window.ytfeedStripIndexAt(${Math.round(screenX - b.x)})`).catch(() => other.tabs.length)
+      moveTab(tab, frame, other, Number.isInteger(at) ? at : other.tabs.length)
+      return
+    }
+  }
+  const b = frame.win.getBounds()
+  const x = Math.round(screenX - grab - 78)
+  const y = Math.round(screenY - STRIP_HEIGHT / 2)
+  if (frame.tabs.length === 1) { frame.win.setPosition(x, y); return }
+  const to = createFrame({ bounds: { x, y, width: b.width, height: b.height } })
+  moveTab(tab, frame, to, 0)
+}
+
+function remember(entry) {
+  closed.push(entry)
+  if (closed.length > MAX_CLOSED) closed.shift()
+}
+
+/** The app's own address for a YouTube video or channel, or null. */
+function appUrlForYouTube(url) {
+  const p = links.youtubePath(url)
+  return p && running ? running.url + p : null
+}
+
+/** An address in the app, from a path or a full URL of it. */
+function appUrl(to) {
+  if (!running) return null
+  return isAppUrl(to) ? to : running.url + (to === '/' ? '' : to)
+}
+
+function park(frame) {
+  parked.add(frame)
+  frame.win.hide()
+  saveSoon()
+}
+
+function bringBack(frame) {
+  parked.delete(frame)
+  if (process.env.YTFEED_HIDDEN) return  // a test run: everything stays hidden
+  if (frame.win.isMinimized()) frame.win.restore()
+  frame.win.show()
+  frame.win.focus()
+}
+
+/**
+ * Open `to` in a new tab.
+ *   frame       the window to open it in (default: the one you're in)
+ *   background  behind the tab shown (a ⌘-click), its video waiting
+ *   atEnd       last in the strip (⌘T), rather than after the tab shown
+ *   after       the tab it was opened from, if not the one shown: beside it
+ * With every window closed, the one put away comes back with it.
+ */
+function openTab(to, { frame = null, background = false, atEnd = false, after = null } = {}) {
+  const url = appUrl(to)
+  if (!url) return null
+  let f = frame || currentFrame()
+  if (!f) f = createFrame()
+  if (parked.has(f) || !anyOpen()) { bringBack(f); background = false }
+  // Its opener: the page the link was on, or for ⌘T the tab you were in,
+  // so closing it goes back there, as in Chrome. Where it goes, as in Chrome
+  // too: ⌘T last; a link opened in front right after its page; one opened
+  // behind after the others already opened from that page.
+  const opener = after && f.tabs.includes(after) ? after : f.active
+  const index = atEnd || !opener ? f.tabs.length
+    : background ? tabsLib.linkInsertIndex(openerList(f), opener.id)
+    : f.tabs.indexOf(opener) + 1
+  const tab = addTab(f, { url, index, activate: !background, opener })
+  return tab
+}
+
+function openerList(frame) {
+  return frame.tabs.map((t) => ({ id: t.id, opener: t.opener ? t.opener.id : null }))
+}
+
+/** Forget every opener in the window: you went to an unrelated tab. */
+function forgetOpeners(frame) {
+  for (const t of frame.tabs) t.opener = null
+}
+
+/** Shown because you chose it (a click on the strip, ⌘1–9, next and
+ *  previous): leaving the family of tabs you were in forgets the openers. */
+function chooseTab(frame, tab) {
+  if (frame.active && frame.active !== tab &&
+      !tabsLib.keepsOpeners(openerList(frame), frame.active.id, tab.id)) forgetOpeners(frame)
+  selectTab(frame, tab)
+}
+
+/** Open `to` in a window of its own. */
+function openWindow(to) {
+  const url = appUrl(to)
+  if (!url) return null
+  if (!anyOpen() && frameList().length) return openTab(to)
+  const f = createFrame()
+  const tab = addTab(f, { url })
+  if (!process.env.YTFEED_HIDDEN) f.win.focus()
+  return tab
+}
+
+/** The Dock icon, the menu bar's Open, a second launch: the window you were
+ *  in comes forward, or the one put away, as it was. */
+function showWindow() {
+  let f = currentFrame()
+  if (!f) {
+    f = createFrame()
+    addTab(f, { url: running ? running.url : null })
+  }
+  bringBack(f)
+}
+
+/** File → Reopen Closed Tab: the last tab closed, or the last window. */
+function reopenClosed() {
+  const last = closed.pop()
+  if (!last) return
+  if (last.kind === 'tab') { openTab(last.url); return }
+  const f = createFrame({ bounds: last.bounds })
+  last.tabs.forEach((t, i) => addTab(f, { url: t.url, title: t.title, icon: t.icon, lazy: i > 0, activate: i === 0, index: i }))
+  if (!process.env.YTFEED_HIDDEN) f.win.focus()
+}
+
+/** The tab shown in the window you're in. */
+function activeTab() {
+  const f = currentFrame()
+  return f && f.active ? { frame: f, tab: f.active } : null
+}
+
+function withActive(fn) {
+  const at = activeTab()
+  if (at && !at.tab.view.webContents.isDestroyed()) fn(at.tab.view.webContents, at)
+}
+
+/** The window's first tab, once the app is up in it: the starting screen
+ *  and the setup step before it are nothing to go back to. */
+function forgetStart(tab) {
+  const wc = tab && tab.view.webContents
+  if (wc && !wc.isDestroyed()) wc.navigationHistory.clear()
+}
+
+/** Back and forward in the tab shown: in `frame`, or the window you're in.
+ *  Only to the app's own pages. */
+function goBack(frame) {
+  navLog('back', frame ? 'swipe' : 'menu')
+  const wc = shownContents(frame)
+  if (!wc || !wc.navigationHistory.canGoBack()) return
+  const before = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1)
+  if (before && isAppUrl(before.url)) wc.navigationHistory.goBack()
+}
+function goForward(frame) {
+  navLog('forward', frame ? 'swipe' : 'menu')
+  const wc = shownContents(frame)
+  if (wc && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
+}
+function shownContents(frame) {
+  const f = frame && frame.win ? frame : currentFrame()
+  const wc = f && f.active ? f.active.view.webContents : null
+  return wc && !wc.isDestroyed() ? wc : null
+}
+// For finding out how a mouse's back button arrives (YTFEED_DEBUG_NAV=1).
+function navLog(...what) {
+  if (process.env.YTFEED_DEBUG_NAV) console.log('nav:', ...what)
+}
+
+/** ⌘1–9, and the next and previous tab. */
+function selectNumber(n) {
+  const f = currentFrame()
+  if (!f) return
+  const i = tabsLib.indexForNumber(n, f.tabs.length)
+  if (i >= 0) chooseTab(f, f.tabs[i])
+}
+function selectNeighbour(dir) {
+  const f = currentFrame()
+  if (!f || f.tabs.length < 2) return
+  chooseTab(f, f.tabs[tabsLib.neighbour(f.tabs.indexOf(f.active), f.tabs.length, dir)])
+}
+
+function moveToNewWindow(frame, tab) {
+  if (frame.tabs.length < 2) return
+  const to = createFrame()
+  moveTab(tab, frame, to, 0)
+}
+
+function showContextMenu(frame, params, source = null) {
+  const items = menus.contextMenuItems(params, isAppUrl, appUrlForYouTube).map((item) => {
+    if (!item.action) return item
+    const click = {
+      'open-tab': () => openTab(item.url, { frame, background: true, after: source }),
+      'open-window': () => openWindow(item.url),
+      'open-browser': () => void shell.openExternal(item.url),
+      'copy-link': () => clipboard.writeText(item.url),
+    }[item.action]
+    return { label: item.label, click }
+  })
+  if (items.length) Menu.buildFromTemplate(items).popup({ window: frame.win })
+}
+
+/** A tab's own menu, from a right-click on it in the strip. */
+function showTabMenu(frame, tab) {
+  const wc = tab.view.webContents
+  const others = frame.tabs.filter((t) => t !== tab)
+  Menu.buildFromTemplate([
+    { label: 'New Tab', click: () => openTab('/', { frame }) },
+    { type: 'separator' },
+    { label: 'Reload', click: () => { if (tab.lazy) selectTab(frame, tab); else wc.reload() } },
+    { label: 'Duplicate', click: () => addTab(frame, { url: tabUrl(tab), index: frame.tabs.indexOf(tab) + 1 }) },
+    { label: wc.isAudioMuted() ? 'Unmute Tab' : 'Mute Tab', enabled: !process.env.YTFEED_SILENT, click: () => { wc.setAudioMuted(!wc.isAudioMuted()); sendState(frame) } },
+    { type: 'separator' },
+    { label: 'Move Tab to New Window', enabled: frame.tabs.length > 1, click: () => moveToNewWindow(frame, tab) },
+    { type: 'separator' },
+    { label: 'Close Tab', click: () => closeTab(frame, tab) },
+    { label: 'Close Other Tabs', enabled: others.length > 0, click: () => others.forEach((t) => closeTab(frame, t)) },
+  ]).popup({ window: frame.win })
+}
+
+/** What the tab strip asks (strip-preload.js), only from a strip. */
+function stripBridge() {
+  const on = (channel, fn) => ipcMain.on(channel, (e, ...args) => {
+    const frame = frameOfStrip(e.sender)
+    if (!frame) return
+    fn(frame, ...args)
+  })
+  const tabIn = (frame, id) => frame.tabs.find((t) => t.id === id)
+  on('strip:ready', (frame) => sendState(frame))
+  on('strip:select', (frame, id) => { const t = tabIn(frame, id); if (t) chooseTab(frame, t) })
+  on('strip:close', (frame, id) => { const t = tabIn(frame, id); if (t) closeTab(frame, t) })
+  on('strip:new', (frame) => openTab('/', { frame, atEnd: true }))
+  on('strip:move', (frame, id, index) => {
+    const t = tabIn(frame, id)
+    if (t && Number.isInteger(index)) moveTab(t, frame, frame, index)
+  })
+  on('strip:drop', (frame, id, x, y, grab) => {
+    const t = tabIn(frame, id)
+    if (t && [x, y, grab].every(Number.isFinite)) void dropTab(frame, t, x, y, grab)
+  })
+  on('strip:menu', (frame, id) => { const t = tabIn(frame, id); if (t) showTabMenu(frame, t) })
+  on('strip:mute', (frame, id) => {
+    const t = tabIn(frame, id)
+    if (!t || process.env.YTFEED_SILENT) return
+    t.view.webContents.setAudioMuted(!t.view.webContents.isAudioMuted())
+    sendState(frame)
+  })
+}
+
+/** For the smoke run (a hidden, throwaway install): the windows and tabs as
+ *  the strip has them, and what a click or drag on it does. */
+function testHooks() {
+  const pathOf = (t) => { try { return new URL(tabUrl(t)).pathname } catch { return '' } }
+  globalThis.ytfeedTabs = {
+    windows: () => frameList().map((f) => ({
+      visible: f.win.isVisible(),
+      parked: parked.has(f),
+      active: f.tabs.indexOf(f.active),
+      tabs: f.tabs.map((t) => ({ id: t.id, path: pathOf(t), url: tabUrl(t), unseen: t.unseen, lazy: t.lazy })),
+      strip: !!f.strip,
+    })),
+    focus: (w) => { lastFocused = frameList()[w] },
+    closeTab: (id) => { const at = findTab(id); if (at) closeTab(at.frame, at.tab) },
+    closeWindow: (w) => frameList()[w]?.win.close(),
+    select: (id) => { const at = findTab(id); if (at) chooseTab(at.frame, at.tab) },
+    openers: (w) => openerList(frameList()[w]),
+    move: (id, w, index) => { const at = findTab(id); if (at) moveTab(at.tab, at.frame, frameList()[w], index) },
+    toNewWindow: (id) => { const at = findTab(id); if (at) moveToNewWindow(at.frame, at.tab) },
+    stripState: (w) => stateOf(frameList()[w]),
+    save: saveSession,
+  }
+}
+
+// ── Tabs kept between launches ──────────────────────────────────────────────
+
+const SESSION_FILE = () => path.join(app.getPath('userData'), 'tabs.json')
+let saveTimer = null
+
+function saveSoon() {
+  if (!ready) return
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(saveSession, 400)
+}
+
+function saveSession() {
+  clearTimeout(saveTimer)
+  if (!ready) return
+  // The window you're in first: it comes back in front.
+  const order = frameList().sort((a, b) => (a === lastFocused ? -1 : b === lastFocused ? 1 : 0))
+  const data = tabsLib.serializeSession(order.map((f) => ({
+    bounds: f.win.getNormalBounds(),
+    active: f.tabs.indexOf(f.active),
+    tabs: f.tabs.map((t) => ({ url: tabUrl(t), title: t.title, icon: t.icon })),
+  })), isAppUrl)
+  try { fs.writeFileSync(SESSION_FILE(), JSON.stringify(data)) } catch (e) { console.error('tabs:', e) }
+}
+
+/** The windows and tabs kept from last time, with the app's address now (the
+ *  port can move between launches). */
+function readSession() {
+  let raw
+  try { raw = fs.readFileSync(SESSION_FILE(), 'utf8') } catch { return [] }
+  let data
+  try { data = JSON.parse(raw) } catch { return [] }
+  // Saved under whatever port the app had then: same app, same pages.
+  const rebase = (u) => { try { const x = new URL(u); return running.url + x.pathname + x.search + x.hash } catch { return u } }
+  if (data && Array.isArray(data.windows)) {
+    for (const w of data.windows) if (w && Array.isArray(w.tabs)) for (const t of w.tabs) if (t && typeof t.url === 'string' && /^http:\/\/(localhost|127\.0\.0\.1):\d+\//.test(t.url)) {
+      t.url = rebase(t.url)
+      if (typeof t.icon === 'string' && /^http:\/\/(localhost|127\.0\.0\.1):\d+\//.test(t.icon)) t.icon = rebase(t.icon)
+    }
+  }
+  return tabsLib.parseSession(data, isAppUrl)
+}
+
+/** Bring back last time's windows: the first into the window the app started
+ *  in, its shown tab loaded and the rest when you come to them. */
+function restoreSession(windows) {
+  windows.forEach((w, n) => {
+    const f = n === 0 ? firstFrame : createFrame({ bounds: w.bounds })
+    if (n === 0 && w.bounds) f.win.setBounds(w.bounds)
+    const startTab = n === 0 ? f.tabs[0] : null
+    w.tabs.forEach((t, i) => {
+      if (startTab && i === w.active) {
+        // The window's starting tab becomes the one shown: no second page.
+        startTab.title = t.title || startTab.title
+        startTab.url = t.url
+        const at = f.tabs.indexOf(startTab)
+        f.tabs.splice(at, 1)
+        f.tabs.splice(Math.min(i, f.tabs.length), 0, startTab)
+        void startTab.view.webContents.loadURL(t.url).then(() => forgetStart(startTab), () => {})
+        return
+      }
+      addTab(f, { url: t.url, title: t.title, icon: t.icon, lazy: i !== w.active, activate: false, index: i })
+    })
+    const shown = f.tabs[w.active] || f.tabs[0]
+    if (shown) selectTab(f, shown)
+  })
+}
+
+/** Open a ytfeed:// link: on the page it names, in a new tab of the window
+ *  you were in (or the window put away), and the app comes forward. One that
+ *  arrives while the app is still starting (it's what started it) waits for
+ *  the first page and opens after it. */
 function openLink(url) {
   const target = links.pathFor(url)
   if (target === null) return
   if (!ready) { pendingPath = target; return }
-  showWindow()
-  if (target !== '/' || !win.webContents.getURL().startsWith(running.url)) {
-    void win.loadURL(running.url + target)
-  }
+  if (target === '/') showWindow()
+  else openTab(target)
   // From another app's click (the extension, in Chrome), so take the focus.
   app.focus({ steal: true })
 }
 
-function showStatus(message, detail = '') {
-  if (!win) createWindow()
-  return win.loadFile(path.join(__dirname, 'status.html'), { query: { message, detail } })
+/** The starting screen, or why the app stopped, in a window's page. */
+function showStatus(message, detail = '', frame = firstFrame) {
+  const f = frame || createFrame()
+  const tab = f.active || addTab(f)
+  if (!f.win.isVisible() && !parked.has(f) && !process.env.YTFEED_HIDDEN) f.win.show()
+  return tab.view.webContents.loadFile(path.join(__dirname, 'status.html'), { query: { message, detail } })
 }
 
 function createTray() {
@@ -147,10 +818,53 @@ function buildAppMenu() {
         { role: 'quit' },
       ],
     },
-    { role: 'fileMenu' },
+    {
+      label: 'File',
+      submenu: [
+        { id: 'new-tab', label: 'New Tab', accelerator: 'Command+T', click: () => openTab('/', { atEnd: true }) },
+        { id: 'new-window', label: 'New Window', accelerator: 'Command+N', click: () => openWindow('/') },
+        { type: 'separator' },
+        { id: 'reopen-tab', label: 'Reopen Closed Tab', accelerator: 'Shift+Command+T', click: reopenClosed },
+        { type: 'separator' },
+        { id: 'close-tab', label: 'Close Tab', accelerator: 'Command+W', click: () => { const at = activeTab(); if (at) closeTab(at.frame, at.tab) } },
+        { id: 'close-window', label: 'Close Window', accelerator: 'Shift+Command+W', click: () => currentFrame()?.win.close() },
+      ],
+    },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
-    { role: 'windowMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Back', accelerator: 'Command+[', click: () => goBack() },
+        { label: 'Forward', accelerator: 'Command+]', click: () => goForward() },
+        { type: 'separator' },
+        { label: 'Reload', accelerator: 'Command+R', click: () => withActive((wc) => wc.reload()) },
+        { label: 'Force Reload', accelerator: 'Shift+Command+R', click: () => withActive((wc) => wc.reloadIgnoringCache()) },
+        { label: 'Developer Tools', accelerator: 'Alt+Command+I', click: () => withActive((wc) => wc.toggleDevTools()) },
+        { type: 'separator' },
+        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      role: 'windowMenu',
+      submenu: [
+        { role: 'minimize' }, { role: 'zoom' },
+        { type: 'separator' },
+        // As in Safari and Chrome: ⇧⌘[ and ⇧⌘] (or ⌃⇥ and ⌃⇧⇥) step
+        // through the tabs, and ⌘1–8 pick one, ⌘9 the last.
+        { id: 'prev-tab', label: 'Show Previous Tab', accelerator: 'Shift+Command+[', click: () => selectNeighbour(-1) },
+        { id: 'next-tab', label: 'Show Next Tab', accelerator: 'Shift+Command+]', click: () => selectNeighbour(1) },
+        { label: 'Show Previous Tab', accelerator: 'Control+Shift+Tab', visible: false, click: () => selectNeighbour(-1) },
+        { label: 'Show Next Tab', accelerator: 'Control+Tab', visible: false, click: () => selectNeighbour(1) },
+        ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
+          id: `tab-${n}`, label: n === 9 ? 'Show Last Tab' : `Show Tab ${n}`, accelerator: `Command+${n}`, visible: false, click: () => selectNumber(n),
+        })),
+        { label: 'Move Tab to New Window', click: () => { const at = activeTab(); if (at) moveToNewWindow(at.frame, at.tab) } },
+        { type: 'separator' },
+        { role: 'front' },
+      ],
+    },
   ]))
 }
 
@@ -218,6 +932,13 @@ function appBridge() {
   handle('updates:check', () => (updater ? updater.check() : null))
   handle('updates:restart', () => { if (updater?.state.phase === 'ready') restartToUpdate() })
   handle('updates:download-page', () => { void shell.openExternal(updates.RELEASES) })
+  // A page asks whether its tab is on screen yet: at once if it is, else when
+  // you come to it (see markSeen).
+  ipcMain.handle('tab:when-shown', (e) => {
+    if (!isAppUrl(e.senderFrame?.url || '')) throw new Error('not the app')
+    const at = tabOfContents(e.sender)
+    return at && at.tab.unseen ? new Promise((resolve) => at.tab.waiting.push(resolve)) : undefined
+  })
 }
 
 /** Only the packaged app updates itself, and only with the release key in it:
@@ -234,7 +955,7 @@ function startUpdater() {
     feedUrl: process.env.YTFEED_UPDATE_FEED || updates.FEED,
     onChange: (s) => {
       buildTrayMenu()
-      win?.webContents.send('updates:state', s)
+      for (const f of frameList()) for (const t of f.tabs) if (!t.view.webContents.isDestroyed()) t.view.webContents.send('updates:state', s)
       if (s.phase === 'ready' && told !== s.name && Notification.isSupported()) {
         told = s.name
         const n = new Notification({
@@ -272,8 +993,9 @@ async function claimIfUnclaimed() {
   if (status.claimed) return
   const token = fs.readFileSync(path.join(running.dirs.data, 'setup-token'), 'utf8').trim()
   // Any same-origin page will do to send it from; this one renders nothing.
-  await win.loadURL(`${running.url}/api/health`)
-  const ok = await win.webContents.executeJavaScript(`
+  const wc = firstFrame.tabs[0].view.webContents
+  await wc.loadURL(`${running.url}/api/health`)
+  const ok = await wc.executeJavaScript(`
     fetch('/api/setup/claim', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -298,7 +1020,11 @@ async function start() {
   appBridge()
   createTray()
   startUpdater()
-  createWindow()
+  stripBridge()
+  ipcMain.on('nav:log', (_e, what) => navLog(String(what).slice(0, 40)))
+  if (process.env.YTFEED_HIDDEN) testHooks()
+  const first = createFrame()
+  addTab(first)
   await showStatus('Starting YT Feed…')
   try {
     const resources = app.isPackaged
@@ -311,17 +1037,24 @@ async function start() {
     }
     running = await services.startAll({ home: HOME, resources, execPath: process.execPath })
     running.backend.child.on('exit', () => {
-      if (!quitting) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`)
+      if (quitting) return
+      for (const f of frameList()) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`, f)
     })
     await claimIfUnclaimed()
     // A new version's first launch: forget the window's cached pages, or it
     // can go on running the old version's page (it did, before the backend
     // marked the page no-cache).
     if (updates.firstLaunchOf(HOME, app.getVersion())) await session.defaultSession.clearCache()
-    const first = pendingPath || ''
-    pendingPath = null
-    await win.loadURL(running.url + (first === '/' ? '' : first))
+    // Last time's windows and tabs, or the feed.
+    const saved = readSession()
+    if (saved.length) restoreSession(saved)
+    else await firstFrame.tabs[0].view.webContents.loadURL(running.url).then(() => forgetStart(firstFrame.tabs[0]))
     ready = true
+    saveSoon()
+    // A ytfeed:// link that started the app: its own tab, after them.
+    const link = pendingPath
+    pendingPath = null
+    if (link && link !== '/') openTab(link)
   } catch (e) {
     await showStatus("YT Feed couldn't start.", String(e && e.message ? e.message : e))
   }
@@ -341,6 +1074,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', showWindow)       // the Dock icon
   app.on('window-all-closed', () => { /* stay in the menu bar */ })
   app.on('before-quit', (e) => {
+    if (!quitting) saveSession()
     quitting = true
     if (stopped || !running) {
       // A staged update replaces the app once this process has gone.

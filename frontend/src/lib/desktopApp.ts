@@ -1,6 +1,7 @@
 /**
  * The Mac app around the page, when there is one (desktop/preload.js): its
- * version and its updates. Absent in a browser.
+ * version, its updates, and whether this tab is on screen yet. Absent in a
+ * browser.
  */
 
 export type UpdateState =
@@ -14,6 +15,9 @@ export interface DesktopApp {
   restartToUpdate(): Promise<void>
   openDownloadPage(): Promise<void>
   onUpdateState(cb: (s: UpdateState) => void): () => void
+  /** Resolves once this page's tab is on screen (see lib/tabShown). Absent in
+   *  versions of the app before tabs. */
+  whenShown?(): Promise<void>
 }
 
 export function desktopApp(): DesktopApp | null {

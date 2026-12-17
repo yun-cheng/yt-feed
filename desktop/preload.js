@@ -1,5 +1,6 @@
 // What the app's own page may ask of the app around it: its version, and its
-// updates (Settings shows them). Nothing else crosses: no Node, no files.
+// updates (Settings shows them), and whether its tab is on screen yet. Nothing
+// else crosses: no Node, no files.
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('ytfeedApp', {
@@ -10,6 +11,9 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
   checkForUpdates: () => ipcRenderer.invoke('updates:check'),
   restartToUpdate: () => ipcRenderer.invoke('updates:restart'),
   openDownloadPage: () => ipcRenderer.invoke('updates:download-page'),
+  /** Resolves once this page's tab is on screen: at once, unless it was
+   *  opened behind the one you're in (⌘-click), and then when you come to it. */
+  whenShown: () => ipcRenderer.invoke('tab:when-shown'),
   /** Calls back on every change of the updater's state; returns the unsubscribe. */
   onUpdateState: (cb) => {
     const listener = (_e, state) => cb(state)
@@ -27,6 +31,9 @@ for (const type of ['mousedown', 'mouseup']) {
   window.addEventListener(type, (e) => {
     if (e.button !== 3 && e.button !== 4) return
     e.preventDefault()
-    if (type === 'mouseup') e.button === 3 ? history.back() : history.forward()
+    if (type === 'mouseup') {
+      ipcRenderer.send('nav:log', e.button === 3 ? 'mouse button back' : 'mouse button forward')
+      e.button === 3 ? history.back() : history.forward()
+    }
   }, true)
 }

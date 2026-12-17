@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useTabShown } from '../lib/tabShown'
 import { apiFetch } from '../lib/api'
 import { formatTime } from '../lib/time'
 import { formatSize, watchedRatio } from '../lib/local'
@@ -41,6 +42,14 @@ const RESUME_TAIL_SEC = 15
 export default function LocalWatchPage({ video, folder, siblings, onClose, onSelect, onProgress }: Props) {
   useDocumentTitle(video.title, TITLE_RANK.video)
   const videoRef = useRef<HTMLVideoElement>(null)
+  // A tab opened behind the one you're in holds its video until you come to it.
+  const tabShown = useTabShown()
+  const heldBack = useRef(!tabShown)
+  useEffect(() => {
+    if (!tabShown || !heldBack.current) return
+    heldBack.current = false
+    void videoRef.current?.play().catch(() => {})
+  }, [tabShown])
   const boxRef = useRef<HTMLDivElement>(null)
   const [hovering, setHovering] = useState(false)
   // Whether the control bar is up; the speed badge, set to Briefly, shows with it.
@@ -233,7 +242,8 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
             if (!el) return
             if (el.paused) void el.play().catch(() => {}); else el.pause()
           }}
-          autoPlay
+          // Behind another tab, it waits to be seen (lib/tabShown).
+          autoPlay={tabShown}
           playsInline
           className="absolute inset-0 h-full w-full bg-black"
         />

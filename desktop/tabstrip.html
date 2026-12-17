@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- The tab strip across the top of each window, in the title bar: the
+     traffic lights sit at its left, the tabs after them, then + (main.js). -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src https: http: data:">
+  <link rel="stylesheet" href="tabstrip.css">
+  <script src="tabstrip.js" defer></script>
+</head>
+<body>
+  <div id="strip">
+    <div id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button id="new" type="button" title="New Tab (⌘T)" aria-label="New Tab">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+    </button>
+  </div>
+</body>
+</html>

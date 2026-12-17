@@ -1,6 +1,6 @@
 # YT Feed for Mac
 
-The app as a Mac app: one window, with the app's own backend and Meilisearch
+The app as a Mac app: windows and tabs, with the app's own backend and Meilisearch
 running behind it on this Mac. Each person runs their own copy with their own
 feed, so there is no server to keep online, YouTube sees a home connection, and
 Google sign-in works (Google allows an `http` sign-in only on `localhost`).
@@ -153,8 +153,31 @@ everything else works.
   or a sync key for someone running their own. The server lets in only the
   emails its owner added on the Admin page. Once connected it never shows
   again. `SYNC_REQUIRED=0` skips it, as the smoke run does.
-- **Closing the window** keeps the app in the menu bar, so scans carry on and
-  the window comes back at once. **Quit** stops both services first. A process a
+- **Windows and tabs** are the app's own, in the title bar as in Chrome
+  (`main.js`, the strip in `tabstrip.*`, its rules in `tabs.js`). **⌘T** or
+  the strip's **+** opens a tab, **⌘N** a window, **⌘W** closes the tab,
+  **⇧⌘T** reopens the last tab or window closed, **⌘1–8** pick a tab and
+  **⌘9** the last, **⇧⌘[** and **⇧⌘]** (or **⌃⇥**) step through them, and
+  **⌘[** and **⌘]** go back and forward. Drag a tab along the strip to move
+  it, onto another window's strip to move it there, or off any strip into a
+  window of its own; its page goes with it, video and all. A middle click
+  closes a tab, a right-click has its menu (Duplicate, Mute, Move Tab to New
+  Window, Close Other Tabs). A link to a page of the app opened anew
+  (⌘-click, a middle click, shift-click, or the right-click menu's Open Link
+  in New Tab / Window) gets a tab beside the page it came from, or a window.
+  As in Chrome, a tab remembers the tab it was opened from: links opened
+  behind line up after their page in the order opened, and closing one shows
+  the next of them, then the page it came from (⌘T's tab goes back to the
+  tab you were in). Going to an unrelated tab forgets this.
+  So does a link to a YouTube video or channel, such as a card's: it opens
+  the app's own page for it (`links.js`), and the right-click menu still has
+  Open Link in Browser. Any other link off the app opens in your browser. A tab opened behind the one
+  you're in loads its page but holds its video until you come to it (the page
+  asks through `ytfeedApp.whenShown`). The windows and tabs come back on the
+  next launch (`browser/tabs.json`), each window's shown tab loaded and the
+  rest when you come to them.
+- **Closing the last window** keeps the app in the menu bar, so scans carry on
+  and the window comes back at once, as it was. **Quit** stops both services first. A process a
   crashed run left behind is stopped on the next launch (its pid is in `run/`).
 - **The player** gets what the extension's player half does in a browser,
   built in (`player.js`): at launch the app makes a small extension of its own
@@ -165,8 +188,8 @@ everything else works.
   video start with sound without a click, which a browser allows only after
   one, so a video opened from YouTube doesn't start muted.
 - **`ytfeed://` links** are how the browser extension opens a video here
-  (`links.js`): `ytfeed://watch/<id>?t=<seconds>` brings the window forward on
-  that video, and one that starts the app waits for it. A link can only name a
+  (`links.js`): `ytfeed://watch/<id>?t=<seconds>` opens that video in a new tab
+  and brings the app forward, and one that starts the app waits for it. A link can only name a
   watch page. macOS routes the scheme only to an app whose Info.plist declares
   it, so from the browser this works in the packaged app, not `npm start`. The backend runs with
   `YTFEED_DESKTOP=1`, which its `/api/health` reports, and that is how the
@@ -190,7 +213,7 @@ everything else works.
 | `data/` | the backend's data folder: the database, downloads, keys, the search index |
 | `logs/` | `backend.log` and `meili.log`, with the previous run's beside each as `.1` |
 | `run/` | pid files while it runs, and the player extension made at launch |
-| `browser/` | the window's own cookies and caches |
+| `browser/` | the windows' own cookies and caches, and the tabs to bring back (`tabs.json`) |
 
 It reads no `.env` and adopts nothing from the repository's `backend/config/`,
 so a copy run from the repository starts as clean as an installed one.
@@ -208,7 +231,14 @@ it skips the welcome screen), a
 watch page (plays with sound without a click, under the app's own bar with
 YouTube's overlays hidden, and the volume boost answers), that closing the
 window keeps it serving, that Quit stops both services, that a second launch
-opens onto the same install, that a `ytfeed://` link opens its video while one
-naming none goes nowhere, and that yt-dlp's Node shim runs. Against the packaged
+opens onto the same install, that a `ytfeed://` link opens its video in a new
+tab while one naming none goes nowhere, that New Tab, New Window, a link opened
+anew and Reopen Closed Tab each give a tab of the app's where they should, that
+⌘1–9 and the next and previous tab pick the right one, that a tab moves between
+windows and into its own with its page as it was (and, by the pointer on the
+strip, along it and off it), that closing the last window puts it away and the
+next tab brings it back, that the next launch brings back the windows and tabs,
+and that yt-dlp's Node shim
+runs. Its windows stay hidden, so dropping a tab on another window's strip was checked by hand. Against the packaged
 app it also checks that the backend and search are the app's own copies, and
 sends a `ytfeed://` link through macOS itself (`open`), the way Chrome does.

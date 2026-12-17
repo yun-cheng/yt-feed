@@ -27,6 +27,7 @@ const env = { ...process.env, YTFEED_HOME: home, YTFEED_PORT: String(port), YTFE
 const VIDEO = 'jNQXAC9IVRw'
 
 const step = (s) => console.log(`- ${s}`)
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const up = async (url) => { try { return (await fetch(url)).ok } catch { return false } }
 
 const PACKAGED = process.argv.includes('--packaged')
@@ -62,6 +63,9 @@ async function quit(app) {
 try {
   let { app, page } = await launch()
   step('first launch: the window opens on the feed')
+  assert.equal(await app.evaluate(({ webContents }) => webContents.getAllWebContents()
+    .find((wc) => wc.getURL().startsWith('http://localhost:')).navigationHistory.canGoBack()), false,
+  'nothing before the feed to go back to: not the starting screen')
 
   // First, before anything here runs script in the page: Playwright's evaluate
   // counts as a click, and the point is that nobody clicked. The player decides
@@ -112,10 +116,10 @@ try {
   assert.deepEqual(fs.readdirSync(home).sort(), ['browser', 'data', 'last-version', 'logs', 'run'])
   step('the database, logs, pid files and browser profile are all in its own folder')
 
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
-  const windows = await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows().map((w) => ({ visible: w.isVisible(), destroyed: w.isDestroyed() })))
-  assert.deepEqual(windows, [{ visible: false, destroyed: false }])
+  const tabs = () => app.evaluate(() => globalThis.ytfeedTabs.windows())
+  await app.evaluate(() => globalThis.ytfeedTabs.closeWindow(0))
+  const windows = await tabs()
+  assert.deepEqual(windows.map((w) => [w.visible, w.parked, w.tabs.length]), [[false, true, 1]])
   assert.ok(await up(`${origin}/api/health`), 'still serving with the window closed')
   step('closing the window keeps the app running')
 
@@ -129,6 +133,7 @@ try {
   const again = await page.evaluate(() => fetch('/api/auth/me').then((r) => r.json()))
   assert.equal(again.id, me.id, 'the same owner')
   step('a second launch opens straight onto the same install')
+  assert.equal(await page.evaluate(() => history.length), 1, 'the starting screen is not in its history')
 
   // Settings asks the app for its version and updates (preload.js). Updates
   // are off for this run, so: the version, and no update button.
@@ -144,12 +149,39 @@ try {
   // macOS hands a ytfeed:// link to the app as `open-url` (once packaged, it
   // routes the scheme here); sent directly, it is the same event.
   const openUrl = (url) => app.evaluate(({ app }, url) => app.emit('open-url', { preventDefault() {} }, url), url)
+  const hook = (name, ...args) => app.evaluate(({}, [name, args]) => globalThis.ytfeedTabs[name](...args), [name, args])
+  // A new window makes two pages, its tab and its strip, in no set order:
+  // wait on the windows themselves.
+  const untilTabs = async (ok) => {
+    for (const until = Date.now() + 30000; Date.now() < until; await wait(200)) {
+      const ws = await tabs()
+      if (ok(ws)) return ws
+    }
+    throw new Error(`windows never got there: ${JSON.stringify(await tabs())}`)
+  }
+  const allTabs = async () => (await tabs()).flatMap((w) => w.tabs)
+  // The page at an address, once it's there: pages are told of in no set
+  // order (a new window's strip is one too), so found by where they are.
+  const pageWith = async (ok) => {
+    for (const until = Date.now() + 30000; Date.now() < until; await wait(200)) {
+      const p = app.windows().find((p) => !p.isClosed() && (() => { try { return ok(new URL(p.url())) } catch { return false } })())
+      if (p) return p
+    }
+    throw new Error(`no such page: ${app.windows().map((p) => p.url())}`)
+  }
+  const before = (await allTabs()).length
   await openUrl(`ytfeed://watch/${VIDEO}?t=5`)
-  await page.waitForURL((u) => u.pathname === `/watch/${VIDEO}`, { timeout: 30000 })
+  await pageWith((u) => u.pathname === `/watch/${VIDEO}`)
+  assert.equal(new URL(page.url()).pathname, '/settings', 'the tab you were in stays where it was')
   await openUrl('ytfeed://watch/../../api/setup')
   await page.waitForTimeout(500)
-  assert.equal(new URL(page.url()).pathname, `/watch/${VIDEO}`, 'a link that names no video goes nowhere')
-  step('a ytfeed:// link opens its video; one that names none is ignored')
+  let now = await tabs()
+  assert.equal(now.length, 1, 'one window')
+  assert.deepEqual(now[0].tabs.map((t) => t.path), ['/settings', `/watch/${VIDEO}`], 'the link’s tab, beside the one you were in')
+  assert.equal(now[0].tabs.length, before + 1, 'a link that names no video opens nothing')
+  assert.equal(now[0].active, 1, 'shown')
+  step('a ytfeed:// link opens its video in a new tab beside yours; one that names none is ignored')
+  await hook('closeTab', now[0].tabs[1].id)
 
   // The mouse's back and forward buttons (preload.js); Playwright's mouse has
   // no such buttons, so the events the page would get.
@@ -159,10 +191,226 @@ try {
     }
   }, button)
   await mouse(3)
-  await page.waitForURL((u) => u.pathname === '/settings', { timeout: 15000 })
+  await page.waitForURL((u) => u.pathname === '/', { timeout: 15000 })
   await mouse(4)
-  await page.waitForURL((u) => u.pathname === `/watch/${VIDEO}`, { timeout: 15000 })
+  await page.waitForURL((u) => u.pathname === '/settings', { timeout: 15000 })
   step("the mouse's back and forward buttons go back and forward")
+
+  // Tabs and windows. The menu's items, clicked as the menu would.
+  const menu = (id) => app.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id)
+  await menu('new-tab')
+  await untilTabs((ws) => ws[0].tabs.length === 2)
+  await pageWith((u) => u.pathname === '/')
+  now = await tabs()
+  assert.deepEqual(now.map((w) => w.tabs.map((t) => t.path)), [['/settings', '/']])
+  assert.equal(now[0].active, 1)
+  await menu('new-window')
+  await untilTabs((ws) => ws.at(-1).tabs[0]?.path === '/' && ws.at(-1).strip)
+  now = await tabs()
+  assert.deepEqual(now.map((w) => w.tabs.map((t) => t.path)), [['/settings', '/'], ['/']])
+  assert.ok(now.every((w) => w.strip), 'each window has its tab strip')
+  step('File → New Tab and New Window open the feed')
+
+  // The strip's own page draws what main.js says, and nothing else crosses.
+  const strip = app.windows().find((p) => p.url().endsWith('/tabstrip.html'))
+  assert.ok(strip, 'a tab strip page')
+  assert.deepEqual(Object.keys(await strip.evaluate(() => window.tabStrip)).sort(),
+    ['close', 'drop', 'menu', 'move', 'mute', 'newTab', 'onState', 'select'])
+  assert.equal(await strip.evaluate(() => typeof window.ytfeedApp), 'undefined')
+  await untilTabs(() => true)
+  for (let i = 0; i < 50 && !(await hook('stripState', 0)).tabs[0].icon; i++) await wait(200)
+  assert.match((await hook('stripState', 0)).tabs[0].icon, /\/favicon\.svg$/, "an app page's tab has the app's icon")
+  step('each window has a tab strip, with only the strip’s own bridge')
+
+  // ⌘-click on a card, or window.open: a tab of the app's, behind or not.
+  await hook('focus', 0)
+  await page.evaluate(() => window.open('/history'))
+  const clicked = await pageWith((u) => u.pathname === '/history')
+  assert.equal(await clicked.evaluate(() => typeof window.ytfeedApp), 'object', "it's one of the app's, preload and all")
+  now = await tabs()
+  assert.deepEqual(now[0].tabs.map((t) => t.url.replace(origin, '')), ['/settings', '/history', '/'])
+  step("a link opened anew gets a tab of the app's own, beside the page it came from")
+
+  // A card's link is YouTube's own; a middle click on it opens the app's
+  // page for the video, in a tab behind, not YouTube in the browser.
+  await page.evaluate((id) => {
+    const a = document.createElement('a')
+    a.href = `https://www.youtube.com/watch?v=${id}&t=7s`
+    a.textContent = 'a card'
+    a.id = 'yt-card'
+    Object.assign(a.style, { position: 'fixed', left: '300px', top: '300px', padding: '20px', zIndex: 99999, background: '#fff' })
+    document.body.append(a)
+  }, VIDEO)
+  for (const how of [{ button: 'middle' }, { modifiers: ['Meta'] }]) {
+    const tabsBefore = (await tabs())[0].tabs.length
+    const shownBefore = (await tabs())[0].tabs[(await tabs())[0].active].id
+    await page.locator('#yt-card').click(how)
+    now = await untilTabs((ws) => ws[0].tabs.length === tabsBefore + 1)
+    const fromCard = now[0].tabs.find((t) => t.path === `/watch/${VIDEO}`)
+    assert.ok(fromCard, `the video's own page in a tab: ${JSON.stringify(now[0].tabs.map((t) => t.url))}`)
+    assert.ok(fromCard.url.endsWith('?t=7'), 'from where the link said')
+    assert.equal(fromCard.unseen, true, 'behind the tab you were in, its video waiting')
+    assert.equal(now[0].tabs[now[0].active].id, shownBefore, 'the tab shown stays shown')
+    await hook('closeTab', fromCard.id)
+    now = await untilTabs((ws) => ws[0].tabs.length === tabsBefore)
+  }
+  await page.evaluate(() => document.getElementById('yt-card').remove())
+  step("a middle click or ⌘-click on a YouTube link opens the app's page for it in a tab behind")
+
+  // As in Chrome: links opened from one page line up after it in the order
+  // opened, and closing one goes to its next sibling, then back to the page.
+  {
+    const w0 = async () => (await tabs())[0]
+    const start = await w0()
+    const opener = start.tabs[start.active]
+    const openerPage = await pageWith((u) => u.href === opener.url)
+    const before = start.tabs.length
+    // Two links opened behind (middle clicks), as from a list of cards.
+    await openerPage.evaluate(() => {
+      for (const [i, href] of ['/channels', '/playlists'].entries()) {
+        const a = Object.assign(document.createElement('a'), { href, id: `opener-link-${i}`, textContent: href })
+        Object.assign(a.style, { position: 'fixed', left: '300px', top: `${300 + i * 80}px`, padding: '20px', zIndex: 99999, background: '#fff' })
+        document.body.append(a)
+      }
+    })
+    await openerPage.locator('#opener-link-0').click({ button: 'middle' })
+    await untilTabs((w) => w[0].tabs.length === before + 1)
+    await openerPage.locator('#opener-link-1').click({ button: 'middle' })
+    const ws = await untilTabs((w) => w[0].tabs.length === before + 2)
+    await openerPage.evaluate(() => document.querySelectorAll('[id^=opener-link]').forEach((a) => a.remove()))
+    const at = ws[0].tabs.findIndex((t) => t.id === opener.id)
+    assert.deepEqual(ws[0].tabs.slice(at, at + 3).map((t) => t.path), [opener.path, '/channels', '/playlists'], 'after the page, in order')
+    const [first, second] = ws[0].tabs.slice(at + 1, at + 3)
+    await hook('select', first.id)
+    await hook('closeTab', first.id)
+    assert.equal((await w0()).tabs[(await w0()).active].id, second.id, 'closing one shows its sibling')
+    await hook('closeTab', second.id)
+    assert.equal((await w0()).tabs[(await w0()).active].id, opener.id, 'closing the last goes back to the page')
+    // Gone to an unrelated tab and back, a close shows the tab beside it.
+    await openerPage.evaluate(() => window.open('/channels'))
+    const w2 = await untilTabs((w) => w[0].tabs.length === before + 1)
+    const child = w2[0].tabs[w2[0].tabs.findIndex((t) => t.id === opener.id) + 1]
+    const other = w2[0].tabs.find((t) => t.id !== opener.id && t.id !== child.id)
+    await hook('select', other.id)
+    await hook('select', child.id)
+    assert.deepEqual((await hook('openers', 0)).filter((t) => t.opener !== null), [], 'openers forgotten')
+    await hook('closeTab', child.id)
+    await hook('select', opener.id)
+    now = await tabs()
+  }
+  step('a link’s tab lines up after its page, and closing it goes back there, as in Chrome')
+
+  // ⌘1–9 pick a tab, ⌘9 the last; ⇧⌘] and ⇧⌘[ go round.
+  await menu('tab-1'); assert.equal((await tabs())[0].active, 0)
+  await menu('tab-9'); assert.equal((await tabs())[0].active, 2)
+  await menu('next-tab'); assert.equal((await tabs())[0].active, 0)
+  await menu('prev-tab'); assert.equal((await tabs())[0].active, 2)
+  await menu('tab-2'); assert.equal((await tabs())[0].active, 1)
+  step('⌘1–9 and ⇧⌘[ ⇧⌘] pick tabs')
+
+  // A tab dragged to the other window takes its page with it, as it was.
+  const movedId = now[0].tabs[1].id
+  await clicked.evaluate(() => { window.__kept = 'still here' })
+  await hook('move', movedId, 1, 0)
+  now = await tabs()
+  assert.deepEqual(now.map((w) => w.tabs.map((t) => t.path)), [['/settings', '/'], ['/history', '/']])
+  assert.equal(now[1].tabs[0].id, movedId)
+  assert.equal(now[1].active, 0, 'shown where it landed')
+  assert.equal(await clicked.evaluate(() => window.__kept), 'still here', 'the same page, not a reload')
+  // ...and dragged off on its own, a window of its own.
+  await hook('toNewWindow', movedId)
+  now = await tabs()
+  assert.deepEqual(now.map((w) => w.tabs.length), [2, 1, 1])
+  assert.equal(await clicked.evaluate(() => window.__kept), 'still here')
+  // Dragged back: the window it leaves, empty, closes.
+  await hook('move', movedId, 0, 1)
+  now = await tabs()
+  assert.deepEqual(now.map((w) => w.tabs.map((t) => t.path)), [['/settings', '/history', '/'], ['/']])
+  // Reordered in its strip.
+  await hook('move', movedId, 0, 3)
+  assert.deepEqual((await tabs())[0].tabs.map((t) => t.id).at(-1), movedId)
+  const st = await hook('stripState', 0)
+  assert.equal(st.tabs.length, 3)
+  assert.equal(st.active, movedId)
+  step('a tab moves between windows and out into its own, page and all, and back')
+
+  // The same by the pointer, on the strip itself: dragged along it, a tab
+  // moves; dragged off it, it leaves for a window of its own.
+  // Which strip is window 0's: the one drawing its tabs.
+  const firstIds = (await tabs())[0].tabs.map((t) => t.id)
+  let strip0 = null
+  for (const p of app.windows().filter((p) => !p.isClosed() && p.url().endsWith('/tabstrip.html'))) {
+    const ids = await p.evaluate(() => [...document.querySelectorAll('.tab')].map((el) => Number(el.dataset.id)))
+    if (JSON.stringify(ids) === JSON.stringify(firstIds)) strip0 = p
+  }
+  assert.ok(strip0, "window 0's strip draws its tabs")
+  const tabBoxes = () => strip0.evaluate(() => [...document.querySelectorAll('.tab')].map((el) => {
+    const r = el.getBoundingClientRect()
+    return { id: Number(el.dataset.id), x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width }
+  }))
+  const boxes = await tabBoxes()
+  assert.ok(boxes.every((b) => b.w >= 150), `tabs get their width: ${boxes.map((b) => b.w)}`)
+  const [first, , last] = boxes
+  await strip0.mouse.move(first.x, first.y)
+  await strip0.mouse.down()
+  for (const dx of [10, 60, 200, last.x - first.x + 40]) await strip0.mouse.move(first.x + dx, first.y)
+  await strip0.mouse.up()
+  await untilTabs((ws) => ws[0].tabs.at(-1).id === first.id)
+  step('a tab dragged along the strip moves there')
+  await wait(300)
+  const byPointer = (await tabBoxes())[1]
+  await strip0.mouse.move(byPointer.x, byPointer.y)
+  await strip0.mouse.down()
+  for (const dy of [10, 40, 120, 300]) await strip0.mouse.move(byPointer.x + dy / 3, byPointer.y + dy)
+  await strip0.mouse.up()
+  now = await untilTabs((ws) => ws.length === 3)
+  assert.deepEqual(now.map((w) => w.tabs.length), [2, 1, 1])
+  assert.equal(now[2].tabs[0].id, byPointer.id, 'the tab dragged off is the new window’s')
+  await hook('move', byPointer.id, 0, 1)
+  await untilTabs((ws) => ws.length === 2)
+  step('a tab dragged off the strip becomes a window of its own')
+
+  // As ⌘W does: closed, the tab beside it is shown, and it can be reopened.
+  await hook('closeTab', movedId)
+  now = await tabs()
+  assert.equal(now[0].tabs.length, 2)
+  assert.equal(now[0].active, 1)
+  await menu('reopen-tab')
+  await pageWith((u) => u.pathname === '/history')
+  step('a closed tab can be reopened')
+
+  // Closing every window: the last is put away, not closed, and the next tab
+  // is it again.
+  while ((await tabs()).filter((w) => !w.parked).length) {
+    await hook('closeWindow', (await tabs()).findIndex((w) => !w.parked))
+    await wait(200)
+  }
+  const left = await tabs()
+  assert.equal(left.length, 1, 'one window put away')
+  assert.ok(await up(`${origin}/api/health`), 'still serving')
+  const keptTabs = left[0].tabs.map((t) => t.id)
+  await menu('new-tab')
+  await wait(1000)
+  const back = await tabs()
+  assert.equal(back.length, 1)
+  assert.equal(back[0].parked, false, 'the window put away comes back')
+  assert.deepEqual(back[0].tabs.map((t) => t.id).slice(0, keptTabs.length), keptTabs, 'with its tabs as they were')
+  assert.equal(back[0].tabs.at(-1).path, '/', 'and the new tab')
+  step('closing the last window puts it away, and a new tab brings it back as it was')
+
+  // Next launch: the same windows and tabs, the one shown loaded, the rest
+  // when you come to them.
+  await menu('new-window')
+  await untilTabs((ws) => ws.at(-1).tabs[0]?.path === '/' && ws.at(-1).strip)
+  const savedWindows = (await tabs()).map((w) => ({ paths: w.tabs.map((t) => t.path), active: w.active }))
+  await quit(app)
+  ;({ app, page } = await launch())
+  const restored = (await tabs()).map((w) => ({ paths: w.tabs.map((t) => t.path), active: w.active }))
+  assert.deepEqual(restored, savedWindows, 'the same windows and tabs')
+  const lazy = (await tabs()).flatMap((w) => w.tabs.filter((t, i) => i !== w.active).map((t) => t.lazy))
+  assert.ok(lazy.length && lazy.every(Boolean), 'tabs not shown wait to load')
+  step('the next launch brings back the windows and tabs')
+  page = app.windows().find((p) => !p.isClosed() && p.url().startsWith(origin))
 
   // yt-dlp's JavaScript runtime: the app's own binary, run as Node.
   assert.equal(execFileSync(path.join(home, 'run', 'node'), ['-p', '6 * 7'], { encoding: 'utf8' }).trim(), '42')
@@ -178,9 +426,8 @@ try {
 
     // The way Chrome hands one over: macOS finds the app that declares the
     // scheme, and this one is running, so the link comes to it.
-    await page.goto(origin)
     execFileSync('open', [`ytfeed://watch/${VIDEO}?t=3`])
-    await page.waitForURL((u) => u.pathname === `/watch/${VIDEO}`, { timeout: 30000 })
+    await pageWith((u) => u.pathname === `/watch/${VIDEO}`)
     step('macOS hands a ytfeed:// link to the running app')
   }
   await quit(app)

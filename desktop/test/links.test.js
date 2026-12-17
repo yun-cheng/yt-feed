@@ -27,3 +27,19 @@ test("anything else goes nowhere: a link can only name a watch page", () => {
     'ytfeed://watch/jNQXAC9IVRw%3Fx', 'not a url',
   ]) assert.equal(pathFor(raw), null, raw)
 })
+
+test("a YouTube video or channel address is the app's own page", () => {
+  const { youtubePath } = require('../links')
+  assert.equal(youtubePath('https://www.youtube.com/watch?v=jNQXAC9IVRw'), '/watch/jNQXAC9IVRw')
+  assert.equal(youtubePath('https://www.youtube.com/watch?v=jNQXAC9IVRw&t=42s'), '/watch/jNQXAC9IVRw?t=42')
+  assert.equal(youtubePath('https://youtube.com/watch?v=jNQXAC9IVRw&t=1m30s'), '/watch/jNQXAC9IVRw?t=90')
+  assert.equal(youtubePath('https://youtu.be/jNQXAC9IVRw?t=5'), '/watch/jNQXAC9IVRw?t=5')
+  assert.equal(youtubePath('https://www.youtube.com/shorts/jNQXAC9IVRw'), '/watch/jNQXAC9IVRw')
+  assert.equal(youtubePath('https://www.youtube.com/channel/UCBR8-60-B28hp2BmDPdntcQ'), '/channel/UCBR8-60-B28hp2BmDPdntcQ')
+  // Not the app's: a handle, a playlist, another site, a bad id.
+  assert.equal(youtubePath('https://www.youtube.com/@YouTube'), null)
+  assert.equal(youtubePath('https://www.youtube.com/playlist?list=PL123'), null)
+  assert.equal(youtubePath('https://evil.example/watch?v=jNQXAC9IVRw'), null)
+  assert.equal(youtubePath('https://www.youtube.com/watch?v=../../api'), null)
+  assert.equal(youtubePath('javascript:alert(1)'), null)
+})

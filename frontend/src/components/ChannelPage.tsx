@@ -91,6 +91,7 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     channel?.youtube_id === channelId ? channel.title
       : unknown?.youtube_id === channelId ? unknown.title : null,
     TITLE_RANK.item,
+    channel?.youtube_id === channelId ? channel.thumbnail_url : null,
   )
   const loadingMoreRef = useRef(false)
 

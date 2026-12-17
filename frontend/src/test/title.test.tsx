@@ -52,4 +52,23 @@ describe('the tab title', () => {
     </>)
     expect(document.title).toBe('Playlists - My Feed')
   })
+
+  it("shows the channel's avatar as the tab icon while a video or channel claims it", () => {
+    document.head.innerHTML = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+    const icon = () => document.querySelector('link[rel="icon"]')!.getAttribute('href')
+    function WithIcon({ title, rank, icon }: { title: string; rank: number; icon?: string }) {
+      useDocumentTitle(title, rank, icon)
+      return null
+    }
+    const { rerender } = render(<WithIcon title="History" rank={TITLE_RANK.page} />)
+    expect(icon()).toBe('/favicon.svg')
+    rerender(<>
+      <WithIcon title="History" rank={TITLE_RANK.page} />
+      <WithIcon title="A video" rank={TITLE_RANK.video} icon="https://yt3.example/avatar.jpg" />
+    </>)
+    expect(icon()).toBe('https://yt3.example/avatar.jpg')
+    rerender(<WithIcon title="History" rank={TITLE_RANK.page} />)
+    expect(icon()).toBe('/favicon.svg')
+    expect(document.querySelector('link[rel="icon"]')!.getAttribute('type')).toBe('image/svg+xml')
+  })
 })
