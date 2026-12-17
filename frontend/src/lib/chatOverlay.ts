@@ -6,7 +6,9 @@
  * fullscreen — the way the text in it already scales with the player. Kept in
  * localStorage: a layout preference for this screen, like the panel's side.
  */
-export const CHAT_OVERLAY_KEY = 'ytfeed:chat-overlay'
+import { savePref } from './prefs'
+
+export const CHAT_OVERLAY_KEY = 'ytfeed:chat-overlay' as const
 
 /** How much ground is under the text: none at all (the shadow carries it),
  *  a light tint, or a darker one for a busy picture. */
@@ -76,7 +78,5 @@ export function loadChatOverlay(): ChatOverlayPrefs {
 }
 
 export function saveChatOverlay(p: ChatOverlayPrefs) {
-  try {
-    localStorage.setItem(CHAT_OVERLAY_KEY, JSON.stringify(p))
-  } catch { /* storage disabled: this visit only */ }
+  savePref(CHAT_OVERLAY_KEY, JSON.stringify(p))
 }

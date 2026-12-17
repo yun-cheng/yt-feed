@@ -18,7 +18,9 @@
  * taken, the message is skipped: a busy stream sends more than a screen can
  * show, and a message shown late is one that no longer matches the picture.
  */
-export const DANMAKU_KEY = 'ytfeed:danmaku'
+import { savePref } from './prefs'
+
+export const DANMAKU_KEY = 'ytfeed:danmaku' as const
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
@@ -159,7 +161,5 @@ export function loadDanmaku(): DanmakuPrefs {
 }
 
 export function saveDanmaku(p: DanmakuPrefs) {
-  try {
-    localStorage.setItem(DANMAKU_KEY, JSON.stringify(p))
-  } catch { /* storage disabled: this visit only */ }
+  savePref(DANMAKU_KEY, JSON.stringify(p))
 }

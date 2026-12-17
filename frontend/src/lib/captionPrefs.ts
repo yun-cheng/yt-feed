@@ -7,7 +7,7 @@
 // Which LANGUAGE they're in is not here: every video opens on your default
 // caption languages (the caption_lang settings, lib/captionDefaults), and a
 // language picked on a video lasts for that video.
-export const CAPTION_PREFS_KEY = 'ytfeed:caption-prefs'
+export const CAPTION_PREFS_KEY = 'ytfeed:caption-prefs' as const
 // How the caption block is drawn, as opposed to which track it draws. Size is a
 // multiplier on YouTube's own 2.5%-of-player-width, so 1 is "the same size
 // YouTube would have drawn it". YouTube's own ladder jumps 100 → 150 → 200; on a

@@ -1,19 +1,6 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App'
-import ErrorBoundary from './ErrorBoundary'
-import SignInGate from './components/SignInGate'
-import DefaultsLoader from './components/DefaultsLoader'
+import { restorePrefs } from './lib/prefs'
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <SignInGate>
-        <DefaultsLoader>
-          <App />
-        </DefaultsLoader>
-      </SignInGate>
-    </ErrorBoundary>
-  </StrictMode>,
-)
+// Your window settings from your other Macs go in before anything reads them:
+// the app's code is loaded only after (start.tsx).
+void restorePrefs().finally(() => import('./start'))

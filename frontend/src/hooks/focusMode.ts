@@ -18,8 +18,9 @@
  * persists and follows you to the next video, like the volume does.
  */
 import { useSyncExternalStore } from 'react'
+import { savePref } from '../lib/prefs'
 
-const KEY = 'yt-feed-focus-mode-v1'
+const KEY = 'yt-feed-focus-mode-v1' as const
 
 function load(): boolean {
   try { return localStorage.getItem(KEY) === '1' } catch { return false }
@@ -49,6 +50,6 @@ export function useFocusMode(): boolean {
 export function setFocusMode(next: boolean) {
   if (on === next) return
   on = next
-  try { localStorage.setItem(KEY, next ? '1' : '0') } catch { /* ignore */ }
+  savePref(KEY, next ? '1' : '0')
   listeners.forEach((l) => l())
 }

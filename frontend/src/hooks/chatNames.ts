@@ -10,8 +10,9 @@
  * this browser and followed by its other tabs, like focus mode.
  */
 import { useSyncExternalStore } from 'react'
+import { savePref } from '../lib/prefs'
 
-export const CHAT_NAMES_KEY = 'ytfeed:chat-names'
+export const CHAT_NAMES_KEY = 'ytfeed:chat-names' as const
 
 function load(): boolean {
   try { return localStorage.getItem(CHAT_NAMES_KEY) !== '0' } catch { return true }
@@ -40,6 +41,6 @@ export function useChatNames(): boolean {
 export function setChatNames(next: boolean) {
   if (shown === next) return
   shown = next
-  try { localStorage.setItem(CHAT_NAMES_KEY, next ? '1' : '0') } catch { /* this visit only */ }
+  savePref(CHAT_NAMES_KEY, next ? '1' : '0')
   listeners.forEach((l) => l())
 }

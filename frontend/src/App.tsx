@@ -38,6 +38,7 @@ import { DEFAULT_PAGES, DEFAULT_WATCH_STATUSES, defaultsFor, setPageDefaultOverr
 import type { TimeRange } from './lib/timeWindow'
 import { t } from './lib/i18n'
 import { TITLE_RANK, useDocumentTitle } from './lib/title'
+import { savePref } from './lib/prefs'
 
 export type DownloadItem = {
   youtube_id: string
@@ -136,7 +137,7 @@ export { DEFAULT_WATCH_STATUSES }
 // The History page only ever lists videos you've started, so 'unwatched' has
 // nothing to match there and isn't offered.
 export const HISTORY_WATCH_OPTIONS = WATCH_STATUSES.filter(w => w.value !== 'unwatched')
-const WATCH_STATUS_KEY = 'watch_statuses'
+const WATCH_STATUS_KEY = 'watch_statuses' as const
 
 export function loadWatchStatuses(): string[] {
   // The URL is the source of truth (see parseQuery); this is the fallback for a
@@ -1382,7 +1383,7 @@ export default function App() {
   // apply it themselves below.
   const [watchStatuses, setWatchStatuses] = useState<string[]>(init.watchStatuses)
   useEffect(() => {
-    try { localStorage.setItem(WATCH_STATUS_KEY, JSON.stringify(watchStatuses)) } catch { /* private mode */ }
+    savePref(WATCH_STATUS_KEY, JSON.stringify(watchStatuses))
   }, [watchStatuses])
   const toggleWatchStatus = useCallback((value: string) => {
     setWatchStatuses(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value])

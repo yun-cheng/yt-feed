@@ -16,7 +16,7 @@ from app import bootstrap, users
 from app.config import settings
 from app.database import async_session, init_db
 from app.models import User
-from app.routers import feed, channels, subscriptions, downloads, hidden, imported, history, local, bookmarks, people, ask, summaries, notifications, presets, notes, dictionary, chat
+from app.routers import feed, channels, subscriptions, downloads, hidden, imported, history, local, bookmarks, people, ask, summaries, notifications, presets, prefs, notes, dictionary, chat
 from app.routers import search as search_router
 from app.routers import settings as settings_router
 from app.routers import setup as setup_router
@@ -284,6 +284,7 @@ app.include_router(ask.router, prefix="/api")
 app.include_router(summaries.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(presets.router, prefix="/api")
+app.include_router(prefs.router, prefix="/api")
 app.include_router(settings_router.router, prefix="/api")
 app.include_router(setup_router.router, prefix="/api")
 app.include_router(auth_router, prefix="/api")

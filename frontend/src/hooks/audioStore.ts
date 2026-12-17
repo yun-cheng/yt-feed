@@ -19,8 +19,9 @@
  * control keeps the value the same wherever it came from.
  */
 import { useSyncExternalStore } from 'react'
+import { savePref } from '../lib/prefs'
 
-const KEY = 'yt-feed-audio-v1'
+const KEY = 'yt-feed-audio-v1' as const
 
 /** The grain of the volume: the sliders step by it and every set snaps to it. */
 export const VOLUME_STEP = 5
@@ -48,7 +49,7 @@ const listeners = new Set<() => void>()
 
 function emit() { listeners.forEach((l) => l()) }
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ volume })) } catch { /* ignore */ }
+  savePref(KEY, JSON.stringify({ volume }))
 }
 
 // Keep tabs in sync on volume changes.

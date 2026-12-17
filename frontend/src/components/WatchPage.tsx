@@ -39,6 +39,7 @@ import { splitTimed } from '../lib/captionSplit'
 import { linesAt, sentenceLinesAt, toSentences, type CaptionLine, type Cue } from '../lib/captionLines'
 import { pickMain as pickMainSlots, pickSecond as pickSecondSlots } from '../lib/captionSlots'
 import { CAPTION_DISPLAY_DEFAULTS, CAPTION_PREFS_KEY, CAPTION_SIZE_MAX, CAPTION_SIZE_MIN, CAPTION_SIZE_STEP, loadCaptionPrefs, roundSize, type CaptionPos, type CaptionPrefs } from '../lib/captionPrefs'
+import { savePref } from '../lib/prefs'
 
 // Turn YouTube's own controls off and drive the embed with OUR control bar — the
 // same one a downloaded file gets.
@@ -148,7 +149,7 @@ const END_POLL_MS = 500
 
 // Which side of the player the panel over the video sits on. A layout choice,
 // so unlike whether it's ON it does carry over: remembering it fetches nothing.
-const PANEL_SIDE_KEY = 'ytfeed:video-panel-side'
+const PANEL_SIDE_KEY = 'ytfeed:video-panel-side' as const
 type PanelSide = 'left' | 'right'
 function loadPanelSide(): PanelSide {
   try { return localStorage.getItem(PANEL_SIDE_KEY) === 'left' ? 'left' : 'right' } catch { return 'right' }
@@ -640,7 +641,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const [panelKept, setPanelKept] = useState<PanelTabKey[]>([])
   const [panelSide, setPanelSide] = useState<PanelSide>(loadPanelSide)
   useEffect(() => {
-    try { localStorage.setItem(PANEL_SIDE_KEY, panelSide) } catch { /* private window: just this visit */ }
+    savePref(PANEL_SIDE_KEY, panelSide)
   }, [panelSide])
   useEffect(() => {
     setDetailsTab('info')
@@ -1522,15 +1523,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // latency) on every video you open. The one place it comes back is a channel
   // you left it on, with the caption_memory setting asking for that (below).
   useEffect(() => {
-    try {
-      localStorage.setItem(CAPTION_PREFS_KEY, JSON.stringify({
-        on: showCaptions,
-        mode: captionMode,
-        pos: captionPos,
-        pos2: captionPos2,
-        size: captionSize,
-      }))
-    } catch { /* storage disabled — prefs just won't persist */ }
+    savePref(CAPTION_PREFS_KEY, JSON.stringify({
+      on: showCaptions,
+      mode: captionMode,
+      pos: captionPos,
+      pos2: captionPos2,
+      size: captionSize,
+    }))
   }, [showCaptions, captionMode, captionPos, captionPos2, captionSize])
 
   // Captions remembered for this video's channel (lib/channelCaptions), applied

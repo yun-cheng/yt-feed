@@ -7,7 +7,9 @@
  *
  * Kept in localStorage beside the other caption prefs, as {channelId: entry}.
  */
-export const CHANNEL_CAPTIONS_KEY = 'ytfeed:caption-channels'
+import { savePref } from './prefs'
+
+export const CHANNEL_CAPTIONS_KEY = 'ytfeed:caption-channels' as const
 
 export type CaptionMemory = 'last_video' | 'channel_on' | 'channel_tracks'
 // What a channel remembers. `lang`/`lang2` are the slots' raw picks ('' = the
@@ -59,7 +61,5 @@ export function saveChannelCaptions(channelId: string, state: { on: boolean; lan
     // Under 'channel_on' the tracks belong to the defaults; any kept from
     // before are left as they were.
     : { ...prev, on: state.on }
-  try {
-    localStorage.setItem(CHANNEL_CAPTIONS_KEY, JSON.stringify(all))
-  } catch { /* storage disabled — this visit only */ }
+  savePref(CHANNEL_CAPTIONS_KEY, JSON.stringify(all))
 }
