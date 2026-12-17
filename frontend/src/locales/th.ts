@@ -718,4 +718,5 @@ export const th: Record<string, string> = {
   'Could not save it.': 'บันทึกไม่ได้',
   'Waiting to be added': 'รอการเพิ่ม',
   '{email} isn’t on this sync server yet. Ask the person who runs it to add it on their Admin page, then sign in again.': '{email} ยังไม่ได้ถูกเพิ่มในเซิร์ฟเวอร์ซิงก์นี้ ขอให้ผู้ดูแลเซิร์ฟเวอร์เพิ่มในหน้าผู้ดูแล แล้วลงชื่อเข้าใช้อีกครั้ง',
+  'Bringing in your data…': 'กำลังนำข้อมูลของคุณเข้ามา…',
 }

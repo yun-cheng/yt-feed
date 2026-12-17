@@ -36,7 +36,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -445,7 +445,15 @@ def apply_change(conn, c: dict[str, Any], owner: int | None) -> None:
         list(row.values()))
 
 
+# Called after a round that brought subscriptions from another Mac, so their
+# videos are fetched now rather than at the next scheduled scan (up to 15
+# minutes, the whole of a new install's first wait). Set by main's lifespan.
+on_new_channels: Callable[[], Any] | None = None
+_channels_arrived = False
+
+
 def _apply_page(conn, changes: list[dict[str, Any]], owner: int | None) -> int:
+    global _channels_arrived
     applied = 0
     changes = sorted(changes, key=lambda c: (ORDER.get(c["tbl"], 999), c.get("seq", 0)))
     pending = [json.loads(r["change"]) for r in conn.execute("SELECT change FROM sync_pending")]
@@ -454,6 +462,8 @@ def _apply_page(conn, changes: list[dict[str, Any]], owner: int | None) -> int:
         try:
             apply_change(conn, c, owner)
             applied += 1
+            if c["tbl"] == "user_channels":
+                _channels_arrived = True
         except Later:
             conn.execute("INSERT OR REPLACE INTO sync_pending (tbl, k, change) VALUES (?, ?, ?)",
                          (c["tbl"], c["key"], json.dumps(c)))
@@ -521,6 +531,7 @@ def sync_now(push_only: bool = False) -> None:
                     n, more = pull_once(conn, client)
                     status.pulled += n
             status.last_ok, status.error = time.time(), ""
+            _scan_new_channels()
         except httpx.HTTPStatusError as e:
             status.error = ("the server doesn't know this sync key" if e.response.status_code == 401
                             else f"the server answered {e.response.status_code}")
@@ -530,6 +541,18 @@ def sync_now(push_only: bool = False) -> None:
             raise
         finally:
             conn.close()
+
+
+def _scan_new_channels() -> None:
+    global _channels_arrived
+    if not _channels_arrived:
+        return
+    _channels_arrived = False
+    if on_new_channels:
+        try:
+            on_new_channels()
+        except Exception as e:  # noqa: BLE001 — the scheduled scan gets them anyway
+            print(f"[sync] starting a scan: {e}", flush=True)
 
 
 def turned_off() -> None:

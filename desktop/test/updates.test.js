@@ -188,3 +188,13 @@ test('the signing script signs what the app verifies, and refuses another key', 
   const opts = { cwd: path.join(__dirname, '..'), env: { ...process.env, MAC_UPDATE_KEY: OTHER }, stdio: 'pipe' }
   assert.throws(() => execFileSync(process.execPath, args, opts), /another key/)
 })
+
+test('a new version\'s first launch is told apart, once', (t) => {
+  const { firstLaunchOf } = require('../updates')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-home-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  assert.equal(firstLaunchOf(home, '2026.12.17-2'), true)
+  assert.equal(firstLaunchOf(home, '2026.12.17-2'), false)
+  assert.equal(firstLaunchOf(home, '2026.12.18'), true)
+  assert.equal(firstLaunchOf(home, '2026.12.18'), false)
+})

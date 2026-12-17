@@ -66,6 +66,7 @@ async def lifespan(app: FastAPI):
     resyncer = asyncio.create_task(_resync_loop())
     # Sync with your other Macs, when it's set up (app/sync.py).
     from app import sync
+    sync.on_new_channels = _start_refresh_thread
     syncer = asyncio.create_task(sync.loop())
     try:
         yield
@@ -421,10 +422,22 @@ async def spa(full_path: str):
     which is what a stray URL gets today. Deciding at request time rather than at
     import keeps development (no `dist`, Vite serving the app) and a container
     (a `dist` baked in) on the same code path.
+
+    **Caching.** The page itself is `no-cache`: a browser may keep it, but asks
+    each time whether it changed. Without that, a browser guesses how long it
+    stays fresh from its age, and after an update keeps running the old page and
+    the old scripts it names, for hours (the Mac app did, across an update).
+    Files under `assets/` have the build's hash in their names, so a new build
+    never reuses one: those are kept for good.
     """
     if full_path.startswith("api/"):
         raise HTTPException(404, "Not Found")
     index = SPA_DIR / "index.html"
     if not index.is_file():
         raise HTTPException(404, "Not Found")
-    return FileResponse(_spa_file(full_path) or index)
+    found = _spa_file(full_path)
+    if found is None or found == index:
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    if full_path.startswith("assets/"):
+        return FileResponse(found, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    return FileResponse(found, headers={"Cache-Control": "no-cache"})

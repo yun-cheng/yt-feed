@@ -260,3 +260,27 @@ def test_an_install_nobody_owns_yet_waits(tmp_path, monkeypatch):
     conn.commit()
     sync.sync_now()
     assert conn.execute("SELECT name, user_id FROM playlists").fetchall() == [("P", 3)]
+
+
+def test_subscriptions_from_another_mac_start_a_scan(macs, monkeypatch):
+    """A new install signs in and gets your channels, but no videos: each Mac
+    fetches those itself. Waiting for the next scheduled scan left its feed
+    empty for up to 15 minutes, so a round that brings subscriptions starts one."""
+    a, b, server = macs
+    scans = []
+    monkeypatch.setattr(sync, "on_new_channels", lambda: scans.append(1))
+    monkeypatch.setattr(sync, "_channels_arrived", False)
+
+    a.run("INSERT INTO watch_later (user_id, youtube_id, title, score) VALUES (1, 'vid00000009', 'T', 0)")
+    both(a, b, server)
+    sync._scan_new_channels()
+    assert scans == []  # nothing to scan for
+
+    a.run("INSERT INTO channels (youtube_id, title, archive_exhausted, source) "
+          "VALUES ('UCyyyyyyyyyyyyyyyyyyyyyy', 'Chan', 0, 'subscription')")
+    a.run("INSERT INTO user_channels (user_id, channel_id, source) VALUES (1, 'UCyyyyyyyyyyyyyyyyyyyyyy', 'subscription')")
+    a.round(server)
+    b.round(server)
+    sync._scan_new_channels()
+    sync._scan_new_channels()
+    assert scans == [1]  # once, for that round

@@ -718,4 +718,5 @@ export const vi: Record<string, string> = {
   'Could not save it.': 'Không lưu được.',
   'Waiting to be added': 'Đang chờ được thêm',
   '{email} isn’t on this sync server yet. Ask the person who runs it to add it on their Admin page, then sign in again.': '{email} chưa có trên máy chủ đồng bộ này. Hãy nhờ người quản lý máy chủ thêm nó ở trang Quản trị, rồi đăng nhập lại.',
+  'Bringing in your data…': 'Đang mang dữ liệu của bạn về…',
 }

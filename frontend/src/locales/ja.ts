@@ -718,4 +718,5 @@ export const ja: Record<string, string> = {
   'Could not save it.': '保存できませんでした。',
   'Waiting to be added': '追加待ち',
   '{email} isn’t on this sync server yet. Ask the person who runs it to add it on their Admin page, then sign in again.': '{email} はまだこの同期サーバーに追加されていません。サーバーの管理者に管理ページで追加してもらい、もう一度サインインしてください。',
+  'Bringing in your data…': 'データを取り込んでいます…',
 }

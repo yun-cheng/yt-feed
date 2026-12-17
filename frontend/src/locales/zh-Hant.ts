@@ -719,4 +719,5 @@ export const zhHant: Record<string, string> = {
   'Could not save it.': '無法儲存。',
   'Waiting to be added': '等待加入',
   '{email} isn’t on this sync server yet. Ask the person who runs it to add it on their Admin page, then sign in again.': '{email} 尚未加入這台同步伺服器。請伺服器的管理者在「管理」頁面加入這個信箱，然後再登入一次。',
+  'Bringing in your data…': '正在帶入你的資料…',
 }

@@ -116,6 +116,19 @@ xattr -dr com.apple.quarantine "$target" 2>/dev/null
 if [ "$relaunch" = "1" ]; then open "$target"; fi
 `
 
+/** Whether this is the first launch of `version` in `home` (and remembers
+ *  it). The app then empties the window's cache: a page an older version
+ *  cached could otherwise keep running in place of the new one. */
+function firstLaunchOf(home, version) {
+  const file = path.join(home, 'last-version')
+  let last = ''
+  try { last = fs.readFileSync(file, 'utf8').trim() } catch { /* first launch ever */ }
+  if (last === version) return false
+  fs.mkdirSync(home, { recursive: true })
+  fs.writeFileSync(file, version)
+  return true
+}
+
 /**
  * The updater. `onChange(state)` hears every change of `state`:
  *
@@ -218,5 +231,5 @@ function createUpdater({
 }
 
 module.exports = {
-  FEED, RELEASES, SWAP_SCRIPT, compareVersions, payload, signManifest, verifyManifest, installTarget, createUpdater,
+  FEED, RELEASES, SWAP_SCRIPT, compareVersions, firstLaunchOf, payload, signManifest, verifyManifest, installTarget, createUpdater,
 }

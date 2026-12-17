@@ -94,3 +94,13 @@ def test_the_catch_all_stays_out_of_the_schema():
     ]
 
     assert universal == [], f"a catch-all reached the schema: {universal}"
+
+
+async def test_the_page_is_checked_each_time_and_hashed_assets_kept(client, built):
+    """Without `no-cache` a browser guesses how long the page stays fresh, and
+    after an update runs the old page and its old scripts for hours: the Mac
+    app did. Assets carry the build's hash in their names, so they're kept."""
+    (built / "favicon.svg").write_text("<svg/>")
+    for path in ("/", "/watch/abc", "/index.html", "/favicon.svg"):
+        assert (await client.get(path)).headers["cache-control"] == "no-cache", path
+    assert "immutable" in (await client.get("/assets/app.js")).headers["cache-control"]

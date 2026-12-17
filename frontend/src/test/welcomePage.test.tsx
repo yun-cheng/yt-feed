@@ -22,12 +22,14 @@ function server(routes: Record<string, (body: Record<string, unknown> | undefine
 const ok = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status })
 const DEFAULT = 'https://ytfeed-sync.example.workers.dev'
 
-/** A Mac app not yet connected; `connected` flips what /welcome answers. */
+/** A Mac app not yet connected; `connected` flips what /welcome answers, and
+ *  `synced` says a sync round has finished since. */
 function app(extra: Record<string, (body: Record<string, unknown> | undefined) => Response> = {}) {
-  const state = { connected: false }
+  const state = { connected: false, synced: true }
   const calls = server({
     'GET /api/auth/me': () => ok({ signed_in: true, resolved: true }),
     'GET /api/sync/welcome': () => ok(state.connected ? { show: false, url: '' } : { show: true, url: DEFAULT }),
+    'GET /api/sync/status': () => ok({ on: true, text: '', last_ok: state.synced ? Date.now() / 1000 + 5 : null }),
     'PUT /api/settings': () => ok({ settings: [], values: {} }),
     ...extra,
   })
@@ -91,6 +93,29 @@ describe('the welcome screen', () => {
     fireEvent.click(screen.getByText('Connect'))
     expect(await screen.findByText('the feed')).toBeTruthy()
     expect(calls.find((c) => c.method === 'PUT')!.body).toEqual({ values: { sync_key: 'ytf_secret' } })
+  })
+
+  it('opens the app only once your data has come in', async () => {
+    vi.stubGlobal('open', vi.fn())
+    let signedIn = false
+    const { state } = app({
+      'POST /api/sync/google/start': () => ok({ login: 'L1', url: 'https://accounts.google.com/x' }),
+      'POST /api/sync/google/finish': () => {
+        if (!signedIn) return ok({ pending: true })
+        state.connected = true
+        return ok({ pending: false, email: 'me@example.com' })
+      },
+    })
+    state.synced = false
+    fireEvent.click(await screen.findByText('Sign in with Google'))
+    await screen.findByText(/Finish signing in with Google/)
+    signedIn = true
+    // The app reads its lists once as it opens: not before the first round.
+    expect(await screen.findByText('Bringing in your data…', {}, { timeout: 5000 })).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 1500))
+    expect(screen.queryByText('the feed')).toBeNull()
+    state.synced = true
+    expect(await screen.findByText('the feed', {}, { timeout: 5000 })).toBeTruthy()
   })
 
   it('forgets a sync key the server refuses, and says why', async () => {

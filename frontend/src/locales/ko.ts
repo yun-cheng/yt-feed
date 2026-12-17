@@ -718,4 +718,5 @@ export const ko: Record<string, string> = {
   'Could not save it.': '저장할 수 없습니다.',
   'Waiting to be added': '추가 대기 중',
   '{email} isn’t on this sync server yet. Ask the person who runs it to add it on their Admin page, then sign in again.': '{email}은(는) 아직 이 동기화 서버에 추가되지 않았습니다. 서버 운영자에게 관리 페이지에서 추가해 달라고 한 뒤 다시 로그인하세요.',
+  'Bringing in your data…': '데이터를 가져오는 중…',
 }

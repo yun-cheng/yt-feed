@@ -26,12 +26,36 @@ async function save(values: Record<string, string>): Promise<string | null> {
   return body?.detail || t('Could not save it.')
 }
 
+const ROUND_POLL_MS = 1000
+const ROUND_GIVE_UP_MS = 2 * 60 * 1000
+
+/** Resolves once a sync round has finished after `since` (seconds), or after
+ *  two minutes. The app reads your presets, playlists and Watch Later once, as
+ *  it opens: opened before the first round, it showed them empty. */
+async function firstRound(since: number): Promise<void> {
+  const began = Date.now()
+  while (Date.now() - began < ROUND_GIVE_UP_MS) {
+    const res = await apiFetch('/api/sync/status', { quiet: true }).catch(() => null)
+    const s = res?.ok ? await res.json().catch(() => null) : null
+    if (s?.last_ok && s.last_ok >= since) return
+    await new Promise((r) => window.setTimeout(r, ROUND_POLL_MS))
+  }
+}
+
 export default function WelcomePage({ initialUrl, onDone }: { initialUrl: string; onDone: () => void }) {
   const [url, setUrl] = useState(initialUrl)
   const [error, setError] = useState('')
   const [withKey, setWithKey] = useState(false)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const [arriving, setArriving] = useState(false)
+
+  /** Connected: wait for your data, then open the app. */
+  async function connected(since: number) {
+    setArriving(true)
+    await firstRound(since)
+    onDone()
+  }
 
   const address = url.trim().replace(/\/+$/, '')
 
@@ -53,17 +77,29 @@ export default function WelcomePage({ initialUrl, onDone }: { initialUrl: string
     if (!(await saveUrl())) return
     setBusy(true)
     try {
+      const since = Date.now() / 1000
       const problem = await save({ sync_key: key.trim() })
       if (problem) { setError(problem); return }
       const res = await apiFetch('/api/settings/test/sync_key', { method: 'POST', quiet: true }).catch(() => null)
       const result = res?.ok ? await res.json().catch(() => null) : null
-      if (result?.ok) { onDone(); return }
+      if (result?.ok) { await connected(since); return }
       // A key the server refuses mustn't count as connected.
       await save({ sync_key: '' })
       setError(result?.text || t('Could not run the check.'))
     } finally {
       setBusy(false)
     }
+  }
+
+  if (arriving) {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-shade-0f px-6">
+        <div className="text-center">
+          <h1 className="text-2xl font-bold text-white">YT Feed</h1>
+          <p className="mt-3 text-sm text-shade-aa">{t('Bringing in your data…')}</p>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -121,7 +157,7 @@ export default function WelcomePage({ initialUrl, onDone }: { initialUrl: string
           </div>
         ) : (
           <div className="mt-4">
-            <SyncSignIn bare beforeStart={saveUrl} onSignedIn={() => window.setTimeout(onDone, 800)} />
+            <SyncSignIn bare beforeStart={saveUrl} onSignedIn={() => void connected(Date.now() / 1000 - 1)} />
             <p className="mt-3 text-xs leading-relaxed text-shade-99">
               {t('Use the Google account the server’s owner added for you.')}
             </p>

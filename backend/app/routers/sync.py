@@ -21,7 +21,9 @@ router = APIRouter(prefix="/sync")
 async def sync_status():
     """The settings page's live line under the sync key. Says whether it works,
     never what the key is."""
-    return {"on": sync.configured() is not None, "text": sync.status_text()}
+    # `last_ok` lets the welcome screen wait for the first round after signing in
+    # before it opens the app, which reads its lists once.
+    return {"on": sync.configured() is not None, "text": sync.status_text(), "last_ok": sync.status.last_ok}
 
 
 @router.post("/now")

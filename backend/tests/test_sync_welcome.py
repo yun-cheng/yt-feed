@@ -53,3 +53,13 @@ async def test_an_address_in_the_environment_is_from_env(client, monkeypatch):
     monkeypatch.setattr(settings, "sync_url", "https://env.example")
     view = (await client.get("/api/settings")).json()["values"]["sync_url"]
     assert view["from_env"] and not view["default"]
+
+
+async def test_the_status_says_when_a_round_last_finished(client, monkeypatch):
+    """The welcome screen waits for it before opening the app, which reads your
+    presets and playlists once: opened sooner, they showed empty."""
+    from app import sync
+    monkeypatch.setattr(sync.status, "last_ok", None)
+    assert (await client.get("/api/sync/status")).json()["last_ok"] is None
+    monkeypatch.setattr(sync.status, "last_ok", 1797500000.5)
+    assert (await client.get("/api/sync/status")).json()["last_ok"] == 1797500000.5

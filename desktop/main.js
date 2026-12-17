@@ -128,8 +128,33 @@ function createTray() {
   buildTrayMenu()
 }
 
+/** The app menu at the top left: macOS's usual one, with the update item where
+ *  Mac apps keep it, under the app's name. Follows the updater's state too. */
+function buildAppMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        ...updateMenuItems().filter((item) => item.type !== 'separator'),
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]))
+}
+
 /** The menu-bar menu; its update item follows the updater's state. */
 function buildTrayMenu() {
+  buildAppMenu()
   if (!tray) return
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open YT Feed', click: showWindow },
@@ -268,6 +293,10 @@ async function start() {
       if (!quitting) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`)
     })
     await claimIfUnclaimed()
+    // A new version's first launch: forget the window's cached pages, or it
+    // can go on running the old version's page (it did, before the backend
+    // marked the page no-cache).
+    if (updates.firstLaunchOf(HOME, app.getVersion())) await session.defaultSession.clearCache()
     const first = pendingPath || ''
     pendingPath = null
     await win.loadURL(running.url + (first === '/' ? '' : first))
