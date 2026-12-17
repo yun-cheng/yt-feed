@@ -32,6 +32,8 @@ export type SecretView = {
   /** Set from the environment rather than here — so this field can say that
    *  clearing it will reveal that value rather than turn the feature off. */
   from_env?: boolean
+  /** The value the app ships with, nothing stored or set in the environment. */
+  default?: boolean
 }
 
 export default function SecretField({ settingKey, view, multiline, placeholder, testable, busy, onSave }: {
@@ -88,6 +90,11 @@ export default function SecretField({ settingKey, view, multiline, placeholder, 
               {t('Set')}
               {view.hint ? <span className="ml-1 font-mono text-shade-99">{view.hint}</span> : null}
             </span>
+            {view.default && (
+              <span className="rounded-full border border-shade-3f px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-shade-99">
+                {t('default')}
+              </span>
+            )}
             {view.from_env && (
               // Otherwise clearing it looks like it did nothing: the value comes
               // back from the environment, which is correct and invisible.
@@ -124,7 +131,7 @@ export default function SecretField({ settingKey, view, multiline, placeholder, 
         >
           {t('Save')}
         </button>
-        {isSet && !view.from_env && (
+        {isSet && !view.from_env && !view.default && (
           <button
             disabled={busy}
             onClick={() => void save('')}

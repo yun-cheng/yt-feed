@@ -206,9 +206,10 @@ SPEC: tuple[Spec, ...] = (
         label="Sync server",
         description=(
             "Keeps your library, history, notes, playlists, Ask answers and "
-            "translations the same on each of your Macs. The address of your "
-            "sync server (sync/README.md says how to set one up). Each Mac still "
-            "scans YouTube itself and works offline."
+            "translations the same on each of your Macs. Starts at this "
+            "project's own server, which lets in only the people its owner adds: "
+            "sign in below. Running your own (sync/README.md)? Put its address "
+            "here. Each Mac still scans YouTube itself and works offline."
         ),
         group="Sync",
     ),
@@ -618,10 +619,14 @@ def _secret_view(key: str, *, stored_here: bool) -> dict[str, Any]:
     """
     from app import runtime_config
 
+    default = not stored_here and runtime_config.is_default(key)
     return {
         "set": runtime_config.is_set(key),
         "hint": runtime_config.hint(key),
-        "from_env": runtime_config.is_set(key) and not stored_here,
+        "from_env": runtime_config.is_set(key) and not stored_here and not default,
+        # The value the app ships with (only sync_url has one): shown as the
+        # default, and replaced by saving another.
+        "default": default,
     }
 
 

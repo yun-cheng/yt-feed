@@ -122,12 +122,27 @@ describe('signing in with Google', () => {
   it('says so when the email is not on the list', async () => {
     server({
       'POST /api/sync/google/start': () => ok({ login: 'L2', url: 'u' }),
-      'POST /api/sync/google/finish': () => ok({ detail: "stranger@example.com isn't on this sync server's list" }, 403),
+      'POST /api/sync/google/finish': () => ok({ detail: { text: "stranger@example.com isn't on this sync server's list", not_listed: 'stranger@example.com' } }, 403),
+    })
+    vi.stubGlobal('open', vi.fn())
+    const onSignedIn = vi.fn()
+    render(<SyncSignIn onSignedIn={onSignedIn} />)
+    fireEvent.click(screen.getByText('Sign in with Google'))
+    // Who to ask, and that signing in again works once they've added it.
+    expect(await screen.findByText('Waiting to be added', {}, { timeout: 5000 })).toBeTruthy()
+    expect(screen.getByText(/stranger@example.com isn’t on this sync server yet\. Ask the person who runs it to add it on their Admin page/)).toBeTruthy()
+    expect(screen.getByText('Sign in with Google')).toBeTruthy()
+    expect(onSignedIn).not.toHaveBeenCalled()
+  })
+
+  it('shows any other refusal as it came', async () => {
+    server({
+      'POST /api/sync/google/start': () => ok({ login: 'L3', url: 'u' }),
+      'POST /api/sync/google/finish': () => ok({ detail: 'sign-in was cancelled' }, 403),
     })
     vi.stubGlobal('open', vi.fn())
     render(<SyncSignIn onSignedIn={() => {}} />)
     fireEvent.click(screen.getByText('Sign in with Google'))
-    expect(await screen.findByText(/isn't on this sync server's list/, {}, { timeout: 5000 })).toBeTruthy()
-    expect(screen.getByText('Sign in with Google')).toBeTruthy()
+    expect(await screen.findByText('sign-in was cancelled', {}, { timeout: 5000 })).toBeTruthy()
   })
 })

@@ -63,8 +63,9 @@ You need a free Cloudflare account. Then, from this folder:
    npm run account -- "Zeke"
    ```
 
-5. On each Mac, in YT Feed's **Settings → Sync**, enter the address as
-   **Sync server** and the key as **Sync key**. **Test** says whose account the
+5. On each Mac, enter the address as **Sync server** and the key as **Sync
+   key**: on the Mac app's welcome screen (**Running your own server? Use its
+   sync key**), or later in **Settings → Sync**. **Test** says whose account the
    key is; the line under it says how syncing is going.
 
 Turn on the Mac with the data first and let it sync, then the other one. A Mac
@@ -125,8 +126,17 @@ their Macs and deletes what they synced.
    limit**, and see what each spent this month. The admin key never reaches
    the page: the app's backend adds it to each request.
 
-**For the friend:** in their YT Feed, paste your server's address into
-**Settings → Sync → Sync server**, then press **Sign in with Google**.
+**For the friend:** install YT Feed from the
+[latest release](https://github.com/yun-cheng/yt-feed/releases/latest). It
+opens on a welcome screen with this project's server already filled in; they
+press **Sign in with Google**. Until you've added their email, the screen says
+they're waiting to be added, and signing in again after you have lets them in.
+Friends of a server other than the default one change the address on that
+screen first.
+
+**The default server** is `DEFAULT_SYNC_URL` in `backend/app/config.py`. If you
+run your own and build the app from this repository, change it there, or set
+`SYNC_URL` in `backend/.env` (`SYNC_URL=` for none).
 
 ## Developing
 

@@ -22,7 +22,7 @@ const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-smoke-'))
 const port = 47850
 const origin = `http://localhost:${port}`
-const env = { ...process.env, YTFEED_HOME: home, YTFEED_PORT: String(port), YTFEED_HIDDEN: '1', YTFEED_SILENT: '1' }
+const env = { ...process.env, YTFEED_HOME: home, YTFEED_PORT: String(port), YTFEED_HIDDEN: '1', YTFEED_SILENT: '1', SYNC_REQUIRED: '0', YTFEED_NO_UPDATES: '1' }
 // "Me at the zoo": 19 seconds, embeddable, and not going anywhere.
 const VIDEO = 'jNQXAC9IVRw'
 

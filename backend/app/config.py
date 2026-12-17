@@ -3,6 +3,10 @@ from pydantic_settings import BaseSettings
 from pathlib import Path
 
 
+
+# This project's own sync server: the default for `sync_url`.
+DEFAULT_SYNC_URL = "https://ytfeed-sync.yuncheng-dev.workers.dev"
+
 class Settings(BaseSettings):
     # --- Paths ---
     project_root: str = str(Path(__file__).resolve().parent.parent.parent)
@@ -123,6 +127,9 @@ class Settings(BaseSettings):
     # /api/health, which is how the browser extension knows to open videos with
     # a ytfeed:// link, bringing the app forward, rather than in a browser tab.
     ytfeed_desktop: bool = False
+    # The Mac app opens on the welcome screen (sign in to a sync server) until
+    # it's connected: GET /api/sync/welcome. Off for the desktop smoke test.
+    sync_required: bool = True
 
     # A Node to run yt-dlp's challenge scripts with, beside the deno it looks
     # for by default. The Mac app sets it to its own (Electron runs as Node),
@@ -131,7 +138,11 @@ class Settings(BaseSettings):
 
     # Sync with your other Macs (app/sync.py). Normally set in Settings →
     # Services; these are the bootstrap defaults, as for the other keys.
-    sync_url: str = ""
+    # The address starts at this project's own server, so a new install only
+    # has to sign in. That server lets in only the Google accounts its owner adds
+    # on the Admin page (sync/README.md, "Sharing with friends"); anyone running
+    # their own puts its address here instead, or SYNC_URL= in .env for none.
+    sync_url: str = DEFAULT_SYNC_URL
     sync_key: str = ""
     sync_admin_key: str = ""
 

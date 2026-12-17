@@ -38,6 +38,19 @@ async def sync_now(request: Request, user: User | None = Depends(auth.user_or_so
     return {"ok": not sync.status.error, "text": sync.status_text()}
 
 
+@router.get("/welcome")
+async def welcome(user: User | None = Depends(auth.user_or_sole)):
+    """Whether the Mac app should open on the welcome screen: it isn't connected
+    to a sync server yet, and you're the one who'd set that up. The web app,
+    which a household or a server runs, never shows it. `url` fills the
+    screen's address field: the default server's, or whatever's set."""
+    from app.config import settings
+
+    show = (settings.ytfeed_desktop and settings.sync_required
+            and sync.configured() is None and await auth.is_owner(user))
+    return {"show": bool(show), "url": runtime_config.get("sync_url").strip() if show else ""}
+
+
 # ── Managing the sync server's accounts (the Admin page) ─────────────
 #
 # Passed through to the server with the admin key, which stays here: the page
@@ -202,8 +215,16 @@ async def google_finish(body: Finish, request: Request, user: User | None = Depe
     if r.status_code == 202:
         return {"pending": True}
     _LOGINS.pop(body.login, None)
+    if r.status_code == 403:
+        try:
+            email = r.json().get("email")
+        except ValueError:
+            email = None
+        # Signed in with Google, but the server's owner hasn't added this email
+        # yet: the page says so, and who to ask, rather than a bare refusal.
+        raise HTTPException(403, {"text": _error(r)[:200], "not_listed": email} if email else _error(r)[:200])
     if r.status_code != 200:
-        raise HTTPException(403 if r.status_code == 403 else 502, _error(r)[:200])
+        raise HTTPException(502, _error(r)[:200])
     got = r.json()
     from app import app_settings
 

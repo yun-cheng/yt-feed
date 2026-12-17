@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { apiFetch } from '../lib/api'
 import { t } from '../lib/i18n'
 import SetupPage from './SetupPage'
+import WelcomePage from './WelcomePage'
 
 type Me = { signed_in: boolean; resolved: boolean; name?: string }
 
@@ -22,6 +23,9 @@ type Me = { signed_in: boolean; resolved: boolean; name?: string }
  * screen instead. Only asked when unresolved: a signed-in app never makes the
  * call, since the answer can only be "claimed".
  *
+ * Resolved, the Mac app asks one more thing: whether it's connected to a sync
+ * server yet. Until it is, it opens on the welcome screen (WelcomePage).
+ *
  * Two ways in once it IS claimed, and which applies isn't the visitor's choice.
  * Google only accepts an OAuth callback over http on `localhost`, so it works for
  * whoever runs the server and nobody else; everyone else opens a login link they
@@ -32,6 +36,17 @@ type Me = { signed_in: boolean; resolved: boolean; name?: string }
 export default function SignInGate({ children }: { children: React.ReactNode }) {
   const [me, setMe] = useState<Me | null>(null)
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null)
+  const [welcome, setWelcome] = useState<{ show: boolean; url: string } | null>(null)
+
+  const loadWelcome = useCallback(() => {
+    apiFetch('/api/sync/welcome', { quiet: true })
+      .then((r) => (r.ok ? r.json() : null))
+      // An older backend, or one that can't say: open the app as before.
+      .then((d) => setWelcome(d ? { show: Boolean(d.show), url: String(d.url || '') } : { show: false, url: '' }))
+      .catch(() => setWelcome({ show: false, url: '' }))
+  }, [])
+
+  useEffect(() => { if (me?.resolved) loadWelcome() }, [me, loadWelcome])
 
   const load = useCallback(() => {
     apiFetch('/api/auth/me', { quiet: true })
@@ -60,7 +75,13 @@ export default function SignInGate({ children }: { children: React.ReactNode }) 
   if (me === null || needsSetup === null) {
     return <div className="flex h-dvh items-center justify-center text-sm text-shade-99">{t('Loading…')}</div>
   }
-  if (me.resolved) return <>{children}</>
+  if (me.resolved) {
+    if (welcome === null) {
+      return <div className="flex h-dvh items-center justify-center text-sm text-shade-99">{t('Loading…')}</div>
+    }
+    if (welcome.show) return <WelcomePage initialUrl={welcome.url} onDone={loadWelcome} />
+    return <>{children}</>
+  }
   if (needsSetup) return <SetupPage onClaimed={load} />
 
   return (

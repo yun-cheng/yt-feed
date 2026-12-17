@@ -44,7 +44,7 @@ async def test_every_secret_reads_as_a_flag_and_a_hint(client):
     values = (await client.get("/api/settings")).json()["values"]
 
     for key in SECRETS:
-        assert set(values[key]) == {"set", "hint", "from_env"}, key
+        assert set(values[key]) == {"set", "hint", "from_env", "default"}, key
 
 
 async def test_the_hint_is_the_tail_and_is_too_short_to_use(client):

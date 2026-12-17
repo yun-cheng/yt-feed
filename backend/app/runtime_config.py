@@ -90,6 +90,20 @@ def is_set(key: str) -> bool:
     return bool(get(key))
 
 
+def is_default(key: str) -> bool:
+    """Whether the value in use is the one the code ships with: nothing stored,
+    nothing in the environment, and a non-empty default (only `sync_url` has
+    one). The settings page says "default" for it rather than "from .env"."""
+    global _stored
+    if _stored is None:
+        _stored = _read_stored()
+    field = _ENV_FIELD.get(key)
+    if _stored.get(key) or not field:
+        return False
+    default = env_settings.model_fields[field].default
+    return bool(default) and getattr(env_settings, field, "") == default
+
+
 def hint(key: str) -> str:
     """A few characters of a secret, for showing that one is set.
 

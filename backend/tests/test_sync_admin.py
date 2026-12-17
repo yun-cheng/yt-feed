@@ -108,14 +108,18 @@ async def test_an_email_not_on_the_list_is_told_so(client, server):
     await configure(client, sync_url="https://sync.example")
     server.replies[("POST", "/v1/auth/google/begin")] = httpx.Response(200, json={"login": "L2", "url": "u"})
     server.replies[("POST", "/v1/auth/google/finish")] = httpx.Response(
-        403, json={"error": "stranger@example.com isn't on this sync server's list"})
+        403, json={"error": "stranger@example.com isn't on this sync server's list", "email": "stranger@example.com"})
     await client.post("/api/sync/google/start")
     r = await client.post("/api/sync/google/finish", json={"login": "L2"})
     assert r.status_code == 403
-    assert "stranger@example.com isn't on" in r.json()["detail"]
+    # Which email, so the page can say who to ask to add it.
+    assert r.json()["detail"]["not_listed"] == "stranger@example.com"
+    assert "stranger@example.com isn't on" in r.json()["detail"]["text"]
     assert runtime_config.get("sync_key") == ""
 
 
-async def test_sign_in_needs_the_servers_address(client, server):
+async def test_sign_in_needs_the_servers_address(client, server, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "sync_url", "")  # SYNC_URL= in .env: no default server
     r = await client.post("/api/sync/google/start")
     assert r.status_code == 400
