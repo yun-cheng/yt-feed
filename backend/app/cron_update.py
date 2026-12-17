@@ -261,10 +261,23 @@ async def run_update():
         result = await session.execute(select(Channel))
         channels = result.scalars().all()
 
+    start = datetime.now(timezone.utc)
+
+    # Phase 0: channel packs (app/channel_packs.py). Each followed channel, once
+    # a day: take the history other Macs hold from its shared pack, or send one
+    # when this Mac holds more. Before the scan, which only sees recent videos.
+    try:
+        from app import channel_packs
+        p = await asyncio.to_thread(channel_packs.run_once)
+        if p["checked"]:
+            print(f"Phase 0: packs checked for {p['checked']} channels, {p['videos']} videos "
+                  f"taken from {p['taken']}, {p['sent']} sent")
+    except Exception as e:  # noqa: BLE001 — the scan goes on without them
+        print(f"  [packs] skipped: {e}")
+
     # Phase 1: Scan all channels with yt-dlp flat mode (fast)
     all_new_ids: list[str] = []
     total = 0
-    start = datetime.now(timezone.utc)
 
     print(f"Scanning {len(channels)} channels (yt-dlp flat mode)...")
     for ch in channels:

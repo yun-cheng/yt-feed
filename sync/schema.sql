@@ -69,3 +69,24 @@ CREATE TABLE IF NOT EXISTS logins (
   email TEXT,
   refused INTEGER NOT NULL DEFAULT 0
 );
+
+-- Channel packs: each channel's video list, compressed, shared by every
+-- account on this server (a channel's videos are the same for everyone, and
+-- public). A new Mac takes a channel's history from here instead of fetching
+-- it from YouTube. `videos` is how many the uploading Mac held; a pack is
+-- replaced only by one at least as large. The pack itself is in parts of at
+-- most 1MB (a D1 row holds 2MB).
+CREATE TABLE IF NOT EXISTS packs (
+  channel_id TEXT PRIMARY KEY,
+  videos INTEGER NOT NULL,
+  parts INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  account TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pack_parts (
+  channel_id TEXT NOT NULL,
+  part INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (channel_id, part)
+);

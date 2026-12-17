@@ -30,6 +30,19 @@
  * account on this server may ask; the key reads only public video data, and
  * YouTube's own daily allowance (10,000 units, one per request) caps it.
  *
+ * **Channel packs.** A channel's video list is the same for everyone, so the
+ * server keeps one compressed copy per channel for every account to share:
+ *
+ *   GET /v1/packs/<channel id>          -> { videos, parts, bytes, updated_at }, 404 if none
+ *   GET /v1/packs/<channel id>/<part>   -> that part's bytes
+ *   PUT /v1/packs/<channel id>          body: the gzipped pack, header X-Videos: how many
+ *
+ * A Mac signing in fresh takes each channel's history from here; once a day a
+ * Mac that holds more of a channel's videos than its pack sends a new one. A
+ * pack is replaced only by one at least as large, so a Mac with less (a new
+ * one) never shrinks it; one untouched for 30 days may be replaced by one
+ * nearly as large, so counts don't go stale forever.
+ *
  * **Managing accounts** (`/v1/admin/...`, with `Authorization: Bearer
  * <ADMIN_KEY>`, another Worker secret): list them with this month's AI
  * spending, add a friend by email (or make an account with a key, shown
@@ -209,6 +222,63 @@ async function youtubeVideos(env, url) {
     status: upstream.status,
     headers: { 'content-type': upstream.headers.get('content-type') || 'application/json' },
   })
+}
+
+const CHANNEL_ID = /^UC[A-Za-z0-9_-]{22}$/
+const PACK_PART = 1_000_000
+const MAX_PACK = 16_000_000
+// Every video costs a compressed pack some bytes (its id alone doesn't
+// compress); a count far beyond what the bytes could hold is a false one,
+// which would otherwise keep every real pack out.
+const MIN_BYTES_PER_VIDEO = 8
+const PACK_STALE_MS = 30 * 24 * 3600 * 1000
+
+async function packs(request, env, url, acct) {
+  const [, , , channel, part] = url.pathname.split('/')
+  if (!CHANNEL_ID.test(channel || '')) return json({ error: 'not a channel id' }, 400)
+  const db = env.DB
+  const meta = await db.prepare('SELECT videos, parts, bytes, updated_at FROM packs WHERE channel_id = ?')
+    .bind(channel).first()
+
+  if (request.method === 'GET' && part === undefined) {
+    return meta ? json(meta) : json({ error: 'no pack for this channel' }, 404)
+  }
+  if (request.method === 'GET') {
+    const n = Number(part)
+    if (!meta || !Number.isInteger(n) || n < 0 || n >= meta.parts) return json({ error: 'no such part' }, 404)
+    const row = await db.prepare('SELECT data FROM pack_parts WHERE channel_id = ? AND part = ?').bind(channel, n).first()
+    if (!row) return json({ error: 'no such part' }, 404)
+    // D1 hands a BLOB back as bytes or as an array of numbers; either makes these.
+    return new Response(new Uint8Array(row.data), { headers: { 'content-type': 'application/octet-stream' } })
+  }
+  if (request.method !== 'PUT' || part !== undefined) return json({ error: 'not found' }, 404)
+
+  const videos = Number(request.headers.get('x-videos'))
+  const body = new Uint8Array(await request.arrayBuffer())
+  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return json({ error: 'a pack is gzipped' }, 400)
+  if (body.length > MAX_PACK) return json({ error: 'pack too large' }, 413)
+  if (!Number.isInteger(videos) || videos < 1 || videos * MIN_BYTES_PER_VIDEO > body.length) {
+    return json({ error: 'X-Videos must be how many videos the pack holds' }, 400)
+  }
+  if (meta) {
+    const stale = Date.now() - meta.updated_at > PACK_STALE_MS
+    if (videos < (stale ? Math.floor(meta.videos * 0.9) : meta.videos)) {
+      return json({ error: 'the stored pack holds more videos', videos: meta.videos }, 409)
+    }
+  }
+  const parts = Math.ceil(body.length / PACK_PART)
+  const statements = [db.prepare('DELETE FROM pack_parts WHERE channel_id = ?').bind(channel)]
+  for (let i = 0; i < parts; i++) {
+    statements.push(db.prepare('INSERT INTO pack_parts (channel_id, part, data) VALUES (?, ?, ?)')
+      .bind(channel, i, body.slice(i * PACK_PART, (i + 1) * PACK_PART)))
+  }
+  statements.push(db.prepare(`
+    INSERT INTO packs (channel_id, videos, parts, bytes, updated_at, account) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (channel_id) DO UPDATE SET videos = excluded.videos, parts = excluded.parts,
+      bytes = excluded.bytes, updated_at = excluded.updated_at, account = excluded.account`)
+    .bind(channel, videos, parts, body.length, Date.now(), acct.id))
+  await db.batch(statements)
+  return json({ videos, parts, bytes: body.length })
 }
 
 // ── Managing accounts ────────────────────────────────────────────────
@@ -500,11 +570,13 @@ export default {
       if (!(await isAdmin(request, env))) return json({ error: 'not the admin key' }, 401)
       return admin(request, env, url)
     }
-    if (!['POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions', 'GET /v1/youtube/videos'].includes(route)) {
+    const isPacks = url.pathname.startsWith('/v1/packs/')
+    if (!isPacks && !['POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions', 'GET /v1/youtube/videos'].includes(route)) {
       return json({ error: 'not found' }, 404)
     }
     const acct = await account(request, env.DB)
     if (!acct) return json({ error: 'unknown sync key' }, 401)
+    if (isPacks) return packs(request, env, url, acct)
     if (route === 'GET /v1/me') {
       return json({
         account: acct.id, name: acct.name, ai: await aiStanding(env.DB, acct.id, env), youtube: !!env.YOUTUBE_API_KEY,

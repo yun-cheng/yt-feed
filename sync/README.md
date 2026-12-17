@@ -8,6 +8,13 @@ translations and finished Whisper transcripts. The feed itself (every video of e
 channel) and the search index stay out: each Mac scans YouTube on its own and
 keeps working offline.
 
+**Channel packs.** A channel's video list is the same for everyone, so the
+server also keeps one compressed copy per channel, shared by every account on
+it. A new Mac takes each channel's whole history from there on its first scan,
+instead of only the recent videos a scan sees, and a Mac holding more of a
+channel's videos than its pack sends a new one, once a day. About 160 channels
+with 186,000 videos come to 13 MB.
+
 It's a Cloudflare Worker with a D1 database, which the free plan covers many
 times over (two Macs make about 9,000 requests a day; the limit is 100,000).
 One deployment serves anyone you make an account for, each with their own
