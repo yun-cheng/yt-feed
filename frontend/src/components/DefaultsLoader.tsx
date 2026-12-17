@@ -5,6 +5,7 @@ import { setCaptionDefaults } from '../lib/captionDefaults'
 import { setCaptionMemory } from '../lib/channelCaptions'
 import { setSpeedDefaults } from '../lib/playbackSpeeds'
 import { setShortcutOverrides } from '../lib/shortcuts'
+import { setSpeedKeys } from '../lib/speedKeys'
 import { setVideoPanelDefault } from '../lib/videoPanel'
 import { setThemeSetting } from '../lib/theme'
 import { getLang, onLangChange, setLangSetting, setTranslateSetting, t } from '../lib/i18n'
@@ -41,6 +42,7 @@ export default function DefaultsLoader({ children }: { children: React.ReactNode
         setCaptionMemory(d.values?.caption_memory)
         setSpeedDefaults(d.values?.playback_speeds)
         setShortcutOverrides(d.values?.shortcuts)
+        setSpeedKeys(d.values?.speed_keys)
         setVideoPanelDefault(d.values?.video_panel_tab)
         setTranslateSetting(d.values?.translate_lang)
         setThemeSetting(d.values?.theme)

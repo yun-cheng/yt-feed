@@ -4,7 +4,7 @@
  * The bar drives either source — a file we play ourselves, or the YouTube embed
  * with its controls off — so most of these run against both.
  */
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRef } from 'react'
 import LocalControls, { boostLabel, localPlayer, playerIsLive, previewLeft } from '../components/LocalControls'
@@ -152,12 +152,13 @@ describe('LocalControls — the speed menu', () => {
     const setPlaybackRate = vi.fn()
     renderOverEmbed({}, { getPlaybackRate: () => 1, setPlaybackRate })
     fireEvent.click(screen.getByTestId('speed-button'))
-    expect(screen.getAllByRole('menuitemradio')).toHaveLength(DEFAULT_SPEEDS.length)
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '2\u00d7' }))
+    const speeds = within(screen.getByRole('group', { name: 'Speed' }))
+    expect(speeds.getAllByRole('menuitemradio')).toHaveLength(DEFAULT_SPEEDS.length)
+    fireEvent.click(speeds.getByRole('menuitemradio', { name: '2\u00d7' }))
     expect(setPlaybackRate).toHaveBeenCalledWith(2)
-    // The menu closes on a pick, and the label says the new speed at once
-    // rather than a quarter-second later when the poll catches up.
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    // The panel stays, for the skip length beside it; the label says the new
+    // speed at once rather than a quarter-second later when the poll catches up.
+    expect(screen.getByRole('menu')).toBeInTheDocument()
     expect(screen.getByTestId('speed-button')).toHaveTextContent('2\u00d7')
   })
 
@@ -234,7 +235,8 @@ describe('LocalControls — the speed menu', () => {
     renderOverEmbed()
     fireEvent.click(screen.getByTestId('speed-button'))
     // Fastest first, and the ticked row carries the check mark with it.
-    expect(screen.getAllByRole('menuitemradio').map((b) => b.textContent)).toEqual(['3\u00d7', '\u27131\u00d7'])
+    const speeds = within(screen.getByRole('group', { name: 'Speed' }))
+    expect(speeds.getAllByRole('menuitemradio').map((b) => b.textContent)).toEqual(['3\u00d7', '\u27131\u00d7'])
     setSpeedDefaults(undefined)
   })
 

@@ -40,6 +40,8 @@ import { linesAt, sentenceLinesAt, toSentences, type CaptionLine, type Cue } fro
 import { pickMain as pickMainSlots, pickSecond as pickSecondSlots } from '../lib/captionSlots'
 import { CAPTION_DISPLAY_DEFAULTS, CAPTION_PREFS_KEY, CAPTION_SIZE_MAX, CAPTION_SIZE_MIN, CAPTION_SIZE_STEP, loadCaptionPrefs, roundSize, type CaptionPos, type CaptionPrefs } from '../lib/captionPrefs'
 import { savePref } from '../lib/prefs'
+import { EMBED_RANGE, FILE_RANGE, holdKeys, nextSkip, rememberSpeed, stepSpeed, toggleBadge, toggleSpeed, announce } from '../lib/speedKeys'
+import SpeedBadge from './SpeedBadge'
 
 // Turn YouTube's own controls off and drive the embed with OUR control bar — the
 // same one a downloaded file gets.
@@ -163,6 +165,16 @@ const PANEL_WIDTH = `max(calc(12 * ${PANEL_UNIT}), 31.25%)`
 // The same width measured off the player box from anywhere inside it (it's the
 // size container), for the caption spacer below — a % there would be a share
 // of the caption row, which the panel has already narrowed.
+// How far into a chapter ‹ goes back to its start rather than to the one before.
+const CHAPTER_RESTART_S = 3
+// How long the pointer rests on the video's edge before the panel shows for a
+// look: long enough that passing over the edge on the way out doesn't.
+const PEEK_DWELL_MS = 200
+// The half-oval to rest on: 40×160 on a 1280-wide player, no smaller than
+// 28×112 in a small window.
+const PEEK_TAB_W = 'max(28px, 3.125cqw)'
+const PEEK_TAB_H = 'max(112px, 12.5cqw)'
+const PEEK_TAB_ICON = 'max(16px, 1.6cqw)'
 const PANEL_WIDTH_CQ = `max(calc(12 * ${PANEL_UNIT}), 31.25cqw)`
 // How far a caption keeps from either edge while the panel is open, in place of
 // the usual 5%: the panel has already taken a third of the frame, so the room
@@ -633,6 +645,15 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // on would be fetched for every video you opened after it. Each video starts
   // it on the tab Settings names; a tab picked on a video lasts for that video.
   const [panelOnVideo, setPanelOnVideo] = useState(false)
+  // Shown for a look instead: the pointer rested on the middle of the video's
+  // edge on the panel's side, and it goes again when the pointer leaves the
+  // panel. Only the bar's button and `g` open it to stay.
+  const [panelPeek, setPanelPeek] = useState(false)
+  const panelOpen = panelOnVideo || panelPeek
+  const peekTimer = useRef(0)
+  const panelBoxRef = useRef<HTMLDivElement>(null)
+  // Opened to stay, or closed: either way it's no longer a look.
+  useEffect(() => { setPanelPeek(false) }, [panelOnVideo])
   const [panelTab, setPanelTab] = useState<PanelTabKey>(videoPanelDefault)
   // The panel's tabs opened so far on this video. Each stays mounted from its
   // first opening — hidden, not thrown away — so switching tabs or closing the
@@ -648,6 +669,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     setCommentSort('top')
     setShowSortMenu(false)
     setPanelOnVideo(false)
+    setPanelPeek(false)
     setPanelTab(videoPanelDefault())
     setPanelKept([])
   }, [videoId])
@@ -785,6 +807,22 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // open-on-YouTube sit in that bar's button row when it's ours, and float over the
   // embed's own chrome when it isn't.
   const ownBar = playLocal || EMBED_OWN_CONTROLS
+  // Whether our bar is up, as it reports (it adds its own rules: paused, an
+  // open speed menu). The speed badge, set to Briefly, shows with it.
+  const [barShown, setBarShown] = useState(true)
+  // The speed keys (lib/speedKeys.ts) read it from a once-bound listener.
+  const playLocalRef = useRef(playLocal)
+  playLocalRef.current = playLocal
+  const [hold] = useState(() => holdKeys(() => {
+    const p = playerRef.current
+    if (!p) return null
+    return {
+      rate: () => p.getPlaybackRate?.() ?? 1,
+      setRate: (r: number) => p.setPlaybackRate?.(r),
+      seekBy: (s: number) => p.seekTo(Math.max(0, p.getCurrentTime() + s), true),
+      range: playLocalRef.current ? FILE_RANGE : EMBED_RANGE,
+    }
+  }))
 
   // Back to top, for both tabs. WHAT scrolls the details depends on the layout —
   // the details pane while pinned, the left column when a transcript fills the
@@ -871,13 +909,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       || (panelTab === 'chapters' && !chapters.length)
       || (panelTab === 'chat' && !hasChat)
       ? 'info' : panelTab
-  const panelShows = (tab: PanelTabKey) => panelOnVideo && panelTabShown === tab
+  const panelShows = (tab: PanelTabKey) => panelOpen && panelTabShown === tab
   // Kept once shown. Read as "kept, or showing now" so a tab's first render
   // doesn't wait a frame for the effect that records it.
   const panelKeeps = (tab: PanelTabKey) => panelKept.includes(tab) || panelShows(tab)
   useEffect(() => {
-    if (panelOnVideo && !panelKept.includes(panelTabShown)) setPanelKept((k) => [...k, panelTabShown])
-  }, [panelOnVideo, panelTabShown])  // eslint-disable-line react-hooks/exhaustive-deps
+    if (panelOpen && !panelKept.includes(panelTabShown)) setPanelKept((k) => [...k, panelTabShown])
+  }, [panelOpen, panelTabShown])  // eslint-disable-line react-hooks/exhaustive-deps
   // Every tab, whatever the page's own switch holds at this width. Transcript
   // and Ask go once the video turns out to have no captions; Chapters comes
   // once it turns out to have some. Bookmarks is always there — empty, it says
@@ -2190,10 +2228,46 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         const ten = action === 'back10' || action === 'forward10'
         const back = action === 'back5' || action === 'back10'
         p.seekTo(Math.max(0, p.getCurrentTime() + (ten ? 10 : 5) * (back ? -1 : 1)), true)
+      } else if (action === 'speedToggle' || action === 'speedStepDown' || action === 'speedStepUp') {
+        // The speed keys (lib/speedKeys.ts): A between normal speed and yours,
+        // S/D a step. A key held down doesn't repeat them.
+        e.preventDefault()
+        if (e.repeat) return
+        const range = playLocalRef.current ? FILE_RANGE : EMBED_RANGE
+        const rate = p.getPlaybackRate?.() ?? 1
+        const next = action === 'speedToggle'
+          ? toggleSpeed(rate, range)
+          : stepSpeed(rate, action === 'speedStepUp' ? 1 : -1, range)
+        p.setPlaybackRate?.(next)
+        rememberSpeed(next)
+        announce(next)
+      } else if (action === 'holdBack' || action === 'holdForward') {
+        // A tap skips (on release); held, slow motion or fast-forward.
+        e.preventDefault()
+        if (!e.repeat) hold.down(action === 'holdForward' ? 1 : -1)
+      } else if (action === 'skipLength') {
+        e.preventDefault()
+        if (!e.repeat) nextSkip()
+      } else if (action === 'speedBadge') {
+        e.preventDefault()
+        if (!e.repeat) toggleBadge()
       }
     }
+    const onKeyUp = (e: KeyboardEvent) => {
+      const action = actionFor(e.key)
+      if (action === 'holdBack' || action === 'holdForward') hold.up(action === 'holdForward' ? 1 : -1)
+    }
+    // Let go of a held key the page will never hear released.
+    const onBlur = () => hold.cancel()
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+      hold.cancel()
+    }
   }, [])
 
   // Keep the keyboard on our handler even after the user clicks the video.
@@ -2262,6 +2336,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
 
   // The caption + volume overlays. Rendered inside the player box, which is also
   // the fullscreen target, so they show in both windowed and fullscreen modes.
+  // The panel's edge handle shows while the controls do: with our bar, as it
+  // reports; over YouTube's, as our chrome does.
+  const edgeHint = ownBar ? barShown : chromeUp
   const overlays = (
     <>
       {/* Caption overlay — the main track, plus the optional second (dual-
@@ -2276,7 +2353,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           // order either way.
           style={{
             ...(pos === 'top' ? { top: captionInset(pos) } : { bottom: captionInset(pos) }),
-            ...(panelOnVideo && {
+            ...(panelOpen && {
               [panelSide]: PANEL_WIDTH,
               paddingLeft: CAPTION_PANEL_GAP,
               paddingRight: CAPTION_PANEL_GAP,
@@ -2287,7 +2364,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
               it. Now that either slot can hold any language or the AI translation,
               the pick — not the content — decides which reads on top. */}
           {rows.map((lines, i) => lines && (
-            <CaptionRow key={i} panelSide={panelOnVideo ? panelSide : null}>
+            <CaptionRow key={i} panelSide={panelOpen ? panelSide : null}>
               <CaptionBlock lines={lines} size={captionSize} lookup={captionLookup} track={i} />
             </CaptionRow>
           ))}
@@ -2297,15 +2374,45 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
 
       {/* Mounted from its first opening until the video changes; closing hides
           it, so what its tabs held is still there when it opens again. */}
-      {(panelOnVideo || panelKept.length > 0) && (
+      {/* Rest the pointer on the half-oval at the middle of the video's edge,
+          on the panel's side, to look at the panel. Shown while the controls
+          are; there all the same when they've faded, and lit under the
+          pointer. Dark with a light rim, so it reads on a bright picture and
+          a dark one alike. Only where there's a pointer to rest. */}
+      {!panelOpen && (
+        <div
+          data-testid="panel-edge"
+          aria-hidden
+          className={`absolute top-1/2 z-20 flex -translate-y-1/2 items-center justify-center border border-white/40 bg-black/40 text-white shadow-[0_0_6px_rgb(0_0_0/0.4)] transition-[opacity,background-color] duration-150 hover:bg-black/65 hover:opacity-100 ${
+            panelSide === 'right' ? 'right-0 rounded-l-full border-r-0' : 'left-0 rounded-r-full border-l-0'
+          } ${edgeHint ? 'opacity-100' : 'opacity-0'}`}
+          // A share of the video's width, like the captions and the speed
+          // badge: it grows with the player and in fullscreen.
+          style={{ width: PEEK_TAB_W, height: PEEK_TAB_H }}
+          onPointerEnter={(e) => {
+            if (e.pointerType === 'touch') return
+            window.clearTimeout(peekTimer.current)
+            peekTimer.current = window.setTimeout(() => setPanelPeek(true), PEEK_DWELL_MS)
+          }}
+          onPointerLeave={() => window.clearTimeout(peekTimer.current)}
+        >
+          {/* A chevron towards the middle: the way the panel comes out. */}
+          <svg data-testid="panel-edge-handle" style={{ width: PEEK_TAB_ICON, height: PEEK_TAB_ICON }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
+            <path strokeLinecap="round" strokeLinejoin="round" d={panelSide === 'right' ? 'M15 6l-6 6 6 6' : 'M9 6l6 6-6 6'} />
+          </svg>
+        </div>
+      )}
+      {(panelOpen || panelKept.length > 0) && (
         <VideoPanel
-          open={panelOnVideo}
+          open={panelOpen}
+          onPointerLeave={(e) => { if (panelPeek && e.pointerType !== 'touch') setPanelPeek(false) }}
+          boxRef={panelBoxRef}
           tabs={panelTabs}
           tab={panelTabShown}
           onTab={setPanelTab}
           side={panelSide}
           onSwapSide={() => setPanelSide((v) => (v === 'right' ? 'left' : 'right'))}
-          onClose={() => setPanelOnVideo(false)}
+          onClose={() => { setPanelOnVideo(false); setPanelPeek(false) }}
           width={PANEL_WIDTH}
           bottom={panelBottom}
         >
@@ -2505,6 +2612,14 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           onClose={() => setChatOverlay((c) => ({ ...c, on: false }))}
         />
       )}
+
+      <SpeedBadge
+        rate={() => playerRef.current?.getPlaybackRate?.() ?? 1}
+        // With our bar, exactly as it shows; over YouTube's, as our chrome does.
+        chrome={ownBar ? barShown : chromeUp}
+        // Pushed aside by the panel when it would sit under it.
+        avoid={{ rect: () => (panelOpen ? panelBoxRef.current?.getBoundingClientRect() ?? null : null), side: panelSide }}
+      />
 
       {/* Volume HUD — a brief overlay while adjusting volume / mute by keyboard. */}
       {volHint && (
@@ -2826,7 +2941,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     onPointerLeave: (e: ReactPointerEvent) => { if (e.pointerType !== 'touch') set(false) },
   })
   const chapterMenuRef = useRef<HTMLDivElement>(null)
-  // The chapter playing, as YouTube shows it after the clock: pressed, it
+  // The chapter playing, as YouTube shows it after the clock, between ‹ and ›
+  // for the previous and next: pressed, it
   // opens the panel on Chapters (or, already open there, closes it); hovered,
   // it lists them, the way the bookmark button does. Only on our own bar —
   // over the plain embed, YouTube's bar has its own — and only where the bar
@@ -2835,11 +2951,36 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // Hovering reads the play head afresh, so the list opens on the chapter
   // just sought to rather than the one the tick last saw.
   const shownChapter = chapters[barChapter] ?? chapters[0]
+  // ‹ and › beside it: the previous and next chapter. Like YouTube's previous
+  // button, ‹ a few seconds into a chapter goes back to its start first.
+  // Paused stays paused: this moves the play head and nothing else.
+  const stepChapter = (dir: 1 | -1) => {
+    const p = playerRef.current
+    if (!p || !chapters.length) return
+    const now = p.getCurrentTime()
+    const i = Math.max(0, chapters.indexOf(chapterAt(chapters, now) as Chapter))
+    const to = dir > 0 ? i + 1 : now - chapters[i].start > CHAPTER_RESTART_S ? i : i - 1
+    if (to < 0 || to >= chapters.length) return
+    p.seekTo(chapters[to].start, true)
+    setBarChapter(to)
+  }
+  const chapterArrow = 'flex h-10 w-7 shrink-0 items-center justify-center rounded-full text-white/90 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent'
   const chapterControl = ownBar && shownChapter && (
     <div ref={chapterMenuRef} className="relative hidden min-w-0 items-center @[50rem]/controls:flex" {...hoverMenu((open) => {
       if (open) readBarChapter()
       setShowChapterMenu(open)
     })}>
+      <button
+        onClick={() => stepChapter(-1)}
+        aria-label={t('Previous chapter')}
+        title={t('Previous chapter')}
+        data-testid="chapter-prev"
+        className={chapterArrow}
+      >
+        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
+        </svg>
+      </button>
       <button
         onClick={() => {
           setShowChapterMenu(false)
@@ -2853,9 +2994,17 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         data-testid="chapter-button"
         className="flex h-10 min-w-0 items-center gap-1 rounded-full px-2 text-sm text-white/90 transition-colors hover:bg-white/10 hover:text-white"
       >
-        <span aria-hidden>•</span>
         <span className="truncate">{shownChapter.title}</span>
-        <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+      </button>
+      <button
+        onClick={() => stepChapter(1)}
+        disabled={barChapter >= chapters.length - 1}
+        aria-label={t('Next chapter')}
+        title={t('Next chapter')}
+        data-testid="chapter-next"
+        className={chapterArrow}
+      >
+        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
           <path strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
         </svg>
       </button>
@@ -3525,6 +3674,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
               src={localSrc}
               hovering={(pointerOverPlayer && !chromeIdle) || showCaptionMenu || showLoopMenu || showBookmarkMenu || showChapterMenu}
               onFullscreen={toggleFullscreen}
+              onShown={setBarShown}
               nextControl={nextButton}
               leftControls={marksControls}
               rightControls={<>{captionControl}{danmakuControl}{panelControl}</>}
@@ -3582,7 +3732,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             messages={chatFeed.state.status === 'done' ? chatFeed.state.messages : null}
             prefs={danmaku}
             // Beside the panel, not under it, the way the captions keep clear.
-            style={panelOnVideo ? { [panelSide]: PANEL_WIDTH } : undefined}
+            style={panelOpen ? { [panelSide]: PANEL_WIDTH } : undefined}
           />
         )}
         {danmakuFlies && danmaku.phrases && chatFeed.state.status === 'done' && (
@@ -3592,7 +3742,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             player={playerRef}
             messages={chatFeed.state.messages}
             size={danmaku.size}
-            style={panelOnVideo ? { [panelSide]: PANEL_WIDTH } : undefined}
+            style={panelOpen ? { [panelSide]: PANEL_WIDTH } : undefined}
           />
         )}
         {overlays}
@@ -3621,6 +3771,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             embedHost={hostRef}
             hovering={chromeUp}
             onFullscreen={toggleFullscreen}
+            onShown={setBarShown}
             nextControl={nextButton}
             leftControls={marksControls}
             rightControls={<>{captionControl}{danmakuControl}{panelControl}</>}
@@ -3667,7 +3818,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           <div
             data-testid="up-next"
             className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 px-4"
-            style={panelOnVideo ? {
+            style={panelOpen ? {
               [panelSide]: PANEL_WIDTH,
               [panelSide === 'left' ? 'paddingRight' : 'paddingLeft']:
                 `clamp(1rem, calc(100% - ${PANEL_WIDTH} - 23rem), calc(${PANEL_WIDTH} + 1rem))`,

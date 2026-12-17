@@ -6,6 +6,8 @@ import { useVolume, setAudioVolume } from '../hooks/audioStore'
 import LocalControls from './LocalControls'
 import { nextSpeed } from '../lib/playbackSpeeds'
 import { actionFor } from '../lib/shortcuts'
+import { FILE_RANGE, announce, holdKeys, nextSkip, rememberSpeed, stepSpeed, toggleBadge, toggleSpeed } from '../lib/speedKeys'
+import SpeedBadge from './SpeedBadge'
 import type { LocalFolder, LocalVideo } from '../lib/local'
 import { t } from '../lib/i18n'
 import { TITLE_RANK, useDocumentTitle } from '../lib/title'
@@ -41,6 +43,8 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
   const videoRef = useRef<HTMLVideoElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const [hovering, setHovering] = useState(false)
+  // Whether the control bar is up; the speed badge, set to Briefly, shows with it.
+  const [barShown, setBarShown] = useState(true)
   const volume = useVolume()
   const volumeRef = useRef(volume)
   volumeRef.current = volume
@@ -119,6 +123,21 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
 
   // Page-level shortcuts, matching the watch page's.
   useEffect(() => {
+    const hold = holdKeys(() => {
+      const el = videoRef.current
+      if (!el) return null
+      return {
+        rate: () => el.playbackRate,
+        setRate: (r: number) => { el.playbackRate = r },
+        seekBy: (s: number) => { el.currentTime = Math.max(0, el.currentTime + s) },
+        range: FILE_RANGE,
+      }
+    })
+    const onKeyUp = (e: KeyboardEvent) => {
+      const action = actionFor(e.key)
+      if (action === 'holdBack' || action === 'holdForward') hold.up(action === 'holdForward' ? 1 : -1)
+    }
+    const onBlur = () => hold.cancel()
     const onKey = (e: KeyboardEvent) => {
       const el = videoRef.current
       if (!el) return
@@ -157,10 +176,36 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
         // follows the element's ratechange, so it says the new speed.
         case 'speedUp': el.playbackRate = nextSpeed(el.playbackRate, 1); break
         case 'speedDown': el.playbackRate = nextSpeed(el.playbackRate, -1); break
+        // The speed keys (lib/speedKeys.ts), as on the watch page.
+        case 'speedToggle':
+        case 'speedStepDown':
+        case 'speedStepUp': {
+          e.preventDefault()
+          if (e.repeat) break
+          const action = actionFor(e.key)
+          const next = action === 'speedToggle'
+            ? toggleSpeed(el.playbackRate, FILE_RANGE)
+            : stepSpeed(el.playbackRate, action === 'speedStepUp' ? 1 : -1, FILE_RANGE)
+          el.playbackRate = next
+          rememberSpeed(next)
+          announce(next)
+          break
+        }
+        case 'holdBack': e.preventDefault(); if (!e.repeat) hold.down(-1); break
+        case 'holdForward': e.preventDefault(); if (!e.repeat) hold.down(1); break
+        case 'skipLength': e.preventDefault(); if (!e.repeat) nextSkip(); break
+        case 'speedBadge': e.preventDefault(); if (!e.repeat) toggleBadge(); break
       }
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+      hold.cancel()
+    }
   }, [onClose])
 
   const upNext = siblings.filter((s) => s.id !== video.id)
@@ -172,6 +217,9 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
         tabIndex={-1}
         data-theme="dark"
         className="relative w-full shrink-0 bg-black outline-none aspect-video [&:fullscreen]:aspect-auto"
+        // So the speed badge can size itself by the video's width, as the
+        // watch page's captions and badge do.
+        style={{ containerType: 'inline-size' }}
         onMouseEnter={() => setHovering(true)}
         onMouseLeave={() => setHovering(false)}
       >
@@ -189,11 +237,13 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
           playsInline
           className="absolute inset-0 h-full w-full bg-black"
         />
+        <SpeedBadge rate={() => videoRef.current?.playbackRate ?? 1} chrome={barShown} />
         <LocalControls
           videoRef={videoRef}
           src={video.file_url}
           hovering={hovering}
           onFullscreen={toggleFullscreen}
+          onShown={setBarShown}
         />
       </div>
 

@@ -48,6 +48,9 @@ from app.models import AppSetting, UserSetting
 MIN_SPEED = 0.1
 MAX_SPEED = 5
 MAX_SPEEDS = 12
+# The speed keys' numbers (lib/speedKeys.ts holds the same).
+SPEED_KEY_LIMITS = {"prefer": (0.1, 5), "step": (0.05, 1), "fast": (1, 5), "slow": (0.1, 1)}
+MAX_SKIPS = 5
 
 
 @dataclass(frozen=True)
@@ -390,6 +393,23 @@ SPEC: tuple[Spec, ...] = (
         group="Player",
     ),
     Spec(
+        key="speed_keys",
+        # A JSON object of the numbers the speed keys use (A, S/D, Z/X, E; see
+        # frontend/src/lib/speedKeys.ts). Each part is checked against the
+        # same bounds the frontend applies.
+        type="speed_keys",
+        default=lambda: {"prefer": 1.3, "step": 0.1, "fast": 2, "slow": 0.4, "skips": [2, 5, 10]},
+        scope="user",
+        label="Speed keys",
+        description=(
+            "A switches between normal speed and yours, S and D change the speed "
+            "a step at a time, Z and X skip back and forward (hold them for slow "
+            "motion and fast-forward), and E changes how far they skip. YouTube's "
+            "player goes from 0.25× to 2×."
+        ),
+        group="Player",
+    ),
+    Spec(
         key="video_panel_tab",
         # The frontend's own tab names (DetailsTab in WatchPage.tsx). Which one
         # the panel shows is a thing you do on the video; this is only where it
@@ -444,7 +464,7 @@ SPEC: tuple[Spec, ...] = (
 )
 
 # Types stored as JSON text rather than as a flag.
-_JSON_TYPES = {"page_defaults", "speeds", "shortcuts"}
+_JSON_TYPES = {"page_defaults", "speeds", "shortcuts", "speed_keys"}
 
 # Types whose value is a string the user typed. One member today, and named for
 # the shape rather than for that one member: what these share is the validation
@@ -531,6 +551,18 @@ def _check(spec: Spec, value: Any) -> None:
             )
         if 1 not in value:
             raise ValueError(f"{spec.key} must include normal speed (1)")
+    if spec.type == "speed_keys":
+        def number(v, lo, hi):
+            return not isinstance(v, bool) and isinstance(v, (int, float)) and lo <= v <= hi
+        skips = value.get("skips") if isinstance(value, dict) else None
+        if (not isinstance(value, dict) or set(value) != set(SPEED_KEY_LIMITS) | {"skips"}
+                or not all(number(value[k], lo, hi) for k, (lo, hi) in SPEED_KEY_LIMITS.items())
+                or not isinstance(skips, list) or not 1 <= len(skips) <= MAX_SKIPS
+                or not all(number(s, 0.5, 600) for s in skips)):
+            raise ValueError(
+                f"{spec.key} must hold prefer, step, fast and slow speeds and "
+                f"1 to {MAX_SKIPS} skip lengths between 0.5 and 600 seconds"
+            )
     if spec.type == "shortcuts":
         # Which actions exist is the frontend's vocabulary, so an id it doesn't
         # know is its problem to ignore (it does); what's checked here is that

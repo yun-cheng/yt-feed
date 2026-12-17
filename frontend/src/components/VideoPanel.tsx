@@ -17,7 +17,7 @@
  * player's top and side edges, reaching down as far as the page says — it knows
  * where the progress bar is and whether it's showing.
  */
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react'
 import type { PanelTabKey } from '../lib/videoPanel'
 import { t } from '../lib/i18n'
 
@@ -34,6 +34,10 @@ type Props = {
   width: string
   /** How far above the player's bottom edge the column stops. */
   bottom: string
+  /** The pointer left it: a panel opened for a look goes. */
+  onPointerLeave?: (e: ReactPointerEvent) => void
+  /** Its box, for what keeps clear of it (the speed badge). */
+  boxRef?: RefObject<HTMLDivElement | null>
   /** The tabs' content, each in a PanelTab. Each owns its own scrolling: a
    *  transcript follows the play head and Ask keeps its box at the foot, so one
    *  scroller can't fit all. */
@@ -55,7 +59,7 @@ export const PANEL_UNIT = 'max(12px, 1.375cqw)'
 
 const HEADER_BUTTON = 'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-shade-cc transition-colors hover:bg-white/10 hover:text-white'
 
-export default function VideoPanel({ open, tabs, tab, onTab, side, onSwapSide, onClose, width, bottom, children }: Props) {
+export default function VideoPanel({ open, tabs, tab, onTab, side, onSwapSide, onClose, width, bottom, onPointerLeave, boxRef, children }: Props) {
   const other = side === 'right' ? t('Move to the left') : t('Move to the right')
   return (
     <div
@@ -69,6 +73,8 @@ export default function VideoPanel({ open, tabs, tab, onTab, side, onSwapSide, o
       aria-hidden={!open}
       role="complementary"
       aria-label={t('Panel on the video')}
+      onPointerLeave={onPointerLeave}
+      ref={boxRef}
     >
       {/* Wraps rather than squeezes: at its narrowest the tabs drop to a line
           of their own. */}

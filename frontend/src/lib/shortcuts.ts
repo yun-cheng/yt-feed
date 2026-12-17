@@ -30,6 +30,7 @@ export type ActionId =
   | 'speedDown' | 'speedUp'
   | 'bookmark' | 'loopStart' | 'loopEnd' | 'loopClear'
   | 'danmaku'
+  | 'speedToggle' | 'speedStepDown' | 'speedStepUp' | 'holdBack' | 'holdForward' | 'skipLength' | 'speedBadge'
 
 export type Action = {
   id: ActionId
@@ -38,7 +39,7 @@ export type Action = {
   /** English, translated at render — listed in locales/dynamic.ts. */
   label: string
   /** Which group the settings page lists it under. */
-  group: 'Playback' | 'Marks'
+  group: 'Playback' | 'Marks' | 'Speed'
 }
 
 export const ACTIONS: readonly Action[] = [
@@ -63,6 +64,15 @@ export const ACTIONS: readonly Action[] = [
   // Last, though it's listed with Playback: the first row on a key wins, so an
   // action someone has already moved onto this one stays where they put it.
   { id: 'danmaku', key: 'n', label: 'Danmaku on / off', group: 'Playback' },
+  // The speed keys of the extension My Browser Assistant (lib/speedKeys.ts).
+  // Last for the same reason: they came later.
+  { id: 'speedToggle', key: 'a', label: 'Normal speed / your speed', group: 'Speed' },
+  { id: 'speedStepDown', key: 's', label: 'Slower by a step', group: 'Speed' },
+  { id: 'speedStepUp', key: 'd', label: 'Faster by a step', group: 'Speed' },
+  { id: 'holdBack', key: 'z', label: 'Skip back (hold: slow motion)', group: 'Speed' },
+  { id: 'holdForward', key: 'x', label: 'Skip forward (hold: fast-forward)', group: 'Speed' },
+  { id: 'skipLength', key: 'e', label: 'How far Z and X skip', group: 'Speed' },
+  { id: 'speedBadge', key: 'v', label: 'Speed badge on / off', group: 'Speed' },
 ]
 
 const BY_ID = new Map(ACTIONS.map((a) => [a.id, a]))

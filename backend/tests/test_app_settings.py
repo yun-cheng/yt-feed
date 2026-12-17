@@ -222,6 +222,34 @@ async def test_a_speed_list_that_would_break_the_menu_is_refused(client, bad):
     assert res.status_code == 400
 
 
+GOOD_SPEED_KEYS = {"prefer": 1.5, "step": 0.05, "fast": 2.5, "slow": 0.5, "skips": [3, 30]}
+
+
+@pytest.mark.asyncio
+async def test_the_speed_keys_ship_as_the_extensions_and_store_as_given(client):
+    assert await app_settings.get("speed_keys") == {"prefer": 1.3, "step": 0.1, "fast": 2, "slow": 0.4, "skips": [2, 5, 10]}
+    res = await client.put("/api/settings", json={"values": {"speed_keys": GOOD_SPEED_KEYS}})
+    assert res.status_code == 200
+    assert res.json()["values"]["speed_keys"] == GOOD_SPEED_KEYS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [
+    {**GOOD_SPEED_KEYS, "fast": 9},          # past the ceiling
+    {**GOOD_SPEED_KEYS, "slow": 2},          # slow motion that isn't slow
+    {**GOOD_SPEED_KEYS, "step": True},       # a bool is not a number
+    {**GOOD_SPEED_KEYS, "skips": []},        # nothing for E to step through
+    {**GOOD_SPEED_KEYS, "skips": [1] * 6},   # more than E is meant for
+    {**GOOD_SPEED_KEYS, "skips": [0.1]},     # too short to be a skip
+    {**GOOD_SPEED_KEYS, "extra": 1},         # something nothing reads
+    {"prefer": 1.5},                          # parts missing
+    [1, 2],                                   # not an object
+])
+async def test_speed_keys_that_dont_make_sense_are_refused(client, bad):
+    res = await client.put("/api/settings", json={"values": {"speed_keys": bad}})
+    assert res.status_code == 400
+
+
 @pytest.mark.asyncio
 async def test_shortcuts_ship_unbound_so_the_apps_own_defaults_stand():
     """Only what you rebound is stored — a default that moves later moves for

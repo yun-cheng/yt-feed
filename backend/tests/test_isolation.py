@@ -354,7 +354,7 @@ async def test_the_page_is_told_which_switches_are_everyones(client, pair):
                     "youtube_history_sync": "user",
                     "page_defaults": "user", "theme": "user", "app_language": "user",
                     "caption_lang": "user", "caption_lang2": "user", "caption_memory": "user",
-                    "translate_lang": "user", "playback_speeds": "user",
+                    "translate_lang": "user", "playback_speeds": "user", "speed_keys": "user",
                     "shortcuts": "user", "video_panel_tab": "user"}
 
 

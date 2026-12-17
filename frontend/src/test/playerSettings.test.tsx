@@ -73,8 +73,8 @@ describe('ShortcutsEditor', () => {
     render(<ShortcutsEditor value={{}} onChange={onChange} />)
     fireEvent.click(rowFor('Mute'))
     expect(rowFor('Mute')).toHaveTextContent('press a key')
-    fireEvent.keyDown(document, { key: 'x' })
-    expect(onChange).toHaveBeenCalledWith({ mute: 'x' })
+    fireEvent.keyDown(document, { key: 'w' })
+    expect(onChange).toHaveBeenCalledWith({ mute: 'w' })
   })
 
   it('refuses a key another action is on, and says which', () => {
@@ -89,7 +89,7 @@ describe('ShortcutsEditor', () => {
   it('stores a key put back on its default as nothing at all', () => {
     // Otherwise a default that moves later wouldn't move for this person.
     const onChange = vi.fn()
-    render(<ShortcutsEditor value={{ mute: 'x' }} onChange={onChange} />)
+    render(<ShortcutsEditor value={{ mute: 'w' }} onChange={onChange} />)
     fireEvent.click(rowFor('Mute'))
     fireEvent.keyDown(document, { key: 'm' })
     expect(onChange).toHaveBeenCalledWith({})
@@ -128,20 +128,20 @@ describe('ShortcutsEditor', () => {
     const onChange = vi.fn()
     render(<ShortcutsEditor value={{ mute: '' }} onChange={onChange} />)
     fireEvent.click(rowFor('Mute'))
-    fireEvent.keyDown(document, { key: 'x' })
-    expect(onChange).toHaveBeenCalledWith({ mute: 'x' })
+    fireEvent.keyDown(document, { key: 'w' })
+    expect(onChange).toHaveBeenCalledWith({ mute: 'w' })
   })
 
   it('puts one row back where it was', () => {
     const onChange = vi.fn()
-    render(<ShortcutsEditor value={{ mute: 'x', pin: 'y' }} onChange={onChange} />)
+    render(<ShortcutsEditor value={{ mute: 'w', pin: 'y' }} onChange={onChange} />)
     fireEvent.click(screen.getByLabelText('Back to M'))
     expect(onChange).toHaveBeenCalledWith({ pin: 'y' })
   })
 
   it('puts them all back', () => {
     const onChange = vi.fn()
-    render(<ShortcutsEditor value={{ mute: 'x' }} onChange={onChange} />)
+    render(<ShortcutsEditor value={{ mute: 'w' }} onChange={onChange} />)
     fireEvent.click(screen.getByText('Reset'))
     expect(onChange).toHaveBeenCalledWith({})
   })

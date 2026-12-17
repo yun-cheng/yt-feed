@@ -3,6 +3,7 @@ import { apiFetch } from '../lib/api'
 import People from './People'
 import PageDefaultsEditor from './PageDefaultsEditor'
 import SpeedsEditor from './SpeedsEditor'
+import SpeedKeysEditor from './SpeedKeysEditor'
 import ShortcutsEditor from './ShortcutsEditor'
 import SecretField, { type SecretView } from './SecretField'
 import SyncSignIn from './SyncSignIn'
@@ -13,6 +14,7 @@ import { setCaptionDefaults } from '../lib/captionDefaults'
 import { setCaptionMemory } from '../lib/channelCaptions'
 import { setSpeedDefaults } from '../lib/playbackSpeeds'
 import { setShortcutOverrides } from '../lib/shortcuts'
+import { setSpeedKeys } from '../lib/speedKeys'
 import { setVideoPanelDefault } from '../lib/videoPanel'
 import { setThemeSetting } from '../lib/theme'
 import { setLangSetting, setTranslateSetting, t } from '../lib/i18n'
@@ -256,6 +258,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
       setCaptionMemory(next.values.caption_memory)
       setSpeedDefaults(next.values.playback_speeds)
       setShortcutOverrides(next.values.shortcuts)
+      setSpeedKeys(next.values.speed_keys)
       setVideoPanelDefault(next.values.video_panel_tab)
       setTranslateSetting(next.values.translate_lang)
       setThemeSetting(next.values.theme)
@@ -358,6 +361,12 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                   )}
                   {spec.type === 'speeds' && (
                     <SpeedsEditor
+                      value={data.values[spec.key]}
+                      onChange={(next) => update(spec.key, next)}
+                    />
+                  )}
+                  {spec.type === 'speed_keys' && (
+                    <SpeedKeysEditor
                       value={data.values[spec.key]}
                       onChange={(next) => update(spec.key, next)}
                     />

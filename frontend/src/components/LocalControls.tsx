@@ -25,6 +25,7 @@ import { t } from '../lib/i18n'
 import { playbackSpeeds } from '../lib/playbackSpeeds'
 import { trueClock } from '../lib/trueClock'
 import { shortcutLabel } from '../lib/shortcuts'
+import { BadgeWhen, MenuColumn, SkipColumn, SkipLabel } from './SpeedMenu'
 
 /**
  * One control-bar button, sized the way YouTube sizes its own.
@@ -283,7 +284,7 @@ export const LIVE_EDGE_SEC = 10
  *  watch page keeps YouTube's controls and never renders this bar over an embed
  *  (see EMBED_OWN_CONTROLS in WatchPage), so the bar can look the same in both
  *  modes — there is no leftover chrome for it to paint over. */
-export default function LocalControls({ videoRef, player, src, storyboard, hovering, onFullscreen, embedHost, nextControl, leftControls, rightControls, extraControls, bookmarks, loop, others, chapters }: {
+export default function LocalControls({ videoRef, player, src, storyboard, hovering, onFullscreen, embedHost, nextControl, leftControls, rightControls, extraControls, bookmarks, loop, others, chapters, onShown }: {
   // One of these two. `videoRef` + `src` give the scrub preview its frames
   // directly; over the embed, `storyboard` supplies them instead.
   videoRef?: RefObject<HTMLVideoElement | null>
@@ -319,6 +320,9 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // The video's chapters: the track is cut at each one, and the scrub preview
   // names the one under the cursor.
   chapters?: Chapter[]
+  // Told each time the bar shows or hides, for what shows with it (the speed
+  // badge, set to Briefly).
+  onShown?: (shown: boolean) => void
 }) {
   const [time, setTime] = useState(0)
   // The track's length. On a recording that's the video's; on a broadcast it's
@@ -507,6 +511,7 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // An open menu keeps the bar up in either mode: it's a menu you opened, and
   // fading it out from under the cursor would be the bar cancelling a choice.
   const show = (focus ? hovering : hovering || paused) || rateMenu
+  useEffect(() => { onShown?.(show) }, [show])  // eslint-disable-line react-hooks/exhaustive-deps
   // On a broadcast the track's length is an edge the play head is allowed to
   // pass (see sync), and reads a hair past even at the real one (the two are
   // measured a moment apart), so the ratio needs a ceiling it never needed on
@@ -786,7 +791,9 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
               against it, for the same straight way up. */}
           <div
             ref={rateRef}
-            className="relative"
+            className="relative flex"
+            // Speed and skip length are one hover: either button opens the
+            // one panel, and moving between them keeps it open.
             onPointerEnter={(e) => { if (e.pointerType !== 'touch') { rateHoverRef.current = true; setRateMenu(true) } }}
             onPointerLeave={(e) => { if (e.pointerType !== 'touch') { rateHoverRef.current = false; setRateMenu(false) } }}
           >
@@ -801,31 +808,47 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
             >
               {rate}×
             </button>
+            {/* How far Z and X skip, which E steps through (lib/speedKeys). A
+                broadcast's edge has nothing to skip into. */}
+            {!live && (
+              <button
+                onClick={() => setRateMenu((v) => rateHoverRef.current || !v)}
+                className={`${BAR_BUTTON} text-sm tabular-nums`}
+                aria-haspopup="menu"
+                aria-expanded={rateMenu}
+                aria-label={t('How far Z and X skip')}
+                title={t('How far {back} and {forward} skip ({next})', {
+                  back: shortcutLabel('holdBack'), forward: shortcutLabel('holdForward'), next: shortcutLabel('skipLength'),
+                })}
+                data-testid="skip-button"
+              >
+                <SkipLabel />
+              </button>
+            )}
             {rateMenu && (
-              // Same panel as the caption menu — dark sheet, check in a fixed
-              // gutter so the numbers line up whichever row is ticked.
+              // Same sheet as the caption menu — check in a fixed gutter so
+              // the numbers line up whichever row is ticked. Speeds and skip
+              // lengths side by side; under them, when the badge shows.
               <div
                 role="menu"
-                className="absolute bottom-full left-1/2 z-10 -translate-x-1/2 overflow-hidden rounded-lg bg-shade-28 py-1 text-sm text-white shadow-2xl ring-1 ring-white/10"
+                className="absolute bottom-full left-0 z-10 overflow-hidden rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10"
               >
-                {/* Fastest at the top, so up means more here as it does on the
-                    volume slider beside it. */}
-                {[...playbackSpeeds()].reverse().map((r) => (
-                  <button
-                    key={r}
-                    role="menuitemradio"
-                    aria-checked={r === rate}
-                    onClick={() => {
+                <div className="flex">
+                  {/* Fastest at the top, so up means more here as it does on
+                      the volume slider beside it. */}
+                  <MenuColumn
+                    heading={t('Speed')}
+                    items={[...playbackSpeeds()].reverse()}
+                    current={rate}
+                    label={(r) => `${r}×`}
+                    onPick={(r) => {
                       api()?.setPlaybackRate?.(r)
                       setRate(r)  // the poll would catch up, a quarter-second late
-                      setRateMenu(false)
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left tabular-nums hover:bg-white/10"
-                  >
-                    <span className="w-4 shrink-0">{r === rate && '✓'}</span>
-                    {r}×
-                  </button>
-                ))}
+                  />
+                  {!live && <SkipColumn />}
+                </div>
+                <BadgeWhen />
               </div>
             )}
           </div>

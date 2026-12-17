@@ -25,6 +25,9 @@ export const SYNCED_PREFS = [
   'yt-feed-audio-v1',
   'yt-feed-focus-mode-v1',
   'watch_statuses',
+  'ytfeed:skip-step',
+  'ytfeed:speed-badge',
+  'ytfeed:speed-badge-pos',
 ] as const
 export type PrefKey = (typeof SYNCED_PREFS)[number]
 
