@@ -165,6 +165,15 @@ everything else works.
   Window, Close Other Tabs). A link to a page of the app opened anew
   (⌘-click, a middle click, shift-click, or the right-click menu's Open Link
   in New Tab / Window) gets a tab beside the page it came from, or a window.
+  **All tabs at a glance:** the strip's grid button, **⇧⌘\\**, or holding
+  **⌘** on its own for a moment shows every window's tabs as cards over the
+  page (the frontend's `/tab-overview`, asking through `ytfeedApp.tabOverview`;
+  only that page gets answers). A video's tab is its feed card, any other a
+  picture of the page as last seen. Click a card to go to that tab, in
+  whichever window, or press the key on its corner (1, 2… for the window
+  you're in, q, w… for the next, then a, s… and z, x…); close one from its ×; drag one along its window, into
+  another window's section, or onto New window. Esc, a click beside the
+  cards, or ⌘ held again goes back.
   As in Chrome, a tab remembers the tab it was opened from: links opened
   behind line up after their page in the order opened, and closing one shows
   the next of them, then the page it came from (⌘T's tab goes back to the

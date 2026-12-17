@@ -215,7 +215,7 @@ try {
   const strip = app.windows().find((p) => p.url().endsWith('/tabstrip.html'))
   assert.ok(strip, 'a tab strip page')
   assert.deepEqual(Object.keys(await strip.evaluate(() => window.tabStrip)).sort(),
-    ['close', 'drop', 'menu', 'move', 'mute', 'newTab', 'onState', 'select'])
+    ['close', 'drop', 'menu', 'move', 'mute', 'newTab', 'onState', 'overview', 'select'])
   assert.equal(await strip.evaluate(() => typeof window.ytfeedApp), 'undefined')
   await untilTabs(() => true)
   for (let i = 0; i < 50 && !(await hook('stripState', 0)).tabs[0].icon; i++) await wait(200)
@@ -307,6 +307,112 @@ try {
   await menu('prev-tab'); assert.equal((await tabs())[0].active, 2)
   await menu('tab-2'); assert.equal((await tabs())[0].active, 1)
   step('⌘1–9 and ⇧⌘[ ⇧⌘] pick tabs')
+
+  // Every tab at a glance: ⇧⌘\ (or the strip's grid button) shows the
+  // overview over the window, each window's tabs as cards; a click on one
+  // goes to that tab, in whichever window, and the overview goes away.
+  {
+    await hook('focus', 0)
+    await menu('show-all-tabs')
+    const shown = await (async () => {
+      for (let i = 0; i < 50; i++) { const o = await hook('overview', 0); if (o.shown) return o; await wait(100) }
+    })()
+    assert.ok(shown, 'the overview is shown')
+    assert.deepEqual(shown.list.windows.map((w) => [w.current, w.tabs.length]), (await tabs()).map((w, i) => [i === 0, w.tabs.length]))
+    const overview = await pageWith((u) => u.pathname === '/tab-overview')
+    await overview.getByTestId('tab-card').first().waitFor({ timeout: 30000 })
+    const cards = await overview.getByTestId('tab-card').count()
+    assert.equal(cards, (await tabs()).reduce((n, w) => n + w.tabs.length, 0), 'a card for every tab, every window')
+    assert.equal(await overview.evaluate(() => typeof window.ytfeedApp.tabOverview.list), 'function')
+    // The card of the other window's tab: a click goes there.
+    const target = (await tabs())[1].tabs[0]
+    await overview.locator(`[data-tab-id="${target.id}"] h3`).click()
+    await untilTabs((ws) => ws[1].tabs[ws[1].active].id === target.id)
+    assert.equal((await hook('overview', 0)).shown, false, 'the overview goes away')
+    // Only the overview may ask for the tabs.
+    const refused = await page.evaluate(() => window.ytfeedApp.tabOverview.list().then(() => 'answered', (e) => 'refused'))
+    assert.equal(refused, 'refused', 'a tab’s own page gets no answer')
+    // Managing them: a tab closed, or dragged to the other window, and the
+    // overview stays, up to date.
+    await menu('show-all-tabs')
+    for (let i = 0; i < 50 && !(await hook('overview', 0)).shown; i++) await wait(100)
+    const extra = await (async () => {
+      await page.evaluate(() => window.open('/channels'))
+      return (await untilTabs((ws) => ws[0].tabs.some((t) => t.path === '/channels')))[0].tabs.find((t) => t.path === '/channels')
+    })()
+    // (A tab opened from a page shows it, and the overview makes way: back.)
+    await menu('show-all-tabs')
+    for (let i = 0; i < 50 && !(await hook('overview', 0)).shown; i++) await wait(100)
+    await overview.locator(`[data-tab-id="${extra.id}"]`).waitFor({ timeout: 15000 })
+    await overview.locator(`[data-tab-id="${extra.id}"]`).hover()
+    await overview.locator(`[data-tab-id="${extra.id}"] button[aria-label="Close tab"]`).click()
+    await untilTabs((ws) => !ws.flatMap((w) => w.tabs).some((t) => t.id === extra.id))
+    assert.equal((await hook('overview', 0)).shown, true, 'closing a tab from the overview stays in it')
+    await overview.locator(`[data-tab-id="${extra.id}"]`).waitFor({ state: 'detached', timeout: 15000 })
+    // Drag this window's first card into the other window's section.
+    const before0 = (await tabs())[0].tabs
+    const before1 = (await tabs())[1].tabs
+    const moving = before0[0]
+    const fromBox = await overview.locator(`[data-tab-id="${moving.id}"]`).boundingBox()
+    const toBox = await overview.locator(`[data-tab-id="${before1[0].id}"]`).boundingBox()
+    await overview.mouse.move(fromBox.x + fromBox.width / 2, fromBox.y + 40)
+    await overview.mouse.down()
+    for (const f of [0.1, 0.4, 0.8, 1]) {
+      await overview.mouse.move(
+        fromBox.x + fromBox.width / 2 + (toBox.x + toBox.width * 0.75 - fromBox.x - fromBox.width / 2) * f,
+        fromBox.y + 40 + (toBox.y + 40 - fromBox.y - 40) * f)
+    }
+    await overview.mouse.up()
+    const after = await untilTabs((ws) => ws[1].tabs.some((t) => t.id === moving.id))
+    assert.deepEqual(after[1].tabs.map((t) => t.id), [before1[0].id, moving.id, ...before1.slice(1).map((t) => t.id)], 'after the card it was dropped on')
+    assert.notEqual(after[1].tabs[after[1].active].id, moving.id, 'in quietly, behind the tab shown there')
+    assert.equal((await hook('overview', 0)).shown, true, 'still in the overview')
+    // And back, by the bridge, before the first tab.
+    await overview.evaluate(([id, win]) => window.ytfeedApp.tabOverview.move(id, win, 0), [moving.id, await hook('winId', 0)])
+    await untilTabs((ws) => ws[0].tabs[0].id === moving.id)
+    // Each card's key: 1, 2… for this window's tabs, q, w… for the next's.
+    await overview.getByTestId('tab-key').first().waitFor({ timeout: 15000 })
+    for (let i = 0; i < 50; i++) {
+      if ((await overview.getByTestId('tab-key').count()) === (await tabs()).reduce((n, w) => n + w.tabs.length, 0)) break
+      await wait(100)
+    }
+    assert.deepEqual(await overview.getByTestId('tab-key').allTextContents(),
+      (await tabs()).flatMap((w, n) => w.tabs.map((_, i) => ['1234567890', 'qwertyuiop'][n][i])))
+    const firstOf1 = (await tabs())[1].tabs[0]
+    await overview.keyboard.press('q')
+    await untilTabs((ws) => ws[1].tabs[ws[1].active].id === firstOf1.id)
+    assert.equal((await hook('overview', 0)).shown, false, 'a card’s key goes to its tab')
+    // Esc goes back too.
+    await menu('show-all-tabs')
+    for (let i = 0; i < 50 && !(await hook('overview', 0)).shown; i++) await wait(100)
+    await overview.keyboard.press('Escape')
+    for (let i = 0; i < 50 && (await hook('overview', 0)).shown; i++) await wait(100)
+    assert.equal((await hook('overview', 0)).shown, false, 'Esc hides it')
+    now = await tabs()
+  }
+  step('⇧⌘\\ shows every window’s tabs as cards: a click or its key goes to one, a close or a drag stays, Esc goes back')
+
+  // Holding ⌘ on its own opens the overview, and again closes it; ⌘ held
+  // for a shortcut, or a quick press, doesn't. Keys sent by Playwright skip
+  // the hook a real keyboard goes through, so the keys as that hook has them.
+  {
+    const shownNow = async () => (await hook('overview', 0)).shown
+    const key = (type, k, where = 'tab') => app.evaluate(({ webContents }, [type, k, where, origin]) => {
+      const wc = webContents.getAllWebContents().find((w) => where === 'overview'
+        ? w.getURL().endsWith('/tab-overview')
+        : w.getURL().startsWith(origin) && !w.getURL().endsWith('/tab-overview'))
+      wc.emit('before-input-event', { preventDefault() {} }, { type, key: k, isAutoRepeat: false, shift: false, alt: false, control: false, meta: true })
+    }, [type, k, where, origin])
+    await key('keyDown', 'Meta'); await wait(1000); await key('keyUp', 'Meta')
+    assert.equal(await shownNow(), true, 'held ⌘ opens the overview')
+    await key('keyDown', 'Meta', 'overview'); await wait(1000); await key('keyUp', 'Meta', 'overview')
+    assert.equal(await shownNow(), false, 'held again, it closes')
+    await key('keyDown', 'Meta'); await wait(150); await key('keyDown', 'k'); await wait(900); await key('keyUp', 'Meta')
+    assert.equal(await shownNow(), false, 'not when ⌘ is held for a shortcut')
+    await key('keyDown', 'Meta'); await wait(100); await key('keyUp', 'Meta'); await wait(800)
+    assert.equal(await shownNow(), false, 'not on a quick press')
+  }
+  step('holding ⌘ on its own opens and closes the overview; a shortcut or a quick press doesn’t')
 
   // A tab dragged to the other window takes its page with it, as it was.
   const movedId = now[0].tabs[1].id

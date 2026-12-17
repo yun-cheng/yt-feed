@@ -761,4 +761,11 @@ export const th: Record<string, string> = {
   'Speed badge': 'ป้ายความเร็ว',
   'Always': 'ตลอด',
   'Briefly': 'ชั่วครู่',
+  'All Tabs': 'แท็บทั้งหมด',
+  'This window': 'หน้าต่างนี้',
+  'Window {n}': 'หน้าต่าง {n}',
+  'Close tab': 'ปิดแท็บ',
+  'Playing': 'กำลังเล่น',
+  'New window': 'หน้าต่างใหม่',
+  'Press {key}': 'กด {key}',
 }

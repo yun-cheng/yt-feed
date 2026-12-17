@@ -761,4 +761,11 @@ export const ko: Record<string, string> = {
   'Speed badge': '속도 표시',
   'Always': '항상',
   'Briefly': '잠깐만',
+  'All Tabs': '모든 탭',
+  'This window': '이 창',
+  'Window {n}': '창 {n}',
+  'Close tab': '탭 닫기',
+  'Playing': '재생 중',
+  'New window': '새 창',
+  'Press {key}': '{key} 누르기',
 }

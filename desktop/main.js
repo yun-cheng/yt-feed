@@ -130,7 +130,7 @@ function createFrame({ bounds = null } = {}) {
     trafficLightPosition: { x: 14, y: 13 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff',
   })
-  const frame = { win, strip: null, tabs: [], active: null, fullscreen: false, videoFull: null, enteredForVideo: false }
+  const frame = { win, strip: null, tabs: [], active: null, fullscreen: false, videoFull: null, enteredForVideo: false, overview: null, overviewShown: false }
   frames.add(frame)
   if (!firstFrame) firstFrame = frame
 
@@ -142,6 +142,7 @@ function createFrame({ bounds = null } = {}) {
     }
   })
   win.on('resize', () => layout(frame))
+  win.on('blur', cancelCmdHold)
   win.on('enter-full-screen', () => { frame.fullscreen = true; sendState(frame); layout(frame) })
   win.on('leave-full-screen', () => {
     frame.fullscreen = false
@@ -179,7 +180,9 @@ function createFrame({ bounds = null } = {}) {
     for (const t of frame.tabs) closeContents(t)
     frame.tabs = []
     if (frame.strip && !frame.strip.webContents.isDestroyed()) frame.strip.webContents.close()
+    if (frame.overview && !frame.overview.webContents.isDestroyed()) frame.overview.webContents.close()
     frames.delete(frame)
+    overviewsChanged()
     parked.delete(frame)
     if (lastFocused === frame) lastFocused = null
     if (firstFrame === frame) firstFrame = frameList()[0] || null
@@ -199,6 +202,7 @@ function ensureStrip(frame) {
   strip.setBackgroundColor('#00000000')
   frame.strip = strip
   frame.win.contentView.addChildView(strip)
+  watchCmdHold(strip.webContents, () => frameOfStrip(strip.webContents))
   // The strip never keeps the keyboard: a click on it hands it back to the page.
   strip.webContents.on('focus', () => { if (frame.active) frame.active.view.webContents.focus() })
   void strip.webContents.loadFile(path.join(__dirname, 'tabstrip.html'))
@@ -216,7 +220,12 @@ function layout(frame) {
     frame.strip.setVisible(!full)
     frame.strip.setBounds({ x: 0, y: 0, width, height: STRIP_HEIGHT })
   }
-  if (frame.active) frame.active.view.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) })
+  const page = { x: 0, y: top, width, height: Math.max(0, height - top) }
+  if (frame.active) frame.active.view.setBounds(page)
+  if (frame.overview) {
+    frame.overview.setVisible(frame.overviewShown && !full)
+    frame.overview.setBounds(page)
+  }
 }
 
 function tabUrl(tab) {
@@ -238,7 +247,8 @@ function stateOf(frame) {
 }
 
 function sendState(frame) {
-  if (frame.strip && !frame.strip.webContents.isDestroyed()) frame.strip.webContents.send('strip:state', stateOf(frame))
+  if (frame.strip && !frame.strip.webContents.isDestroyed()) frame.strip.webContents.send('strip:state', { ...stateOf(frame), overview: frame.overviewShown })
+  overviewsChanged()
   if (frame.active && !frame.win.isDestroyed()) frame.win.setTitle(frame.active.title || 'YT Feed')
 }
 
@@ -276,6 +286,7 @@ function addTab(frame, { url = null, index = null, activate = true, lazy = false
   frame.tabs.splice(Math.max(0, Math.min(at, frame.tabs.length)), 0, tab)
   view.setVisible(false)
   frame.win.contentView.addChildView(view)
+  keepOverviewOnTop(frame)
   // The page first, then the strip: the first page made is the window's
   // first page (Playwright's firstWindow in the smoke run).
   if (url && !tab.lazy) void view.webContents.loadURL(url)
@@ -289,6 +300,7 @@ function addTab(frame, { url = null, index = null, activate = true, lazy = false
 
 function wireTab(frame, tab) {
   const wc = tab.view.webContents
+  watchCmdHold(wc, () => tabOfContents(wc)?.frame || null)
   // For test runs: everything plays as usual, and none of it is heard.
   if (process.env.YTFEED_SILENT) wc.setAudioMuted(true)
   const owner = () => tabOfContents(wc)?.frame || frame
@@ -361,16 +373,25 @@ function markSeen(tab) {
 
 function selectTab(frame, tab) {
   if (frame.active && frame.active !== tab && !frame.active.view.webContents.isDestroyed()) {
+    // A picture of it as you leave it, for the tab overview.
+    snapshot(frame.active)
     frame.active.view.setVisible(false)
   }
+  keepOverviewOnTop(frame)
   frame.active = tab
   tab.view.setVisible(true)
   layout(frame)
   if (tab.lazy) { tab.lazy = false; void tab.view.webContents.loadURL(tab.url) }
   markSeen(tab)
-  if (frame.win.isFocused()) tab.view.webContents.focus()
+  if (frame.win.isFocused()) (frame.overviewShown ? frame.overview : tab.view).webContents.focus()
   sendState(frame)
   saveSoon()
+}
+
+/** A page added or shown goes on top of the window's views: the overview,
+ *  while it's open, stays above it. */
+function keepOverviewOnTop(frame) {
+  if (frame.overviewShown && frame.overview) frame.win.contentView.addChildView(frame.overview)
 }
 
 function closeContents(tab) {
@@ -409,7 +430,7 @@ function closeTab(frame, tab) {
 
 /** Move a tab, page and all, to `to` at `index`, shown there. A window left
  *  with no tabs closes, quietly: nothing was closed, only moved. */
-function moveTab(tab, from, to, index) {
+function moveTab(tab, from, to, index, { activate = true } = {}) {
   if (from === to) {
     const fromIndex = from.tabs.indexOf(tab)
     const at = tabsLib.moveTarget(fromIndex, index, from.tabs.length)
@@ -424,10 +445,15 @@ function moveTab(tab, from, to, index) {
   to.tabs.splice(Math.max(0, Math.min(index, to.tabs.length)), 0, tab)
   to.win.contentView.addChildView(tab.view)
   ensureStrip(to)
-  selectTab(to, tab)
+  // Moved from the overview, it goes in quietly, behind the tab shown there.
+  if (activate || !to.active) selectTab(to, tab)
+  else { keepOverviewOnTop(to); sendState(to) }
+  const overviewWasHere = from.overviewShown
   if (from.tabs.length === 0) from.win.destroy()
   if (!to.win.isVisible() && !process.env.YTFEED_HIDDEN) to.win.show()
-  if (!process.env.YTFEED_HIDDEN) to.win.focus()
+  if (activate && !process.env.YTFEED_HIDDEN) to.win.focus()
+  // Its window gone with its last tab, the overview carries on in the other.
+  if (overviewWasHere && from.win.isDestroyed()) void showOverview(to)
   saveSoon()
 }
 
@@ -497,6 +523,8 @@ function openTab(to, { frame = null, background = false, atEnd = false, after = 
   let f = frame || currentFrame()
   if (!f) f = createFrame()
   if (parked.has(f) || !anyOpen()) { bringBack(f); background = false }
+  // A tab you'll look at: the overview makes way for it.
+  if (!background && f.overviewShown) hideOverview(f, { focusPage: false })
   // Its opener: the page the link was on, or for ⌘T the tab you were in,
   // so closing it goes back there, as in Chrome. Where it goes, as in Chrome
   // too: ⌘T last; a link opened in front right after its page; one opened
@@ -521,6 +549,7 @@ function forgetOpeners(frame) {
 /** Shown because you chose it (a click on the strip, ⌘1–9, next and
  *  previous): leaving the family of tabs you were in forgets the openers. */
 function chooseTab(frame, tab) {
+  if (frame.overviewShown) hideOverview(frame, { focusPage: false })
   if (frame.active && frame.active !== tab &&
       !tabsLib.keepsOpeners(openerList(frame), frame.active.id, tab.id)) forgetOpeners(frame)
   selectTab(frame, tab)
@@ -651,6 +680,186 @@ function showTabMenu(frame, tab) {
   ]).popup({ window: frame.win })
 }
 
+// ── All tabs at a glance ────────────────────────────────────────────────────
+//
+// The strip's grid button (and ⇧⌘\) lays every window's tabs out as cards
+// over the page: the app's own page (/tab-overview, in the frontend) in a
+// view of its own, asking for the tabs through preload.js. A video's tab is
+// its card from the feed; any other, a picture of the page as you last saw
+// it. A click on a card goes to that tab, in whichever window it is.
+
+const SHOT_WIDTH = 480
+
+/** A picture of a tab's page, kept for the overview. Only of the app's own
+ *  pages, and only when there is something drawn. */
+function snapshot(tab) {
+  const wc = tab.view.webContents
+  if (tab.lazy || wc.isDestroyed() || !isAppUrl(wc.getURL())) return Promise.resolve()
+  return wc.capturePage().then((img) => {
+    if (img.isEmpty()) return
+    const small = img.resize({ width: SHOT_WIDTH, quality: 'good' })
+    tab.shot = 'data:image/jpeg;base64,' + small.toJPEG(72).toString('base64')
+  }, () => {})
+}
+
+function overviewOf(wc) {
+  return frameList().find((f) => f.overview && f.overview.webContents === wc) || null
+}
+
+function ensureOverview(frame) {
+  if (frame.overview) return frame.overview
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.js'),
+    },
+  })
+  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff')
+  view.setVisible(false)
+  frame.overview = view
+  frame.win.contentView.addChildView(view)
+  const wc = view.webContents
+  watchCmdHold(wc, () => overviewOf(wc))
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+  wc.on('will-navigate', (e, to) => { if (!to.endsWith('/tab-overview')) e.preventDefault() })
+  void wc.loadURL(`${running.url}/tab-overview`)
+  return view
+}
+
+async function showOverview(frame) {
+  if (!running || !ready || frame.videoFull) return
+  if (frame.active) await snapshot(frame.active)
+  const view = ensureOverview(frame)
+  // Over the page, under nothing: last added is on top.
+  frame.win.contentView.addChildView(view)
+  frame.overviewShown = true
+  layout(frame)
+  view.webContents.send('overview:changed')
+  view.webContents.focus()
+  sendState(frame)
+}
+
+function hideOverview(frame, { focusPage = true } = {}) {
+  if (!frame.overviewShown) return
+  frame.overviewShown = false
+  layout(frame)
+  if (focusPage && frame.active && frame.win.isFocused()) frame.active.view.webContents.focus()
+  sendState(frame)
+}
+
+function toggleOverview(frame) {
+  if (!frame) return
+  if (frame.overviewShown) hideOverview(frame)
+  else void showOverview(frame)
+}
+
+// Holding ⌘ on its own for a moment, as a long press: the overview opens, or
+// closes if it's open. Anything else while it's held (another key, a click,
+// a scroll, going to another app) makes it the start of something else.
+const CMD_HOLD_MS = 600
+let cmdHoldTimer = null
+
+function cancelCmdHold() {
+  clearTimeout(cmdHoldTimer)
+  cmdHoldTimer = null
+}
+
+/** Watch a page of a window (a tab's, the strip, the overview) for ⌘ held. */
+function watchCmdHold(wc, frameOf) {
+  wc.on('before-input-event', (_e, input) => {
+    if (input.type === 'keyDown' && input.key === 'Meta' && !input.isAutoRepeat && !input.shift && !input.alt && !input.control) {
+      cancelCmdHold()
+      cmdHoldTimer = setTimeout(() => {
+        cmdHoldTimer = null
+        const frame = frameOf()
+        if (frame && !frame.win.isDestroyed() && (frame.win.isFocused() || process.env.YTFEED_HIDDEN)) toggleOverview(frame)
+      }, CMD_HOLD_MS)
+    } else if (input.type === 'keyDown' || (input.type === 'keyUp' && input.key === 'Meta')) {
+      cancelCmdHold()
+    }
+  })
+  wc.on('input-event', (_e, ev) => {
+    if (ev.type === 'mouseDown' || ev.type === 'mouseWheel' || ev.type === 'gestureScrollBegin') cancelCmdHold()
+  })
+}
+
+let overviewTimer = null
+/** Tell every overview on screen that the tabs changed (soon, once). */
+function overviewsChanged() {
+  clearTimeout(overviewTimer)
+  overviewTimer = setTimeout(() => {
+    for (const f of frameList()) {
+      if (f.overviewShown && f.overview && !f.overview.webContents.isDestroyed()) f.overview.webContents.send('overview:changed')
+    }
+  }, 120)
+}
+
+/** The tabs as the overview shows them: the window it's in first. */
+function overviewList(frame) {
+  const others = frameList().filter((f) => f !== frame && !parked.has(f))
+  return {
+    windows: [frame, ...others].map((f) => ({
+      id: f.win.id,
+      current: f === frame,
+      tabs: f.tabs.map((t) => {
+        let pathName = ''
+        try { pathName = new URL(tabUrl(t)).pathname } catch { /* not loaded */ }
+        return {
+          id: t.id, title: t.title, path: pathName, icon: t.icon || '', shot: t.shot || '',
+          active: f.active === t, audible: !!t.audible, loaded: !t.lazy,
+        }
+      }),
+    })),
+  }
+}
+
+function overviewBridge() {
+  const from = (e) => {
+    const frame = overviewOf(e.sender)
+    if (!frame || !isAppUrl(e.senderFrame?.url || '')) throw new Error('not the tab overview')
+    return frame
+  }
+  ipcMain.handle('overview:list', (e) => overviewList(from(e)))
+  ipcMain.handle('overview:select', (e, id) => {
+    const frame = from(e)
+    const at = findTab(id)
+    if (!at) return
+    hideOverview(frame, { focusPage: false })
+    chooseTab(at.frame, at.tab)
+    if (at.frame !== frame) bringBack(at.frame)
+    else at.tab.view.webContents.focus()
+  })
+  ipcMain.handle('overview:close', (e, id) => {
+    const frame = from(e)
+    const at = findTab(id)
+    if (!at) return
+    closeTab(at.frame, at.tab)
+    // Still managing the tabs: the overview keeps the keyboard.
+    if (frame.overviewShown && !frame.win.isDestroyed()) frame.overview.webContents.focus()
+  })
+  ipcMain.handle('overview:hide', (e) => hideOverview(from(e)))
+  // A card dragged in the overview: before the tab now at `index` in the
+  // window `windowId` (its own included), or into a new window (null).
+  ipcMain.handle('overview:move', (e, id, windowId, index) => {
+    from(e)
+    const at = findTab(id)
+    if (!at) return
+    if (windowId == null) {
+      if (at.frame.tabs.length < 2) return
+      const to = createFrame()
+      moveTab(at.tab, at.frame, to, 0, { activate: false })
+      return
+    }
+    const to = frameList().find((f) => f.win.id === windowId && !parked.has(f))
+    if (!to || !Number.isInteger(index)) return
+    if (to === at.frame) {
+      const fromIndex = at.frame.tabs.indexOf(at.tab)
+      if (index === fromIndex || index === fromIndex + 1) return
+    }
+    moveTab(at.tab, at.frame, to, index, { activate: false })
+  })
+}
+
 /** What the tab strip asks (strip-preload.js), only from a strip. */
 function stripBridge() {
   const on = (channel, fn) => ipcMain.on(channel, (e, ...args) => {
@@ -663,6 +872,7 @@ function stripBridge() {
   on('strip:select', (frame, id) => { const t = tabIn(frame, id); if (t) chooseTab(frame, t) })
   on('strip:close', (frame, id) => { const t = tabIn(frame, id); if (t) closeTab(frame, t) })
   on('strip:new', (frame) => openTab('/', { frame, atEnd: true }))
+  on('strip:overview', (frame) => toggleOverview(frame))
   on('strip:move', (frame, id, index) => {
     const t = tabIn(frame, id)
     if (t && Number.isInteger(index)) moveTab(t, frame, frame, index)
@@ -697,6 +907,8 @@ function testHooks() {
     closeWindow: (w) => frameList()[w]?.win.close(),
     select: (id) => { const at = findTab(id); if (at) chooseTab(at.frame, at.tab) },
     openers: (w) => openerList(frameList()[w]),
+    overview: (w) => ({ shown: frameList()[w].overviewShown, list: overviewList(frameList()[w]) }),
+    winId: (w) => frameList()[w].win.id,
     move: (id, w, index) => { const at = findTab(id); if (at) moveTab(at.tab, at.frame, frameList()[w], index) },
     toNewWindow: (id) => { const at = findTab(id); if (at) moveToNewWindow(at.frame, at.tab) },
     stripState: (w) => stateOf(frameList()[w]),
@@ -861,6 +1073,7 @@ function buildAppMenu() {
           id: `tab-${n}`, label: n === 9 ? 'Show Last Tab' : `Show Tab ${n}`, accelerator: `Command+${n}`, visible: false, click: () => selectNumber(n),
         })),
         { label: 'Move Tab to New Window', click: () => { const at = activeTab(); if (at) moveToNewWindow(at.frame, at.tab) } },
+        { id: 'show-all-tabs', label: 'Show All Tabs', accelerator: 'Shift+Command+\\', click: () => toggleOverview(currentFrame()) },
         { type: 'separator' },
         { role: 'front' },
       ],
@@ -1021,6 +1234,7 @@ async function start() {
   createTray()
   startUpdater()
   stripBridge()
+  overviewBridge()
   ipcMain.on('nav:log', (_e, what) => navLog(String(what).slice(0, 40)))
   if (process.env.YTFEED_HIDDEN) testHooks()
   const first = createFrame()

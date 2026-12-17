@@ -761,4 +761,11 @@ export const ja: Record<string, string> = {
   'Speed badge': '速度表示',
   'Always': '常に',
   'Briefly': '一時的に',
+  'All Tabs': 'すべてのタブ',
+  'This window': 'このウインドウ',
+  'Window {n}': 'ウインドウ {n}',
+  'Close tab': 'タブを閉じる',
+  'Playing': '再生中',
+  'New window': '新規ウインドウ',
+  'Press {key}': '{key} キー',
 }

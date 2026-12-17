@@ -14,6 +14,22 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
   /** Resolves once this page's tab is on screen: at once, unless it was
    *  opened behind the one you're in (⌘-click), and then when you come to it. */
   whenShown: () => ipcRenderer.invoke('tab:when-shown'),
+  /** The tab overview's own (/tab-overview); the app answers only that page.
+   *  list() → { windows: [{ id, current, tabs: [{ id, title, path, icon,
+   *  shot, active, audible, loaded }] }] }. */
+  tabOverview: {
+    list: () => ipcRenderer.invoke('overview:list'),
+    select: (id) => ipcRenderer.invoke('overview:select', id),
+    close: (id) => ipcRenderer.invoke('overview:close', id),
+    hide: () => ipcRenderer.invoke('overview:hide'),
+    /** Before the tab now at `index` in window `windowId`, or a new window (null). */
+    move: (id, windowId, index) => ipcRenderer.invoke('overview:move', id, windowId, index),
+    onChange: (cb) => {
+      const listener = () => cb()
+      ipcRenderer.on('overview:changed', listener)
+      return () => ipcRenderer.removeListener('overview:changed', listener)
+    },
+  },
   /** Calls back on every change of the updater's state; returns the unsubscribe. */
   onUpdateState: (cb) => {
     const listener = (_e, state) => cb(state)

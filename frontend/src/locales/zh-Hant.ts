@@ -762,4 +762,11 @@ export const zhHant: Record<string, string> = {
   'Speed badge': '速度標示',
   'Always': '一直顯示',
   'Briefly': '短暫顯示',
+  'All Tabs': '所有分頁',
+  'This window': '這個視窗',
+  'Window {n}': '視窗 {n}',
+  'Close tab': '關閉分頁',
+  'Playing': '播放中',
+  'New window': '新視窗',
+  'Press {key}': '按 {key}',
 }

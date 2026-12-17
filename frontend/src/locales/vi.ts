@@ -761,4 +761,11 @@ export const vi: Record<string, string> = {
   'Speed badge': 'Nhãn tốc độ',
   'Always': 'Luôn hiện',
   'Briefly': 'Thoáng qua',
+  'All Tabs': 'Tất cả các thẻ',
+  'This window': 'Cửa sổ này',
+  'Window {n}': 'Cửa sổ {n}',
+  'Close tab': 'Đóng thẻ',
+  'Playing': 'Đang phát',
+  'New window': 'Cửa sổ mới',
+  'Press {key}': 'Nhấn {key}',
 }

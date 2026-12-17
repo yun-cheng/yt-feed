@@ -4,6 +4,7 @@ import App from './App'
 import ErrorBoundary from './ErrorBoundary'
 import SignInGate from './components/SignInGate'
 import DefaultsLoader from './components/DefaultsLoader'
+import TabOverview from './components/TabOverview'
 
 // Loaded by main.tsx once your window settings are in (lib/prefs.ts).
 createRoot(document.getElementById('root')!).render(
@@ -11,7 +12,8 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <SignInGate>
         <DefaultsLoader>
-          <App />
+          {/* The Mac app's tab overview is a page of its own, over a window's tabs. */}
+          {location.pathname === '/tab-overview' ? <TabOverview /> : <App />}
         </DefaultsLoader>
       </SignInGate>
     </ErrorBoundary>

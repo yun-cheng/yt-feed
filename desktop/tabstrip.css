@@ -135,6 +135,21 @@ button {
 /* Narrow tabs give the close button up to the title, except the one shown. */
 .tab.narrow:not(.shown) .close { display: none; }
 
+#overview {
+  flex: none;
+  /* Wide, like a small tab: the easiest thing on the strip to hit. */
+  width: 44px;
+  height: 30px;
+  margin: 0 6px 1px 0;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#overview:hover { background: var(--tab-hover); }
+#overview.on { background: var(--tab-shown); color: var(--text-shown); }
+#overview svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+
 #new {
   flex: none;
   width: 28px;

@@ -30,6 +30,8 @@ const PAGE = 'M4 2.5h5.5L12 5v8.5H4zM9.5 2.5V5H12'
 function render() {
   if (drag) { pending = true; return }
   document.body.classList.toggle('fullscreen', !!state.fullscreen)
+  overviewButton.classList.toggle('on', !!state.overview)
+  overviewButton.setAttribute('aria-pressed', String(!!state.overview))
   const narrow = tabsEl.clientWidth / Math.max(1, state.tabs.length) < 80
   tabsEl.replaceChildren(...state.tabs.map((t) => {
     const el = document.createElement('div')
@@ -159,5 +161,7 @@ function release(e) {
 }
 
 document.getElementById('new').addEventListener('click', () => api.newTab())
+const overviewButton = document.getElementById('overview')
+overviewButton.addEventListener('click', () => api.overview())
 window.addEventListener('resize', render)
 api.onState((s) => { state = s; render() })
