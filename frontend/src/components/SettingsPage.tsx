@@ -15,6 +15,7 @@ import { setShortcutOverrides } from '../lib/shortcuts'
 import { setVideoPanelDefault } from '../lib/videoPanel'
 import { setThemeSetting } from '../lib/theme'
 import { setLangSetting, setTranslateSetting, t } from '../lib/i18n'
+import AppVersion from './AppVersion'
 
 type SettingSpec = {
   key: string
@@ -302,6 +303,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
             )
           })}
         </div>
+        <AppVersion />
       </div>
     )
   }

@@ -8,7 +8,7 @@
 // Closing the window keeps the app running in the menu bar, so the scans carry
 // on and the window comes back instantly; Quit stops everything.
 
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, nativeTheme, shell, session } = require('electron')
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell, session } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const services = require('./services')
@@ -55,6 +55,8 @@ function createWindow() {
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff',
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false,
+      // The version and updates, for Settings (preload.js; answered by appBridge).
+      preload: path.join(__dirname, 'preload.js'),
       // A video starts with sound, whether you clicked your way to it or
       // opened it from YouTube: in a browser, the latter starts muted.
       // Electron's default today, spelled out so a change of default can't
@@ -201,6 +203,23 @@ async function checkForUpdates() {
   }
 }
 
+/** The version as releases name it: 2026.12.17-3 is 2026.12.17.3. */
+function versionName() {
+  return app.getVersion().replace('-', '.')
+}
+
+/** What preload.js lets the page ask: only the app's own page gets an answer. */
+function appBridge() {
+  const handle = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
+    if (!isAppUrl(e.senderFrame?.url || '')) throw new Error('not the app')
+    return fn(...args)
+  })
+  handle('app:info', () => ({ version: versionName(), updates: updater ? updater.state : null }))
+  handle('updates:check', () => (updater ? updater.check() : null))
+  handle('updates:restart', () => { if (updater?.state.phase === 'ready') restartToUpdate() })
+  handle('updates:download-page', () => { void shell.openExternal(updates.RELEASES) })
+}
+
 /** Only the packaged app updates itself, and only with the release key in it:
  *  a copy run from the repository is updated with git. */
 function startUpdater() {
@@ -215,6 +234,7 @@ function startUpdater() {
     feedUrl: process.env.YTFEED_UPDATE_FEED || updates.FEED,
     onChange: (s) => {
       buildTrayMenu()
+      win?.webContents.send('updates:state', s)
       if (s.phase === 'ready' && told !== s.name && Notification.isSupported()) {
         told = s.name
         const n = new Notification({
@@ -275,6 +295,7 @@ async function loadPlayerExtension(extensionDir) {
 
 async function start() {
   limitPermissions()
+  appBridge()
   createTray()
   startUpdater()
   createWindow()

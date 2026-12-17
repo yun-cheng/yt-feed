@@ -27,6 +27,7 @@
     },
     "files": [
       "main.js",
+      "preload.js",
       "services.js",
       "player.js",
       "links.js",

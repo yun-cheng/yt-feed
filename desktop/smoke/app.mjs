@@ -108,7 +108,8 @@ try {
   assert.ok(fs.existsSync(path.join(home, 'data', 'youtube_feed.db')), 'database in the home')
   assert.ok(fs.existsSync(path.join(home, 'logs', 'backend.log')), 'backend log')
   assert.ok(fs.existsSync(path.join(home, 'run', 'backend.pid')), 'pid file while running')
-  assert.deepEqual(fs.readdirSync(home).sort(), ['browser', 'data', 'logs', 'run'])
+  // last-version: which version ran last, so a new one starts on a fresh cache.
+  assert.deepEqual(fs.readdirSync(home).sort(), ['browser', 'data', 'last-version', 'logs', 'run'])
   step('the database, logs, pid files and browser profile are all in its own folder')
 
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
@@ -128,6 +129,15 @@ try {
   const again = await page.evaluate(() => fetch('/api/auth/me').then((r) => r.json()))
   assert.equal(again.id, me.id, 'the same owner')
   step('a second launch opens straight onto the same install')
+
+  // Settings asks the app for its version and updates (preload.js). Updates
+  // are off for this run, so: the version, and no update button.
+  const version = JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version.replace('-', '.')
+  assert.deepEqual(await page.evaluate(() => window.ytfeedApp.info()), { version, updates: null })
+  await page.goto(`${origin}/settings`)
+  await page.getByText(`YT Feed ${version}`).waitFor({ timeout: 15000 })
+  assert.equal(await page.getByText('Check for Updates').count(), 0)
+  step('Settings shows the version, from the app itself')
 
   // How the browser extension tells the Mac app from the app in a tab.
   assert.equal((await (await fetch(`${origin}/api/health`)).json()).desktop, true)
