@@ -151,6 +151,19 @@ try {
   assert.equal(new URL(page.url()).pathname, `/watch/${VIDEO}`, 'a link that names no video goes nowhere')
   step('a ytfeed:// link opens its video; one that names none is ignored')
 
+  // The mouse's back and forward buttons (preload.js); Playwright's mouse has
+  // no such buttons, so the events the page would get.
+  const mouse = (button) => page.evaluate((button) => {
+    for (const type of ['mousedown', 'mouseup']) {
+      document.body.dispatchEvent(new MouseEvent(type, { button, bubbles: true }))
+    }
+  }, button)
+  await mouse(3)
+  await page.waitForURL((u) => u.pathname === '/settings', { timeout: 15000 })
+  await mouse(4)
+  await page.waitForURL((u) => u.pathname === `/watch/${VIDEO}`, { timeout: 15000 })
+  step("the mouse's back and forward buttons go back and forward")
+
   // yt-dlp's JavaScript runtime: the app's own binary, run as Node.
   assert.equal(execFileSync(path.join(home, 'run', 'node'), ['-p', '6 * 7'], { encoding: 'utf8' }).trim(), '42')
   step("yt-dlp gets the app's own Node for YouTube's challenge")

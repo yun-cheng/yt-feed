@@ -17,3 +17,16 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
     return () => ipcRenderer.removeListener('updates:state', listener)
   },
 })
+
+// A mouse's back and forward buttons. Chrome makes them Back and Forward
+// itself; Electron leaves that to the app, and on a Mac it doesn't even send
+// the app-command it sends elsewhere. The page sees them as buttons 3 and 4.
+// Not in YouTube's player, which is a frame of its own: this runs in the app's
+// page only.
+for (const type of ['mousedown', 'mouseup']) {
+  window.addEventListener(type, (e) => {
+    if (e.button !== 3 && e.button !== 4) return
+    e.preventDefault()
+    if (type === 'mouseup') e.button === 3 ? history.back() : history.forward()
+  }, true)
+}
