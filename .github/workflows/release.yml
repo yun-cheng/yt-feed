@@ -114,6 +114,22 @@ jobs:
           done
           test -f "yt-feed-$VERSION.dmg"
 
+      # What installed copies update from (desktop/updates.js): the same app,
+      # zipped, and a manifest signed with the key only this workflow holds.
+      - name: Make the update
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          SEMVER: ${{ steps.version.outputs.semver }}
+          MAC_UPDATE_KEY: ${{ secrets.MAC_UPDATE_KEY }}
+        run: |
+          ditto -c -k --keepParent "$RUNNER_TEMP/dmg/YT Feed.app" "yt-feed-$VERSION.zip"
+          if [ -z "$MAC_UPDATE_KEY" ]; then
+            echo "::warning::No MAC_UPDATE_KEY, so installed copies won't update to this release: run desktop/scripts/update-key.mjs (desktop/README.md, Updates)."
+            exit 0
+          fi
+          node desktop/scripts/sign-update.mjs --zip "yt-feed-$VERSION.zip" --name "$VERSION" --version "$SEMVER" \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/mac-v$VERSION/yt-feed-$VERSION.zip" > latest-mac.json
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,4 +145,7 @@ jobs:
             echo
             git log --format='- %s' ${last:+$last..}HEAD -- desktop backend/app backend/requirements.txt frontend extension | head -50
           } > notes.md
-          gh release create "mac-v$VERSION" "$dmg" --title "Mac $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+          files=("$dmg")
+          # The manifest last: an installed copy acts on it only once the zip it names is there too.
+          if [ -f latest-mac.json ]; then files+=("yt-feed-$VERSION.zip" latest-mac.json); fi
+          gh release create "mac-v$VERSION" "${files[@]}" --title "Mac $VERSION" --notes-file notes.md --target "$GITHUB_SHA"

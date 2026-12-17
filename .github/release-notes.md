@@ -9,6 +9,9 @@ For Macs with Apple Silicon (M1 or later), macOS 13 or newer.
    **Open Anyway**. You only do this once.
 3. Optional: `brew install ffmpeg`, for downloads in full quality.
 
-**Joining someone's sync server:** in YT Feed, open Settings → Sync, paste the
-server address they gave you, and click **Sign in with Google**. It works once
-they've added your Gmail address on their Admin page.
+After that it updates itself: when a new version is ready, it says so, and
+installs it when you quit or click **Restart to Update** in the menu bar.
+
+**Signing in:** YT Feed opens on a welcome screen with the sync server filled in.
+Click **Sign in with Google**. It lets you in once the server's owner has added
+your Gmail address; until then it says you're waiting to be added.

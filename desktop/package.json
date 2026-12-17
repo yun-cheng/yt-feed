@@ -30,6 +30,8 @@
       "services.js",
       "player.js",
       "links.js",
+      "updates.js",
+      "update-key.pem",
       "status.html",
       "assets/tray*.png",
       "package.json"

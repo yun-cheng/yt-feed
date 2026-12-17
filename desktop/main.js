@@ -8,12 +8,13 @@
 // Closing the window keeps the app running in the menu bar, so the scans carry
 // on and the window comes back instantly; Quit stops everything.
 
-const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell, session } = require('electron')
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, nativeTheme, shell, session } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const services = require('./services')
 const player = require('./player')
 const links = require('./links')
+const updates = require('./updates')
 
 // Everything this app keeps, in one folder: ~/Library/Application Support/YT
 // Feed, or another when asked (a test run, a second profile). Inside it, data/
@@ -32,6 +33,8 @@ let ready = false        // the app's first page is up
 let pendingPath = null   // a ytfeed:// link that came before that
 let quitting = false
 let stopped = false
+let updater = null       // updates.createUpdater, in the packaged app
+let relaunchAfterQuit = false
 
 function appOrigin() {
   return running ? running.url : `http://localhost:${services.ports().app}`
@@ -122,14 +125,84 @@ function createTray() {
   icon.setTemplateImage(true)
   tray = new Tray(icon)
   tray.setToolTip('YT Feed')
+  buildTrayMenu()
+}
+
+/** The menu-bar menu; its update item follows the updater's state. */
+function buildTrayMenu() {
+  if (!tray) return
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open YT Feed', click: showWindow },
     { type: 'separator' },
+    ...updateMenuItems(),
     { label: 'Show Data Folder', click: () => void shell.openPath(HOME) },
     { label: 'Show Logs', click: () => void shell.openPath(services.layout(HOME).logs) },
     { type: 'separator' },
     { label: 'Quit YT Feed', accelerator: 'Command+Q', click: () => app.quit() },
   ]))
+}
+
+function restartToUpdate() {
+  relaunchAfterQuit = true
+  app.quit()
+}
+
+function updateMenuItems() {
+  if (!updater) return []
+  const s = updater.state
+  if (s.phase === 'ready') return [{ label: `Restart to Update to ${s.name}`, click: restartToUpdate }, { type: 'separator' }]
+  if (s.phase === 'available') {
+    return [{ label: `Download YT Feed ${s.name}…`, click: () => void shell.openExternal(updates.RELEASES) }, { type: 'separator' }]
+  }
+  if (s.phase === 'downloading') return [{ label: `Downloading YT Feed ${s.name}…`, enabled: false }, { type: 'separator' }]
+  return [{ label: 'Check for Updates…', enabled: s.phase !== 'checking', click: () => void checkForUpdates() }, { type: 'separator' }]
+}
+
+/** "Check for Updates…": the same check, with an answer either way. */
+async function checkForUpdates() {
+  const s = await updater.check()
+  if (s.phase === 'ready') return // the notification and the menu say so
+  if (s.phase === 'available') {
+    const { response } = await dialog.showMessageBox({
+      message: `YT Feed ${s.name} is out.`,
+      detail: 'This copy can\'t update itself where it is. Download the new one and drag it to Applications.',
+      buttons: ['Download', 'Later'],
+    })
+    if (response === 0) void shell.openExternal(updates.RELEASES)
+  } else if (s.phase === 'error') {
+    await dialog.showMessageBox({ type: 'warning', message: 'Couldn\'t check for updates.', detail: s.error })
+  } else {
+    await dialog.showMessageBox({ message: 'YT Feed is up to date.', detail: `You have version ${app.getVersion()}.` })
+  }
+}
+
+/** Only the packaged app updates itself, and only with the release key in it:
+ *  a copy run from the repository is updated with git. */
+function startUpdater() {
+  const keyFile = path.join(__dirname, 'update-key.pem')
+  if (!app.isPackaged || process.env.YTFEED_NO_UPDATES || !fs.existsSync(keyFile)) return
+  let told = null
+  updater = updates.createUpdater({
+    currentVersion: app.getVersion(),
+    exePath: app.getPath('exe'),
+    home: HOME,
+    publicKeyPem: fs.readFileSync(keyFile, 'utf8'),
+    feedUrl: process.env.YTFEED_UPDATE_FEED || updates.FEED,
+    onChange: (s) => {
+      buildTrayMenu()
+      if (s.phase === 'ready' && told !== s.name && Notification.isSupported()) {
+        told = s.name
+        const n = new Notification({
+          title: `YT Feed ${s.name} is ready`,
+          body: 'It installs when you quit. Click to restart now.',
+        })
+        n.on('click', restartToUpdate)
+        n.show()
+      }
+    },
+  })
+  buildTrayMenu()
+  updater.schedule()
 }
 
 /** Permissions the page asks for: the app's own pages get what they ask (it is
@@ -178,6 +251,7 @@ async function loadPlayerExtension(extensionDir) {
 async function start() {
   limitPermissions()
   createTray()
+  startUpdater()
   createWindow()
   await showStatus('Starting YT Feed…')
   try {
@@ -218,7 +292,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => { /* stay in the menu bar */ })
   app.on('before-quit', (e) => {
     quitting = true
-    if (stopped || !running) return
+    if (stopped || !running) {
+      // A staged update replaces the app once this process has gone.
+      updater?.installOnQuit({ relaunch: relaunchAfterQuit })
+      return
+    }
     // Stop the services first: a backend killed mid-write is how SQLite files
     // get hurt, and orphans would hold the ports against the next launch.
     e.preventDefault()

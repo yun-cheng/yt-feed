@@ -51,6 +51,33 @@ that day. Before it publishes, the workflow checks the app opens. The release
 gets `yt-feed-<day>.dmg`, the install steps in `.github/release-notes.md`, and
 the commits since the last release.
 
+## Updates
+
+The app updates itself from these releases (`updates.js`). Half a minute after
+it opens, and every six hours, it reads the newest release's `latest-mac.json`.
+If that's newer and signed with the release key, it downloads the zipped app
+beside it, checks it against the signed size and SHA-256 and with `codesign`,
+and says it's ready: a notification, and **Restart to Update** in the menu-bar
+menu. Otherwise it installs when you quit. The menu also has **Check for
+Updates…**. A copy that can't replace itself (still in the disk image, or in a
+folder you can't write to) offers the download instead.
+
+The release key is made once, by the repository's owner:
+
+```bash
+node desktop/scripts/update-key.mjs
+```
+
+That saves its private half as the `MAC_UPDATE_KEY` secret, straight through
+`gh secret set`, and its public half as `desktop/update-key.pem`, which is
+committed and built into the app. A release made without the secret has no
+`latest-mac.json`, and installed copies stay where they are. Replacing the key
+strands every installed copy: they trust only the key they were built with.
+
+Apple's own updater (Squirrel, behind `electron-updater`) only installs apps
+signed with a paid Developer ID, which this one isn't. An update the app
+downloads itself isn't quarantined, so it opens without **Open Anyway**.
+
 ## Installing it
 
 Download the `.dmg` from the
@@ -121,6 +148,11 @@ everything else works.
   unclaimed until someone presents the setup token it writes into its data
   folder. Nobody else can reach a backend on `127.0.0.1`, so the app presents
   the token itself, from inside the window, so the window is signed in too.
+- **Then the welcome screen**, until the app is connected to a sync server:
+  the address (this project's own server by default), **Sign in with Google**,
+  or a sync key for someone running their own. The server lets in only the
+  emails its owner added on the Admin page. Once connected it never shows
+  again. `SYNC_REQUIRED=0` skips it, as the smoke run does.
 - **Closing the window** keeps the app in the menu bar, so scans carry on and
   the window comes back at once. **Quit** stops both services first. A process a
   crashed run left behind is stopped on the next launch (its pid is in `run/`).
@@ -171,7 +203,8 @@ npm run smoke     # the real app, in a temp folder on port 47850, hidden and mut
 npm run smoke:packaged   # the same, against dist/mac-arm64/YT Feed.app (npm run dist first)
 ```
 
-The smoke run checks a first launch (opens on the feed, set up and signed in), a
+The smoke run checks a first launch (opens on the feed, set up and signed in;
+it skips the welcome screen), a
 watch page (plays with sound without a click, under the app's own bar with
 YouTube's overlays hidden, and the volume boost answers), that closing the
 window keeps it serving, that Quit stops both services, that a second launch

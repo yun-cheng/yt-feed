@@ -1,0 +1,222 @@
+// Updating the Mac app from its GitHub releases.
+//
+// Each release (.github/workflows/release.yml) carries the app as a zip and a
+// manifest, latest-mac.json, naming the version, the zip's address, size and
+// SHA-256, signed with an Ed25519 key only the workflow holds (the
+// MAC_UPDATE_KEY secret; scripts/update-key.mjs makes it). The app holds the
+// public half (update-key.pem) and checks the newest release's manifest:
+//
+//   1. the signature, so only a manifest the workflow signed counts;
+//   2. that its version is newer than this one;
+//   3. the zip it downloads, against the signed size and SHA-256;
+//   4. the app inside, with codesign, before it's staged.
+//
+// A staged update replaces the app when it quits: a small script waits for
+// this process to end, swaps the new app in and, for "Restart to Update",
+// opens it. A file this app downloads itself carries no quarantine flag, so
+// the new copy opens without macOS's "Open Anyway" step.
+//
+// Apple's own updater (Squirrel, behind electron-updater) installs only apps
+// signed with a paid Developer ID; this app is signed ad hoc, hence this.
+//
+// Nothing here imports Electron, so the tests can run it under plain Node.
+
+const { execFile, spawn } = require('node:child_process')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+const { Readable } = require('node:stream')
+const { pipeline } = require('node:stream/promises')
+const { promisify } = require('node:util')
+
+const run = promisify(execFile)
+
+const FEED = 'https://github.com/yun-cheng/yt-feed/releases/latest/download/latest-mac.json'
+const RELEASES = 'https://github.com/yun-cheng/yt-feed/releases/latest'
+const FIRST_CHECK_MS = 30 * 1000
+const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+
+/** Release versions are days: 2026.12.17, then 2026.12.17-2 (or .2) for a
+ *  second that day. Compared part by part as numbers; a longer one is newer
+ *  when the rest agree, so 2026.12.17-2 follows 2026.12.17 (semver would put
+ *  it before). Negative, zero or positive, like a sort comparator. */
+function compareVersions(a, b) {
+  const parts = (v) => String(v).split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0)
+  const x = parts(a)
+  const y = parts(b)
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if (i >= x.length) return -1
+    if (i >= y.length) return 1
+    if (x[i] !== y[i]) return x[i] - y[i]
+  }
+  return 0
+}
+
+/** What the signature covers: every field the app acts on, in a fixed order. */
+function payload(m) {
+  return JSON.stringify([m.name, m.version, m.url, m.size, m.sha256])
+}
+
+/** A manifest for the zip, signed with the private key (PEM). Run by the
+ *  release workflow, through scripts/sign-update.mjs. */
+function signManifest({ name, version, url, size, sha256 }, privateKeyPem) {
+  const m = { name, version, url, size, sha256 }
+  const signature = crypto.sign(null, Buffer.from(payload(m)), crypto.createPrivateKey(privateKeyPem))
+  return { ...m, signature: signature.toString('base64') }
+}
+
+/** Whether `m` is a manifest the workflow signed. Never throws. */
+function verifyManifest(m, publicKeyPem) {
+  try {
+    if (!m || typeof m !== 'object') return false
+    if (typeof m.name !== 'string' || typeof m.version !== 'string') return false
+    if (typeof m.url !== 'string' || !m.url.startsWith('https://')) return false
+    if (!Number.isSafeInteger(m.size) || m.size <= 0) return false
+    if (!/^[0-9a-f]{64}$/.test(m.sha256 || '')) return false
+    return crypto.verify(null, Buffer.from(payload(m)), crypto.createPublicKey(publicKeyPem),
+      Buffer.from(String(m.signature || ''), 'base64'))
+  } catch {
+    return false
+  }
+}
+
+/** The .app this executable belongs to, if an update could replace it; else
+ *  null. Not when macOS runs it from a read-only copy (App Translocation, for a
+ *  download not yet moved), from the disk image, or from a folder this user
+ *  can't write to: those get "download it" instead. */
+function installTarget(exePath, { writable = isWritable } = {}) {
+  const at = exePath.indexOf('.app/')
+  if (at < 0) return null
+  const app = exePath.slice(0, at + 4)
+  if (app.includes('/AppTranslocation/')) return null
+  if (!writable(app) || !writable(path.dirname(app))) return null
+  return app
+}
+
+function isWritable(p) {
+  try { fs.accessSync(p, fs.constants.W_OK); return true } catch { return false }
+}
+
+/** The script that swaps the staged app in once this process has quit. Paths
+ *  come in as arguments, never pasted into the script. The old app is kept
+ *  until the new one is in place, and put back if the move fails. */
+const SWAP_SCRIPT = `#!/bin/bash
+pid="$1"; staged="$2"; target="$3"; relaunch="$4"
+for _ in $(seq 1 600); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+old="$target.replaced-by-update"
+rm -rf "$old"
+if mv "$target" "$old"; then
+  if mv "$staged" "$target"; then
+    rm -rf "$old"
+  else
+    mv "$old" "$target"
+  fi
+fi
+xattr -dr com.apple.quarantine "$target" 2>/dev/null
+if [ "$relaunch" = "1" ]; then open "$target"; fi
+`
+
+/**
+ * The updater. `onChange(state)` hears every change of `state`:
+ *
+ *   { phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'available' | 'error',
+ *     name?, version?, error? }
+ *
+ * 'ready': staged, replaced on quit. 'available': newer, but this copy can't
+ * replace itself (see installTarget), so the user downloads it.
+ */
+function createUpdater({
+  currentVersion, exePath, home, publicKeyPem, feedUrl = FEED,
+  fetchImpl = fetch, onChange = () => {}, log = console.error, writable,
+}) {
+  const dir = path.join(home, 'updates')
+  const target = installTarget(exePath, { writable })
+  let state = { phase: 'idle' }
+  let staged = null   // the verified app, waiting in dir
+  let busy = null
+  let installed = false
+  let timers = []
+
+  const set = (next) => { state = next; onChange(state) }
+
+  async function download(m) {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(dir, { recursive: true })
+    const zip = path.join(dir, `yt-feed-${m.name}.zip`)
+    const res = await fetchImpl(m.url)
+    if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status}`)
+    const hash = crypto.createHash('sha256')
+    let size = 0
+    const counted = Readable.fromWeb(res.body)
+    counted.on('data', (chunk) => { hash.update(chunk); size += chunk.length })
+    await pipeline(counted, fs.createWriteStream(zip))
+    if (size !== m.size || hash.digest('hex') !== m.sha256) {
+      throw new Error('the download doesn\'t match the signed manifest')
+    }
+    const out = path.join(dir, 'unpacked')
+    await run('/usr/bin/ditto', ['-x', '-k', zip, out])
+    fs.rmSync(zip, { force: true })
+    const app = path.join(out, path.basename(target))
+    if (!fs.existsSync(path.join(app, 'Contents', 'Info.plist'))) throw new Error('the update has no app in it')
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+    return app
+  }
+
+  /** Look for a newer release, and stage it if this copy can replace itself.
+   *  Resolves to the state it ends in; never rejects. */
+  function check() {
+    if (busy) return busy
+    if (staged) return Promise.resolve(state)
+    busy = (async () => {
+      set({ phase: 'checking' })
+      try {
+        const res = await fetchImpl(feedUrl, { cache: 'no-store' })
+        // No manifest yet (a release made without the signing key): nothing to do.
+        if (res.status === 404) { set({ phase: 'idle' }); return state }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const m = await res.json()
+        if (!verifyManifest(m, publicKeyPem)) throw new Error('the update isn\'t signed by this app\'s release key')
+        if (compareVersions(m.version, currentVersion) <= 0) { set({ phase: 'idle' }); return state }
+        if (!target) { set({ phase: 'available', name: m.name, version: m.version }); return state }
+        set({ phase: 'downloading', name: m.name, version: m.version })
+        staged = await download(m)
+        set({ phase: 'ready', name: m.name, version: m.version })
+      } catch (e) {
+        log('update:', e)
+        set({ phase: 'error', error: String(e && e.message ? e.message : e) })
+      } finally {
+        busy = null
+      }
+      return state
+    })()
+    return busy
+  }
+
+  /** Swap the staged app in once this process exits; `relaunch` opens it
+   *  after. Called as the app quits. Once only; false if nothing's staged. */
+  function installOnQuit({ relaunch = false, pid = process.pid } = {}) {
+    if (!staged || !target || installed) return false
+    installed = true
+    const script = path.join(dir, 'swap.sh')
+    fs.writeFileSync(script, SWAP_SCRIPT, { mode: 0o755 })
+    spawn('/bin/bash', [script, String(pid), staged, target, relaunch ? '1' : '0'], {
+      detached: true, stdio: 'ignore',
+    }).unref()
+    return true
+  }
+
+  /** Check soon after launch, then every few hours. */
+  function schedule() {
+    timers.push(setTimeout(() => void check(), FIRST_CHECK_MS))
+    timers.push(setInterval(() => void check(), CHECK_EVERY_MS))
+    for (const t of timers) t.unref?.()
+  }
+
+  function stop() { for (const t of timers) clearTimeout(t); timers = [] }
+
+  return { check, installOnQuit, schedule, stop, get state() { return state }, canInstall: Boolean(target) }
+}
+
+module.exports = {
+  FEED, RELEASES, SWAP_SCRIPT, compareVersions, payload, signManifest, verifyManifest, installTarget, createUpdater,
+}
