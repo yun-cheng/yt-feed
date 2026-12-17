@@ -41,3 +41,12 @@ async def test_names_and_sizes_are_bounded(client):
     assert (await client.put("/api/prefs/Not A Name", json={"value": "x"})).status_code == 400
     assert (await client.put("/api/prefs/" + "a" * 61, json={"value": "x"})).status_code == 400
     assert (await client.put("/api/prefs/ytfeed:big", json={"value": "x" * 100_001})).status_code == 413
+
+
+async def test_two_windows_saving_one_setting_at_once_both_succeed(client):
+    import asyncio
+    results = await asyncio.gather(*[
+        client.put("/api/prefs/ytfeed:speed-badge", json={"value": str(i % 2)}) for i in range(8)
+    ])
+    assert all(r.status_code == 200 for r in results)
+    assert (await client.get("/api/prefs")).json()["ytfeed:speed-badge"] in ("0", "1")
