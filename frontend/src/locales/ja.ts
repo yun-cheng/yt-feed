@@ -729,4 +729,12 @@ export const ja: Record<string, string> = {
   'Try Again': 'もう一度',
   'YT Feed is up to date.': 'YT Feed は最新です。',
   'YT Feed {version}': 'YT Feed {version}',
+  'That timed out. Try again.': 'タイムアウトしました。もう一度お試しください。',
+  'Allow YouTube in your browser…': 'ブラウザで YouTube へのアクセスを許可してください…',
+  'Bringing in your subscriptions…': '登録チャンネルを取り込んでいます…',
+  'Connect YouTube': 'YouTube を連携',
+  '{n} subscriptions, {added} of them new.': '登録チャンネル {n} 件、うち新規 {added} 件。',
+  'Brings in the channels you subscribe to, and lets you import your playlists for the next hour. Google asks each time; nothing is kept. Press it again to pick up new subscriptions.': '登録しているチャンネルを取り込み、この後 1 時間は再生リストもインポートできます。毎回 Google が確認し、権限は保存されません。新しい登録を反映するにはもう一度押してください。',
+  'YouTube account': 'YouTube アカウント',
+  'Connect YouTube to list the playlists you made.': 'YouTube を連携すると、作成した再生リストが表示されます。',
 }

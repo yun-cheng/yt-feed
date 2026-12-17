@@ -39,7 +39,11 @@ def fake_items(*ids, **extra):
     ]
 
 
-def stub_api(monkeypatch, playlists=None, items=None, details=None):
+def stub_api(monkeypatch, playlists=None, items=None, details=None, connected=True):
+    monkeypatch.setattr(
+        youtube_api, "youtube_credentials_status",
+        lambda force=False: {"ok": True if connected else None, "reason": ""},
+    )
     monkeypatch.setattr(
         youtube_api, "fetch_my_playlists", lambda: playlists or []
     )
@@ -85,6 +89,14 @@ async def test_lists_the_accounts_youtube_playlists(client, monkeypatch):
     assert [r["title"] for r in rows] == ["Cooking"]
     # Nothing imported yet, so nothing is linked.
     assert rows[0]["linked_id"] is None
+
+
+async def test_without_youtube_the_list_asks_to_connect(client, monkeypatch):
+    # An empty list would read as "you have no playlists".
+    stub_api(monkeypatch, connected=False)
+    res = await client.get("/api/playlists/youtube")
+    assert res.status_code == 409
+    assert "Connect YouTube" in res.json()["detail"]
 
 
 async def test_an_imported_playlist_is_marked_linked(client, monkeypatch):

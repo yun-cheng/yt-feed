@@ -729,4 +729,12 @@ export const th: Record<string, string> = {
   'Try Again': 'ลองอีกครั้ง',
   'YT Feed is up to date.': 'YT Feed เป็นเวอร์ชันล่าสุดแล้ว',
   'YT Feed {version}': 'YT Feed {version}',
+  'That timed out. Try again.': 'หมดเวลา ลองอีกครั้ง',
+  'Allow YouTube in your browser…': 'อนุญาตให้เข้าถึง YouTube ในเบราว์เซอร์…',
+  'Bringing in your subscriptions…': 'กำลังนำช่องที่ติดตามเข้ามา…',
+  'Connect YouTube': 'เชื่อมต่อ YouTube',
+  '{n} subscriptions, {added} of them new.': 'ติดตาม {n} ช่อง ใหม่ {added} ช่อง',
+  'Brings in the channels you subscribe to, and lets you import your playlists for the next hour. Google asks each time; nothing is kept. Press it again to pick up new subscriptions.': 'นำช่องที่คุณติดตามเข้ามา และนำเข้าเพลย์ลิสต์ของคุณได้ภายในหนึ่งชั่วโมงถัดไป Google จะถามทุกครั้ง และไม่มีการเก็บสิทธิ์ไว้ กดอีกครั้งเพื่อรับช่องที่ติดตามใหม่',
+  'YouTube account': 'บัญชี YouTube',
+  'Connect YouTube to list the playlists you made.': 'เชื่อมต่อ YouTube เพื่อแสดงเพลย์ลิสต์ที่คุณสร้าง',
 }

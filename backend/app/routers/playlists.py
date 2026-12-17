@@ -481,6 +481,10 @@ async def list_youtube_playlists(
     """
     await _owner_only(db, user)
     loop = asyncio.get_event_loop()
+    # Without a token the list below would come back empty, which reads as
+    # "you have no playlists". 409 lets the dialog offer Connect YouTube.
+    if (await loop.run_in_executor(None, youtube_api.youtube_credentials_status))["ok"] is not True:
+        raise HTTPException(409, "Connect YouTube to list your playlists.")
     try:
         found = await loop.run_in_executor(None, youtube_api.fetch_my_playlists)
     except youtube_api.QuotaExceeded:

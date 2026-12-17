@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../lib/api'
 import { t } from '../lib/i18n'
+import ConnectYouTube from './ConnectYouTube'
 
 export type YouTubePlaylist = {
   youtube_id: string
@@ -46,6 +47,8 @@ export default function ImportPlaylistDialog({ onClose, onImported }: Props) {
   const [ref, setRef] = useState('')
   const [found, setFound] = useState<YouTubePlaylist | null>(null)
   const [looking, setLooking] = useState(false)
+  // No YouTube permission here: the list can't be read until there is.
+  const [needsYouTube, setNeedsYouTube] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const look = async () => {
@@ -71,25 +74,31 @@ export default function ImportPlaylistDialog({ onClose, onImported }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  useEffect(() => {
-    let alive = true
-    ;(async () => {
-      try {
-        const res = await apiFetch('/api/playlists/youtube')
-        if (!alive) return
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}))
-          setError(body.detail || t('Could not reach YouTube.'))
-          setLists([])
-          return
-        }
-        setLists(await res.json())
-      } catch {
-        if (alive) { setError(t('Could not reach the app.')); setLists([]) }
+  const alive = useRef(true)
+  const loadLists = useCallback(async () => {
+    setLists(null)
+    setNeedsYouTube(false)
+    try {
+      const res = await apiFetch('/api/playlists/youtube', { quiet: true })
+      if (!alive.current) return
+      if (res.status === 409) { setNeedsYouTube(true); setLists([]); return }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setError(body.detail || t('Could not reach YouTube.'))
+        setLists([])
+        return
       }
-    })()
-    return () => { alive = false }
+      setLists(await res.json())
+    } catch {
+      if (alive.current) { setError(t('Could not reach the app.')); setLists([]) }
+    }
   }, [])
+
+  useEffect(() => {
+    alive.current = true
+    void loadLists()
+    return () => { alive.current = false }
+  }, [loadLists])
 
   const bring = async (p: YouTubePlaylist) => {
     if (busy) return
@@ -186,6 +195,11 @@ export default function ImportPlaylistDialog({ onClose, onImported }: Props) {
         <div className="-mx-1 mt-2 min-h-0 flex-1 overflow-y-auto px-1">
           {lists === null ? (
             <p className="py-6 text-center text-xs text-shade-99">{t('Asking YouTube…')}</p>
+          ) : needsYouTube ? (
+            <div className="py-4 text-xs text-shade-99">
+              <p>{t('Connect YouTube to list the playlists you made.')}</p>
+              <ConnectYouTube compact onConnected={() => void loadLists()} />
+            </div>
           ) : lists.length === 0 ? (
             !error && <p className="py-6 text-center text-xs text-shade-99">{t('No playlists on that account.')}</p>
           ) : (

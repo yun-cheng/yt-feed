@@ -6,6 +6,7 @@ import SpeedsEditor from './SpeedsEditor'
 import ShortcutsEditor from './ShortcutsEditor'
 import SecretField, { type SecretView } from './SecretField'
 import SyncSignIn from './SyncSignIn'
+import ConnectYouTube from './ConnectYouTube'
 import { SETTINGS_SAVED } from '../lib/syncAdmin'
 import type { PageDefaultOverrides } from '../lib/pageDefaults'
 import { setCaptionDefaults } from '../lib/captionDefaults'
@@ -69,7 +70,7 @@ export const SETTINGS_NAVIGATED = 'ytfeed:settings-navigated'
 
 const sectionFromPath = () => window.location.pathname.match(/^\/settings\/([a-z-]+)/)?.[1] ?? ''
 
-type Section = { id: string; title: string; groups: string[]; people?: boolean; extension?: boolean }
+type Section = { id: string; title: string; groups: string[]; people?: boolean; extension?: boolean; youtube?: boolean }
 
 // The order of the first layer: your own preferences, then what's the owner's.
 const ORDER = ['Appearance', 'Language', 'Player', 'Pages', 'Library', 'Sync', 'Services']
@@ -85,6 +86,8 @@ function sectionsFor(groups: string[], owner: boolean): Section[] {
     id: g.toLowerCase().replace(/[^a-z]+/g, '-'), title: g, groups: [g],
     // The extension's key sits with the setting the extension is for.
     extension: g === 'Library',
+    // YouTube comes through the sync server, so it's offered beside it.
+    youtube: g === 'Sync',
   }))
   if (owner) list.push({ id: 'people', title: 'People', groups: [], people: true })
   return list
@@ -417,6 +420,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
 
       {section.people && <People bare />}
       {section.extension && <ExtensionKey />}
+      {section.youtube && <ConnectYouTube heading />}
     </div>
   )
 }

@@ -4,6 +4,7 @@ management of your own server's accounts."""
 
 import asyncio
 import hashlib
+import os
 import secrets
 import time
 
@@ -233,3 +234,120 @@ async def google_finish(body: Finish, request: Request, user: User | None = Depe
     await app_settings.put({"sync_key": got["key"]}, user.id if user else None)
     sync.wake()
     return {"pending": False, "name": got.get("name"), "email": got.get("email")}
+
+
+# ── Connect YouTube, through the sync server ──
+#
+# This Mac has no Google client of its own, so it asks the sync server's: the
+# server returns a Google page asking to read this person's YouTube account,
+# and, once they allow it, an access token good for an hour. It is lent to the
+# YouTube calls in memory (youtube_api.lend_token), never saved, and used at
+# once to bring in the subscriptions; the playlist importer can list theirs
+# until it runs out.
+
+_LINKS: dict[str, float] = {}  # link id -> started
+_BRINGING: dict = {"state": "idle"}
+
+_REFUSED = {
+    "no_youtube": "YouTube wasn’t ticked on Google’s page. Start again and leave it ticked.",
+    "cancelled": "Connecting YouTube was cancelled.",
+}
+
+
+async def _keyed(method: str, path: str) -> httpx.Response:
+    server = sync.configured()
+    if server is None:
+        raise HTTPException(400, "Sign in to a sync server first.")
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            return await c.request(method, f"{server[0]}{path}", headers={"Authorization": f"Bearer {server[1]}"})
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Couldn't reach the sync server: {type(e).__name__}") from None
+
+
+@router.post("/youtube/start")
+async def youtube_start(request: Request, user: User | None = Depends(auth.user_or_sole)):
+    """The Google page to open."""
+    from app.routers.setup import authorize_write
+
+    await authorize_write(request, user)
+    r = await _keyed("POST", "/v1/youtube/link")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code if r.status_code < 500 else 502, f"The sync server said: {_error(r)[:200]}")
+    now = time.time()
+    for k in [k for k, t in _LINKS.items() if now - t > _LOGIN_TTL]:
+        _LINKS.pop(k, None)
+    body = r.json()
+    _LINKS[body["link"]] = now
+    return {"link": body["link"], "url": body["url"]}
+
+
+@router.post("/youtube/finish")
+async def youtube_finish(body: Finish, request: Request, user: User | None = Depends(auth.user_or_sole)):
+    """`{pending: true}` until they've allowed it on Google's page. Then the
+    token is lent and the subscriptions start coming in: `/youtube/status`
+    says how that went."""
+    from app import youtube_api
+    from app.routers.setup import authorize_write
+
+    await authorize_write(request, user)
+    if body.login not in _LINKS:
+        raise HTTPException(404, "That expired. Start again.")
+    r = await _keyed("GET", f"/v1/youtube/link/{body.login}")
+    if r.status_code == 202:
+        return {"pending": True}
+    _LINKS.pop(body.login, None)
+    if r.status_code == 403:
+        reason = _error(r)
+        raise HTTPException(403, _REFUSED.get(reason, "Google didn’t connect YouTube. Try again."))
+    if r.status_code != 200:
+        raise HTTPException(502, _error(r)[:200])
+    got = r.json()
+    youtube_api.lend_token(got["token"], int(got.get("expires_in") or 0))
+    if user is not None and _BRINGING.get("state") != "importing":
+        _BRINGING.clear()
+        _BRINGING.update(state="importing")
+        asyncio.create_task(_bring_in_subscriptions(user.id))
+    return {"pending": False}
+
+
+@router.get("/youtube/status")
+async def youtube_status():
+    """How bringing in the subscriptions went, and whether the lent token is
+    still good (which is when the playlist importer can list theirs)."""
+    from app import youtube_api
+
+    from app.auth_google import TOKEN_PATH
+
+    lent = youtube_api.lent_token()
+    return {
+        **_BRINGING,
+        "connected_until": lent.expiry.isoformat() + "Z" if lent and lent.expiry else None,
+        # A copy that signed in to YouTube itself keeps its own token, which
+        # comes first; connecting through the server would change nothing.
+        "own_token": os.path.exists(TOKEN_PATH),
+        "sync": sync.configured() is not None,
+    }
+
+
+async def _bring_in_subscriptions(user_id: int, wait: float = 1800) -> None:
+    """The daily resync, now: it adds what they subscribe to (and stops
+    following the subscriptions they've dropped). A scan underway holds the
+    same guard, so this waits its turn."""
+    from app import main
+
+    out: dict = {}
+    give_up = time.monotonic() + wait
+    try:
+        while main._refreshing and time.monotonic() < give_up:
+            await asyncio.sleep(2)
+        await main._run_resync(user_id, out)
+    finally:
+        if "aborted" in out:
+            state = {"state": "failed", "error": f"This would stop following {out['aborted']} channels, so nothing was changed."}
+        elif "error" in out or "live_subscriptions" not in out:
+            state = {"state": "failed", "error": out.get("error") or "YouTube didn’t answer. Try again."}
+        else:
+            state = {"state": "done", "subscriptions": out.get("live_subscriptions", 0), "added": out.get("added_channels", 0)}
+        _BRINGING.clear()
+        _BRINGING.update(state)

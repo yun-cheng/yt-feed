@@ -729,4 +729,12 @@ export const ko: Record<string, string> = {
   'Try Again': '다시 시도',
   'YT Feed is up to date.': 'YT Feed가 최신 버전입니다.',
   'YT Feed {version}': 'YT Feed {version}',
+  'That timed out. Try again.': '시간이 초과되었습니다. 다시 시도하세요.',
+  'Allow YouTube in your browser…': '브라우저에서 YouTube 접근을 허용하세요…',
+  'Bringing in your subscriptions…': '구독 채널을 가져오는 중…',
+  'Connect YouTube': 'YouTube 연결',
+  '{n} subscriptions, {added} of them new.': '구독 {n}개, 그중 {added}개가 새로 추가됨.',
+  'Brings in the channels you subscribe to, and lets you import your playlists for the next hour. Google asks each time; nothing is kept. Press it again to pick up new subscriptions.': '구독 중인 채널을 가져오고, 앞으로 1시간 동안 재생목록을 가져올 수 있습니다. 매번 Google이 묻고 권한은 저장되지 않습니다. 새 구독을 반영하려면 다시 누르세요.',
+  'YouTube account': 'YouTube 계정',
+  'Connect YouTube to list the playlists you made.': 'YouTube를 연결하면 직접 만든 재생목록이 표시됩니다.',
 }

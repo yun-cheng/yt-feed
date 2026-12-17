@@ -442,7 +442,7 @@ async function googleCallback(env, url) {
   const state = url.searchParams.get('state') || ''
   const login = state && await db.prepare('SELECT id FROM logins WHERE state = ? AND created_at >= ?')
     .bind(state, Date.now() - LOGIN_TTL).first()
-  if (!login) return page('That sign-in expired', 'Go back to YT Feed and press Sign in with Google again.', 400)
+  if (!login) return youtubeCallback(env, url, state)
   if (url.searchParams.get('error') || !url.searchParams.get('code')) {
     await db.prepare('UPDATE logins SET refused = 1 WHERE id = ?').bind(login.id).run()
     return page('Not signed in', 'Google sign-in was cancelled. You can close this tab.', 400)
@@ -491,6 +491,82 @@ async function googleFinish(request, env) {
     db.prepare('DELETE FROM logins WHERE id = ?').bind(row.id),
   ])
   return json({ key, name: acct?.name || row.email, email: row.email })
+}
+
+// ── Connect YouTube ──
+//
+// A Mac reads its person's own subscriptions and playlists with their own
+// permission, asked for through this server's Google client: Macs carry no
+// Google client of their own. The Mac starts it with its sync key, Google
+// sends the browser back to the same callback as signing in, and the access
+// token waits for that account's Mac to collect it, once. It lasts an hour and
+// can't be renewed: no refresh token is asked for, so nothing here can read
+// anyone's YouTube account after that hour.
+
+const YOUTUBE_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly'
+
+async function youtubeLinkBegin(env, url, acct) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    return json({ error: 'Google sign-in isn\'t set up on this sync server' }, 503)
+  }
+  const db = env.DB
+  await db.prepare('DELETE FROM youtube_links WHERE created_at < ?').bind(Date.now() - LOGIN_TTL).run()
+  const link = crypto.randomUUID()
+  const state = newKey().slice(4)
+  await db.prepare('INSERT INTO youtube_links (id, state, account, created_at) VALUES (?, ?, ?, ?)')
+    .bind(link, state, acct.id, Date.now()).run()
+  const q = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID, redirect_uri: callbackUrl(url), response_type: 'code',
+    scope: YOUTUBE_SCOPE, state, access_type: 'online', prompt: 'select_account consent',
+  })
+  return json({ link, url: `${GOOGLE_AUTH}?${q}` })
+}
+
+async function youtubeCallback(env, url, state) {
+  const db = env.DB
+  const link = state && await db.prepare('SELECT id FROM youtube_links WHERE state = ? AND created_at >= ?')
+    .bind(state, Date.now() - LOGIN_TTL).first()
+  if (!link) return page('That sign-in expired', 'Go back to YT Feed and start again.', 400)
+  const refuse = async (why, title, text) => {
+    await db.prepare('UPDATE youtube_links SET refused = ? WHERE id = ?').bind(why, link.id).run()
+    return page(title, text, 400)
+  }
+  if (url.searchParams.get('error') || !url.searchParams.get('code')) {
+    return refuse('cancelled', 'Not connected', 'Connecting YouTube was cancelled. You can close this tab.')
+  }
+  const res = await fetch(GOOGLE_TOKEN, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code: url.searchParams.get('code'), client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: callbackUrl(url), grant_type: 'authorization_code',
+    }),
+  })
+  const got = res.ok ? await res.json() : {}
+  if (!got.access_token) {
+    return refuse('failed', 'Couldn\'t connect', 'Google didn\'t answer as expected. Try again from YT Feed.')
+  }
+  // Google lets people untick what an app asks for.
+  if (!String(got.scope || '').split(' ').includes(YOUTUBE_SCOPE)) {
+    return refuse('no_youtube', 'YouTube wasn\'t ticked',
+      'YT Feed needs to see your YouTube account to bring in your subscriptions and playlists. Start again from YT Feed and leave that box ticked.')
+  }
+  const lasts = Math.min(Number(got.expires_in) || 3600, 3600)
+  await db.prepare('UPDATE youtube_links SET token = ?, expires_at = ? WHERE id = ?')
+    .bind(got.access_token, Date.now() + lasts * 1000, link.id).run()
+  return page('YouTube connected', 'Go back to YT Feed: your subscriptions are on their way. You can close this tab.')
+}
+
+async function youtubeLinkFinish(env, url, acct) {
+  const db = env.DB
+  const id = url.pathname.split('/')[4] || ''
+  const row = await db.prepare('SELECT * FROM youtube_links WHERE id = ? AND account = ? AND created_at >= ?')
+    .bind(id, acct.id, Date.now() - LOGIN_TTL).first()
+  if (!row) return json({ error: 'no such connection, or it expired' }, 404)
+  if (!row.token && !row.refused) return json({ pending: true }, 202)
+  await db.prepare('DELETE FROM youtube_links WHERE id = ?').bind(row.id).run()
+  if (row.refused) return json({ error: row.refused }, 403)
+  return json({ token: row.token, expires_in: Math.max(0, Math.floor((row.expires_at - Date.now()) / 1000)) })
 }
 
 /** The change as stored, or a reason it can't be. */
@@ -571,12 +647,15 @@ export default {
       return admin(request, env, url)
     }
     const isPacks = url.pathname.startsWith('/v1/packs/')
-    if (!isPacks && !['POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions', 'GET /v1/youtube/videos'].includes(route)) {
+    const isLink = /^\/v1\/youtube\/link\/[^/]+$/.test(url.pathname) && request.method === 'GET'
+    if (!isPacks && !isLink && !['POST /v1/youtube/link', 'POST /v1/push', 'GET /v1/pull', 'GET /v1/me', 'POST /v1/ai/chat/completions', 'GET /v1/youtube/videos'].includes(route)) {
       return json({ error: 'not found' }, 404)
     }
     const acct = await account(request, env.DB)
     if (!acct) return json({ error: 'unknown sync key' }, 401)
     if (isPacks) return packs(request, env, url, acct)
+    if (route === 'POST /v1/youtube/link') return youtubeLinkBegin(env, url, acct)
+    if (isLink) return youtubeLinkFinish(env, url, acct)
     if (route === 'GET /v1/me') {
       return json({
         account: acct.id, name: acct.name, ai: await aiStanding(env.DB, acct.id, env), youtube: !!env.YOUTUBE_API_KEY,

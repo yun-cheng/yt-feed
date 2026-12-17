@@ -15,6 +15,16 @@ instead of only the recent videos a scan sees, and a Mac holding more of a
 channel's videos than its pack sends a new one, once a day. About 160 channels
 with 186,000 videos come to 13 MB.
 
+**Connect YouTube.** A Mac reads its person's own subscriptions and playlists
+through the server's Google client (the one friends sign in with), asking
+for `youtube.readonly` only. The access token comes back through the same
+callback, waits in `youtube_links` until that account's Mac collects it, and
+is deleted then. It lasts an hour and no refresh token is asked for. In the
+Google Cloud console, the YouTube Data API v3 must be enabled in the client's
+project. Until Google verifies the app, it shows an "unverified app" page,
+and while the app's publishing status is Testing, only its test users (up to
+100, listed on the OAuth consent screen) can connect.
+
 It's a Cloudflare Worker with a D1 database, which the free plan covers many
 times over (two Macs make about 9,000 requests a day; the limit is 100,000).
 One deployment serves anyone you make an account for, each with their own

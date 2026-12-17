@@ -90,3 +90,17 @@ CREATE TABLE IF NOT EXISTS pack_parts (
   data BLOB NOT NULL,
   PRIMARY KEY (channel_id, part)
 );
+
+-- A Mac connecting its person's YouTube account (Connect YouTube). The same
+-- Google page and callback as signing in, asking instead to read YouTube; the
+-- one-hour access token Google sends back waits here until that account's Mac
+-- collects it, then is deleted. No refresh token is asked for or kept.
+CREATE TABLE IF NOT EXISTS youtube_links (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL UNIQUE,
+  account TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  token TEXT,
+  expires_at INTEGER,
+  refused TEXT
+);

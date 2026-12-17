@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -90,8 +90,29 @@ def _save_creds(path: str, creds: Credentials) -> None:
         }, f)
 
 
+# A YouTube permission collected through the sync server (Connect YouTube):
+# an access token with no refresh token, good for an hour. Kept in memory only,
+# never written to the token file, so when it runs out everything goes back to
+# how it was: the sync server's key for counts, and nothing of the account.
+_lent: Credentials | None = None
+
+
+def lend_token(token: str, expires_in: int) -> None:
+    global _lent, _cred_check
+    expiry = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=max(0, expires_in))
+    _lent = Credentials(token=token, expiry=expiry)
+    _cred_check = None
+
+
+def lent_token() -> Credentials | None:
+    """The lent token while it lasts (google-auth counts it expired a little
+    early, so a call never starts on one about to end)."""
+    return _lent if _lent is not None and not _lent.expired else None
+
+
 def _get_creds() -> Credentials:
-    """Return usable credentials from the first token file that works."""
+    """Return usable credentials from the first token file that works, else
+    the lent token."""
     last_err: Exception | None = None
     for path in _TOKEN_PATHS:
         try:
@@ -106,6 +127,9 @@ def _get_creds() -> Credentials:
             return creds
         except Exception as e:  # revoked/expired refresh token — try the next file
             last_err = e
+    lent = lent_token()
+    if lent is not None:
+        return lent
     raise last_err or FileNotFoundError("no usable YouTube token found")
 
 

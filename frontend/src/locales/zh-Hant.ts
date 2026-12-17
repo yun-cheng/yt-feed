@@ -730,4 +730,12 @@ export const zhHant: Record<string, string> = {
   'Try Again': '再試一次',
   'YT Feed is up to date.': 'YT Feed 已是最新版本。',
   'YT Feed {version}': 'YT Feed {version}',
+  'That timed out. Try again.': '逾時了，請再試一次。',
+  'Allow YouTube in your browser…': '請在瀏覽器中允許存取 YouTube…',
+  'Bringing in your subscriptions…': '正在匯入你的訂閱…',
+  'Connect YouTube': '連結 YouTube',
+  '{n} subscriptions, {added} of them new.': '共 {n} 個訂閱，其中 {added} 個是新的。',
+  'Brings in the channels you subscribe to, and lets you import your playlists for the next hour. Google asks each time; nothing is kept. Press it again to pick up new subscriptions.': '匯入你訂閱的頻道，並在接下來一小時內可匯入你的播放清單。每次都會由 Google 詢問，不會保留任何權限。想取得新的訂閱時再按一次即可。',
+  'YouTube account': 'YouTube 帳戶',
+  'Connect YouTube to list the playlists you made.': '連結 YouTube 以列出你建立的播放清單。',
 }

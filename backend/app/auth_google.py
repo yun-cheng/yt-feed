@@ -133,12 +133,17 @@ def _get_token() -> Credentials | None:
 
     Re-authenticating writes the wider scopes into the file, which is the only
     thing that should ever widen them.
+
+    Without a file, the token lent through the sync server (Connect YouTube),
+    while it lasts.
     """
     try:
         with open(TOKEN_PATH) as f:
             return Credentials.from_authorized_user_info(json.load(f))
     except (FileNotFoundError, ValueError):
-        return None
+        from app.youtube_api import lent_token
+
+        return lent_token()
 
 
 def _save_token(creds: Credentials):

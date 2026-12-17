@@ -729,4 +729,12 @@ export const vi: Record<string, string> = {
   'Try Again': 'Thử lại',
   'YT Feed is up to date.': 'YT Feed đã là bản mới nhất.',
   'YT Feed {version}': 'YT Feed {version}',
+  'That timed out. Try again.': 'Đã hết thời gian. Hãy thử lại.',
+  'Allow YouTube in your browser…': 'Hãy cho phép truy cập YouTube trong trình duyệt…',
+  'Bringing in your subscriptions…': 'Đang đưa các kênh đã đăng ký vào…',
+  'Connect YouTube': 'Kết nối YouTube',
+  '{n} subscriptions, {added} of them new.': '{n} kênh đã đăng ký, {added} kênh mới.',
+  'Brings in the channels you subscribe to, and lets you import your playlists for the next hour. Google asks each time; nothing is kept. Press it again to pick up new subscriptions.': 'Đưa vào các kênh bạn đăng ký và cho phép nhập danh sách phát của bạn trong một giờ tới. Google sẽ hỏi mỗi lần; không lưu quyền nào. Nhấn lại để lấy các kênh mới đăng ký.',
+  'YouTube account': 'Tài khoản YouTube',
+  'Connect YouTube to list the playlists you made.': 'Kết nối YouTube để liệt kê các danh sách phát bạn đã tạo.',
 }

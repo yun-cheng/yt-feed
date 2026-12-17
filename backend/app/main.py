@@ -157,11 +157,12 @@ async def _resync_loop():
             await asyncio.sleep(RESYNC_RETRY_SECONDS)
 
 
-async def _run_resync(user_id: int) -> bool:
+async def _run_resync(user_id: int, out: dict | None = None) -> bool:
     """Reconcile one person's channels against their live YouTube subscriptions.
 
     Never raises: this runs unattended, and a dead token or an API hiccup must
-    not take the scheduler task down with it.
+    not take the scheduler task down with it. `out`, when given, gets the
+    result, or `aborted` (how many it would have removed) or `error`.
     """
     global _refreshing
     from app.auth_google import _get_token
@@ -192,6 +193,8 @@ async def _run_resync(user_id: int) -> bool:
             # delete a year of videos per channel, irreversibly. Bail loudly and
             # let the manual endpoint (which has ?dry_run=true) settle it.
             if len(doomed) > RESYNC_MAX_PRUNE:
+                if out is not None:
+                    out["aborted"] = len(doomed)
                 print(
                     f"[resync] ABORTED — would prune {len(doomed)} channels "
                     f"(limit {RESYNC_MAX_PRUNE}): "
@@ -201,6 +204,8 @@ async def _run_resync(user_id: int) -> bool:
                 return False
 
             result = await resync_subscriptions(dry_run=False, user=user, db=session)
+        if out is not None:
+            out.update(result)
         print(
             f"[resync] user {user_id}: {result.get('live_subscriptions')} live subs — "
             f"+{result.get('added_channels')} added, "
@@ -209,6 +214,8 @@ async def _run_resync(user_id: int) -> bool:
         )
         return True
     except Exception as e:  # noqa: BLE001 — unattended job; log and retry later
+        if out is not None:
+            out["error"] = str(getattr(e, "detail", "") or e)[:300]
         print(f"[resync] failed: {e}")
         return False
     finally:
