@@ -46,6 +46,10 @@ from app.config import settings
 # How often a Mac pushes what changed here and pulls what changed elsewhere.
 # Each tick is two small requests when nothing changed.
 INTERVAL_SECONDS = 20
+# The server refuses a push holding a row over 1MB (sync/src/worker.js), and
+# would go on refusing it. A row that big (a transcript of a six-hour stream)
+# stays on this Mac instead.
+MAX_ROW_BYTES = 900_000
 PUSH_BATCH = 200
 PULL_PAGE = 500
 TIMEOUT = 20.0
@@ -73,6 +77,19 @@ class Table:
     local: tuple[str, ...] = ()
     # The unique constraint to upsert on, when it isn't the key's own columns.
     conflict: tuple[str, ...] = ()
+    # Only rows with this column at this value travel: (column, value).
+    only: tuple[str, str] | None = None
+
+    def sends(self, row) -> bool:
+        return self.only is None or row[self.only[0]] == self.only[1]
+
+    def only_sql(self, row: str) -> str:
+        """The same test in SQL, for a trigger (`row` is NEW) or a query."""
+        if self.only is None:
+            return "1"
+        column, value = self.only
+        return f"{row}.\"{column}\" = '{value}'"
+
 
 
 # Parents before children: a pull applies a page in this order.
@@ -85,6 +102,9 @@ TABLES: tuple[Table, ...] = (
         "video_label_version", "label_stop_words", "source")),
     Table("imported_videos", key=("youtube_id",), user=False),
     Table("caption_translations", key=("video_id", "src_lang", "target_lang"), user=False),
+    # Transcripts made on a Mac (Whisper), once finished: made again elsewhere,
+    # they'd cost that Mac the same minutes of work.
+    Table("generated_captions", key=("video_id", "model"), user=False, only=("status", "done")),
     Table("playlists", numbered=True, identity=("created_at", "name", "youtube_id")),
     Table("playlist_items", user=False, numbered=True,
           identity=("playlist_id", "youtube_id", "added_at"), refs={"playlist_id": "playlists"}),
@@ -199,10 +219,10 @@ def install(conn: sqlite3.Connection) -> None:
             DROP TRIGGER IF EXISTS sync_{t.name}_ins;
             DROP TRIGGER IF EXISTS sync_{t.name}_upd;
             DROP TRIGGER IF EXISTS sync_{t.name}_del;
-            CREATE TRIGGER sync_{t.name}_ins AFTER INSERT ON "{t.name}" WHEN {quiet} BEGIN
+            CREATE TRIGGER sync_{t.name}_ins AFTER INSERT ON "{t.name}" WHEN {quiet} AND {t.only_sql("NEW")} BEGIN
                 {record.format(tbl=t.name, key=new_key, now=NOW_MS, deleted=0)}
             END;
-            CREATE TRIGGER sync_{t.name}_upd AFTER UPDATE{of} ON "{t.name}" WHEN {quiet} BEGIN
+            CREATE TRIGGER sync_{t.name}_upd AFTER UPDATE{of} ON "{t.name}" WHEN {quiet} AND {t.only_sql("NEW")} BEGIN
                 INSERT INTO sync_outbox (tbl, k, changed_at, deleted)
                     SELECT '{t.name}', {old_key}, {NOW_MS}, 1 WHERE {old_key} IS NOT {new_key}
                     ON CONFLICT (tbl, k) DO UPDATE SET changed_at = excluded.changed_at, deleted = 1;
@@ -238,29 +258,46 @@ def owner_id(conn) -> int | None:
     return row["id"] if row else None
 
 
+# Tables that began to travel after the first Macs had sent everything. A Mac
+# whose snapshot predates one ("snapshot" = "1") still sends that one's rows.
+ADDED_LATER = {"generated_captions"}
+
+
+def _snapshotted(conn) -> set[str]:
+    done = _state(conn, "snapshot")
+    if done == "1":
+        return {t.name for t in TABLES} - ADDED_LATER
+    try:
+        return set(json.loads(done)) if done else set()
+    except ValueError:
+        return set()
+
+
 def snapshot(conn: sqlite3.Connection) -> None:
-    """Put every row already here into the outbox, once, when sync is first
-    turned on. Each is dated by its own timestamps where it has them, else as
-    old as can be: a row the server holds a newer version of keeps that one."""
-    if _state(conn, "snapshot"):
+    """Put every row already here into the outbox, once for each table: when
+    sync is first turned on, and when a table begins to travel. Each is dated by
+    its own timestamps where it has them, else as old as can be: a row the
+    server holds a newer version of keeps that one."""
+    done = _snapshotted(conn)
+    # A table this database doesn't have yet waits for the round after it does.
+    todo = [t for t in TABLES if t.name not in done and _columns(conn, t.name)]
+    if not todo:
         return
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for t in TABLES:
+        for t in todo:
             cols = _columns(conn, t.name)
-            if not cols:
-                continue
             stamps = [f'"{c}"' for c in ("updated_at", "edited_at", "created_at", "added_at") if c in cols]
             stamp = stamps[0] if len(stamps) == 1 else f"COALESCE({', '.join(stamps)})"
             when = (f"COALESCE(CAST((julianday({stamp}) - 2440587.5) * 86400000 AS INTEGER), 1)"
                     if stamps else "1")
             table = f'"{t.name}"'
-            # `WHERE true`: SQLite needs one to tell the upsert from a join.
+            # A WHERE, even `WHERE 1`: SQLite needs one to tell the upsert from a join.
             conn.execute(
                 f"INSERT INTO sync_outbox (tbl, k, changed_at, deleted) "
-                f"SELECT '{t.name}', {_key_sql(t, table)}, {when}, 0 FROM {table} WHERE true "
+                f"SELECT '{t.name}', {_key_sql(t, table)}, {when}, 0 FROM {table} WHERE {t.only_sql(table)} "
                 f"ON CONFLICT (tbl, k) DO NOTHING")
-        _set_state(conn, "snapshot", "1")
+        _set_state(conn, "snapshot", json.dumps(sorted(done | {t.name for t in todo})))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -334,9 +371,20 @@ def _outgoing(conn, t: Table, k: str, deleted: bool, owner: int | None) -> dict[
     row = None if deleted else conn.execute(f'SELECT * FROM "{t.name}" WHERE {where}', params).fetchone()
     if row is None:
         return {"key": k, "deleted": True}
+    if not t.sends(row):
+        return None
     keep = t.columns or tuple(row.keys())
     data = {c: row[c] for c in keep if c in row.keys() and c != "user_id" and c not in t.local}
     return {"key": k, "deleted": False, "data": data}
+
+
+def _fits(out: dict[str, Any]) -> bool:
+    """Whether the server will take this row. One it won't is kept here."""
+    size = len(json.dumps(out.get("data"), default=str).encode())
+    if size <= MAX_ROW_BYTES:
+        return True
+    print(f"[sync] kept on this Mac, too large to sync ({size // 1000} KB): {out['key'][:80]}", flush=True)
+    return False
 
 
 def push_once(conn, client: httpx.Client) -> int:
@@ -354,7 +402,7 @@ def push_once(conn, client: httpx.Client) -> int:
             t = BY_NAME.get(e["tbl"])
             out = _outgoing(conn, t, e["k"], bool(e["deleted"]), owner) if t else None
             sent.append(e)
-            if out is not None:
+            if out is not None and _fits(out):
                 changes.append({"tbl": e["tbl"], "updated_at": e["changed_at"], **out})
         conn.execute("COMMIT")
     except Exception:
@@ -470,8 +518,24 @@ def _apply_page(conn, changes: list[dict[str, Any]], owner: int | None) -> int:
     return applied
 
 
+def _catch_up_new_tables(conn) -> None:
+    """A Mac whose app now syncs a table it didn't takes everything from the
+    start, once: an older version passed that table's rows by, and moved its
+    place in the server's list past them."""
+    raw = _state(conn, "tables")
+    try:
+        known = set(json.loads(raw)) if raw else {t.name for t in TABLES} - ADDED_LATER
+    except ValueError:
+        known = set()
+    if set(BY_NAME) - known:
+        _set_state(conn, "cursor", "0")
+    if set(BY_NAME) != known:
+        _set_state(conn, "tables", json.dumps(sorted(BY_NAME)))
+
+
 def pull_once(conn, client: httpx.Client) -> tuple[int, bool]:
     """Take one page from the server. Returns (changes applied, more waiting)."""
+    _catch_up_new_tables(conn)
     since = int(_state(conn, "cursor", "0"))
     res = client.get("/v1/pull", params={"since": since, "limit": PULL_PAGE})
     res.raise_for_status()

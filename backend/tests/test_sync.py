@@ -29,7 +29,11 @@ class Server:
             return httpx.Response(200, json={"account": "a", "name": "Me", "ai": {"allowed": False}})
         if request.url.path == "/v1/push":
             accepted = 0
-            for c in json.loads(request.content)["changes"]:
+            changes = json.loads(request.content)["changes"]
+            # As the Worker: one row over 1MB and the whole push is refused.
+            if any(len(json.dumps(c.get("data")).encode()) > 1_000_000 for c in changes):
+                return httpx.Response(400, json={"error": "a row is too large"})
+            for c in changes:
                 old = self.rows.get((c["tbl"], c["key"]))
                 if old and old["updated_at"] >= c["updated_at"]:
                     continue
@@ -284,3 +288,76 @@ def test_subscriptions_from_another_mac_start_a_scan(macs, monkeypatch):
     sync._scan_new_channels()
     sync._scan_new_channels()
     assert scans == [1]  # once, for that round
+
+
+def transcript(mac, vid, status, cues="[]"):
+    mac.run("INSERT OR REPLACE INTO generated_captions (video_id, model, lang, cues, covered, duration, status, error) "
+            "VALUES (?, 'whisper', 'zh', ?, 10, 10, ?, '')", vid, cues, status)
+
+
+def transcripts(mac):
+    return mac.rows("SELECT video_id, status, cues FROM generated_captions ORDER BY video_id")
+
+
+def test_a_finished_transcript_reaches_the_other_mac_and_one_being_made_waits(macs):
+    """Made again on the other Mac, it would cost that Mac the same minutes."""
+    a, b, server = macs
+    transcript(a, "vid00000001", "done", '[{"start":0,"text":"你好"}]')
+    transcript(a, "vid00000002", "running")
+    transcript(a, "vid00000003", "error")
+    both(a, b, server)
+    assert transcripts(b) == [{"video_id": "vid00000001", "status": "done", "cues": '[{"start":0,"text":"你好"}]'}]
+    a.run("UPDATE generated_captions SET status = 'done', cues = '[1]' WHERE video_id = 'vid00000002'")
+    both(a, b, server)
+    assert [t["video_id"] for t in transcripts(b)] == ["vid00000001", "vid00000002"]
+
+
+def test_transcripts_made_before_they_synced_still_go(macs):
+    """A Mac that sent everything before transcripts traveled sends those it
+    already has, and nothing it had sent already."""
+    a, b, server = macs
+    # Before: a Watch Later entry, sent long ago, and a transcript that didn't travel.
+    sync.uninstall(a.conn)
+    a.run("INSERT INTO watch_later (user_id, youtube_id, title) VALUES (1, 'vid00000009', 'T')")
+    transcript(a, "vid00000001", "done")
+    a.run("DELETE FROM sync_outbox")
+    sync._set_state(a.conn, "snapshot", "1")
+    sync.install(a.conn)
+    a.round(server)
+    assert {tbl for tbl, _ in server.rows} == {"generated_captions"}
+    assert json.loads(sync._state(a.conn, "snapshot")) == sorted(t.name for t in sync.TABLES)
+    b.round(server)
+    assert [t["video_id"] for t in transcripts(b)] == ["vid00000001"]
+
+
+def test_a_row_too_large_for_the_server_stays_and_the_rest_go(macs):
+    """The server refuses a push holding a row over 1MB, and would go on
+    refusing it: everything after would never sync."""
+    a, b, server = macs
+    huge = json.dumps([{"start": i, "text": "字" * 40} for i in range(9000)])
+    assert len(huge.encode()) > sync.MAX_ROW_BYTES
+    transcript(a, "vid00000001", "done", huge)
+    transcript(a, "vid00000002", "done")
+    a.run("INSERT INTO watch_later (user_id, youtube_id, title) VALUES (1, 'vid00000009', 'T')")
+    both(a, b, server)
+    assert [t["video_id"] for t in transcripts(b)] == ["vid00000002"]
+    assert b.rows("SELECT youtube_id FROM watch_later") == [{"youtube_id": "vid00000009"}]
+
+
+def test_a_mac_whose_app_learns_a_table_takes_its_rows_from_before(macs, monkeypatch):
+    """The older app skipped the transcripts other Macs sent, and moved on past
+    them. Updated, it goes back for them."""
+    a, b, server = macs
+    transcript(a, "vid00000001", "done")
+    a.round(server)
+    # b, as the version before transcripts traveled.
+    older = {k: v for k, v in sync.BY_NAME.items() if k != "generated_captions"}
+    monkeypatch.setattr(sync, "BY_NAME", older)
+    b.round(server)
+    assert transcripts(b) == []
+    b.run("DELETE FROM sync_state WHERE name = 'tables'")   # older versions kept no list
+    monkeypatch.undo()
+    b.round(server)
+    assert [t["video_id"] for t in transcripts(b)] == ["vid00000001"]
+    # Once: the next round starts from where this one left off.
+    assert json.loads(sync._state(b.conn, "tables")) == sorted(sync.BY_NAME)

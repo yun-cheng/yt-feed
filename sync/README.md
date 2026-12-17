@@ -2,8 +2,9 @@
 
 Keeps your own YT Feed data the same on each of your Macs: channels and their
 groups and tags, watch history and positions, Watch Later, playlists, bookmarks,
-notes, loops, presets, settings, imported videos, Ask answers (summaries
-included) and caption translations. The feed itself (every video of every
+notes, loops, presets, settings (window settings like captions, danmaku and
+volume included), imported videos, Ask answers (summaries included), caption
+translations and finished Whisper transcripts. The feed itself (every video of every
 channel) and the search index stay out: each Mac scans YouTube on its own and
 keeps working offline.
 
