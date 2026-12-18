@@ -439,7 +439,7 @@ function closeTab(frame, tab) {
 
 /** Move a tab, page and all, to `to` at `index`, shown there. A window left
  *  with no tabs closes, quietly: nothing was closed, only moved. */
-function moveTab(tab, from, to, index, { activate = true } = {}) {
+function moveTab(tab, from, to, index, { activate = true, focus = true, keepEmpty = false } = {}) {
   if (from === to) {
     const fromIndex = from.tabs.indexOf(tab)
     const at = tabsLib.moveTarget(fromIndex, index, from.tabs.length)
@@ -458,33 +458,225 @@ function moveTab(tab, from, to, index, { activate = true } = {}) {
   if (activate || !to.active) selectTab(to, tab)
   else { keepOverviewOnTop(to); sendState(to) }
   const overviewWasHere = from.overviewShown
-  if (from.tabs.length === 0) from.win.destroy()
-  if (!to.win.isVisible() && !process.env.YTFEED_HIDDEN) to.win.show()
-  if (activate && !process.env.YTFEED_HIDDEN) to.win.focus()
+  if (from.tabs.length === 0 && !keepEmpty) from.win.destroy()
+  if (!to.win.isVisible() && !process.env.YTFEED_HIDDEN) {
+    if (focus) to.win.show()
+    else to.win.showInactive()
+  }
+  if (activate && focus && !process.env.YTFEED_HIDDEN) to.win.focus()
   // Its window gone with its last tab, the overview carries on in the other.
   if (overviewWasHere && from.win.isDestroyed()) void showOverview(to)
   saveSoon()
 }
 
-/** A tab dropped away from its strip: onto another window's strip, it joins
- *  that window there; anywhere else, it becomes a window of its own under the
- *  pointer (a window's only tab just moves the window there). */
-async function dropTab(frame, tab, screenX, screenY, grab) {
-  for (const other of frameList()) {
-    if (parked.has(other) || !other.strip || !other.win.isVisible()) continue
+const TAB0_LEFT = 135 // traffic lights (78) + overview button (44+10) + tab margin (3)
+// Live cross-window drag state: `currentFrame` is whichever window currently
+// holds `tab` — either a detached full window moving with the cursor, or
+// another window's strip that `tab` has directly merged into (`hosted: true`).
+let activeDrag = null // { sourceFrame, tab, fromIndex, currentFrame, hosted, singleSource }
+
+function setIncoming(frame, info) {
+  if (!frame?.strip || frame.win.isDestroyed()) return
+  frame.strip.webContents.send('strip:incoming', info)
+}
+
+function isOverStrip(frame, screenX, screenY, padY = 18) {
+  if (!frame || parked.has(frame) || !frame.strip || frame.win.isDestroyed() || !frame.win.isVisible()) return false
+  const b = frame.win.getContentBounds()
+  return screenX >= b.x && screenX < b.x + b.width &&
+    screenY >= b.y - padY && screenY < b.y + STRIP_HEIGHT + padY
+}
+
+/** Another visible window whose tab strip is under (screenX, screenY). */
+function findDropTarget(skipFrame, screenX, screenY, alsoSkip = null) {
+  const ordered = [...frameList()].reverse()
+  for (const other of ordered) {
+    if (other === skipFrame || other === alsoSkip) continue
+    if (isOverStrip(other, screenX, screenY)) return other
+  }
+  return null
+}
+
+/** Synchronous insertion index on `frame`'s strip for `localX`, so a direct
+ *  merge lands cleanly near the pointer without an async race mid-drag. */
+function roughInsertIndex(frame, localX) {
+  const n = frame.tabs.length
+  if (n === 0) return 0
+  const avail = Math.max(120, frame.win.getContentBounds().width - TAB0_LEFT - 44)
+  const step = Math.min(226, avail / n)
+  return Math.max(0, Math.min(n, Math.round((localX - TAB0_LEFT) / step)))
+}
+
+function restoreFloatingWindow(frame) {
+  if (!frame || frame.win.isDestroyed()) return
+  frame.win.setIgnoreMouseEvents(false)
+  frame.win.setAlwaysOnTop(false)
+  frame.win.setOpacity(1)
+}
+
+function detachToFloatingWindow(tab, fromFrame, bounds, { keepEmpty = false } = {}) {
+  const winFrame = createFrame({ bounds })
+  winFrame.win.setAlwaysOnTop(true, 'floating')
+  winFrame.win.setIgnoreMouseEvents(true)
+  moveTab(tab, fromFrame, winFrame, 0, { activate: true, focus: false, keepEmpty })
+  return winFrame
+}
+
+function endDragPreview() {
+  const d = activeDrag
+  activeDrag = null
+  if (!d) return
+  if (d.hosted) setIncoming(d.currentFrame, null)
+  else restoreFloatingWindow(d.currentFrame)
+  if (d.sourceFrame !== d.currentFrame && !d.sourceFrame.win.isDestroyed()) {
+    restoreFloatingWindow(d.sourceFrame)
+    if (d.sourceFrame.tabs.length === 0) d.sourceFrame.win.destroy()
+  }
+}
+
+function handleDragMove(frame, id, screenX, screenY, grab, out) {
+  // Pulled back onto the source window's strip: directly re-attach into the
+  // source window so the user keeps reordering inside the original strip.
+  if (!out) {
+    if (activeDrag && activeDrag.sourceFrame === frame && activeDrag.tab.id === id) {
+      const { tab, fromIndex, currentFrame, hosted } = activeDrag
+      activeDrag = null
+      if (hosted) setIncoming(currentFrame, null)
+      else restoreFloatingWindow(currentFrame)
+      if (currentFrame !== frame && !currentFrame.win.isDestroyed() && currentFrame.tabs.includes(tab)) {
+        moveTab(tab, currentFrame, frame, fromIndex, { activate: true, focus: false })
+      }
+    }
+    return
+  }
+
+  const x = Math.round(screenX - grab - TAB0_LEFT)
+  const y = Math.round(screenY - STRIP_HEIGHT / 2)
+
+  // Start cross-window drag state on the first `out` frame.
+  if (!activeDrag) {
+    const tab = frame.tabs.find((t) => t.id === id)
+    if (!tab) return
+    const fromIndex = frame.tabs.indexOf(tab)
+    if (frame.tabs.length === 1) {
+      // A 1-tab window is already its own full window: move it directly.
+      frame.win.setAlwaysOnTop(true, 'floating')
+      frame.win.setOpacity(0.95)
+      activeDrag = { sourceFrame: frame, tab, fromIndex, currentFrame: frame, hosted: false, singleSource: true }
+    } else {
+      const b = frame.win.getBounds()
+      const detached = detachToFloatingWindow(tab, frame, { x, y, width: b.width, height: b.height })
+      activeDrag = { sourceFrame: frame, tab, fromIndex, currentFrame: detached, hosted: false, singleSource: false }
+    }
+  }
+
+  if (activeDrag.tab.id !== id) return
+  const { tab, sourceFrame, singleSource } = activeDrag
+
+  // Already directly merged into another window's strip: keep sliding live
+  // inside it while over its strip, or detach back into a full window once
+  // pulled clear of its edge.
+  if (activeDrag.hosted) {
+    const host = activeDrag.currentFrame
+    if (isOverStrip(host, screenX, screenY, 26)) {
+      const localX = Math.round(screenX - host.win.getContentBounds().x)
+      setIncoming(host, { id: tab.id, x: localX, grab })
+      return
+    }
+    // Pulled back out of the target window -> full window under the cursor again.
+    setIncoming(host, null)
+    activeDrag.hosted = false
+    if (singleSource && !sourceFrame.win.isDestroyed() && sourceFrame.tabs.length === 0) {
+      moveTab(tab, host, sourceFrame, 0, { activate: true, focus: false })
+      sourceFrame.win.setIgnoreMouseEvents(false)
+      sourceFrame.win.setAlwaysOnTop(true, 'floating')
+      sourceFrame.win.setPosition(x, y)
+      sourceFrame.win.setOpacity(0.95)
+      activeDrag.currentFrame = sourceFrame
+    } else {
+      const b = host.win.getBounds()
+      activeDrag.currentFrame = detachToFloatingWindow(tab, host, { x, y, width: b.width, height: b.height })
+    }
+    return
+  }
+
+  // Currently dragging a floating full window: if it reaches another window's
+  // tab strip, merge directly into that window right away (Chrome-style).
+  const floating = activeDrag.currentFrame
+  if (floating.win.isDestroyed()) return
+  const other = findDropTarget(floating, screenX, screenY, singleSource ? null : sourceFrame)
+  if (other) {
     const b = other.win.getContentBounds()
-    if (screenX >= b.x && screenX < b.x + b.width && screenY >= b.y && screenY < b.y + STRIP_HEIGHT) {
-      const at = await other.strip.webContents.executeJavaScript(`window.ytfeedStripIndexAt(${Math.round(screenX - b.x)})`).catch(() => other.tabs.length)
+    const localX = Math.round(screenX - b.x)
+    const idx = roughInsertIndex(other, localX)
+    const keepSourceAlive = floating === sourceFrame
+    if (keepSourceAlive) {
+      // Keep the 1-tab source window alive (invisible) so its strip holds
+      // pointer capture until mouseup.
+      sourceFrame.win.setAlwaysOnTop(false)
+      sourceFrame.win.setIgnoreMouseEvents(true)
+      sourceFrame.win.setOpacity(0)
+    } else {
+      restoreFloatingWindow(floating)
+    }
+    moveTab(tab, floating, other, idx, { activate: true, focus: false, keepEmpty: keepSourceAlive })
+    if (!process.env.YTFEED_HIDDEN) other.win.moveTop?.()
+    activeDrag.currentFrame = other
+    activeDrag.hosted = true
+    setIncoming(other, { id: tab.id, x: localX, grab })
+    return
+  }
+
+  floating.win.setPosition(x, y)
+}
+
+/** A tab dropped away from its strip: if it directly merged into another
+ *  window, commit its final slot there; otherwise leave its detached full
+ *  window right under the pointer and focus it. */
+async function dropTab(frame, id, screenX, screenY, grab) {
+  const dragged = activeDrag && activeDrag.tab.id === id ? activeDrag : null
+  if (!dragged) {
+    const tab = frame.tabs.find((t) => t.id === id)
+    if (!tab) { endDragPreview(); return }
+    const other = findDropTarget(frame, screenX, screenY)
+    if (other) {
+      const b = other.win.getContentBounds()
+      const at = await other.strip.webContents
+        .executeJavaScript(`window.ytfeedStripIndexAt(${Math.round(screenX - b.x)})`)
+        .catch(() => other.tabs.length)
       moveTab(tab, frame, other, Number.isInteger(at) ? at : other.tabs.length)
       return
     }
+    const x = Math.round(screenX - grab - TAB0_LEFT)
+    const y = Math.round(screenY - STRIP_HEIGHT / 2)
+    if (frame.tabs.length === 1) { frame.win.setPosition(x, y); return }
+    const b = frame.win.getBounds()
+    const to = createFrame({ bounds: { x, y, width: b.width, height: b.height } })
+    moveTab(tab, frame, to, 0)
+    return
   }
-  const b = frame.win.getBounds()
-  const x = Math.round(screenX - grab - 78)
-  const y = Math.round(screenY - STRIP_HEIGHT / 2)
-  if (frame.tabs.length === 1) { frame.win.setPosition(x, y); return }
-  const to = createFrame({ bounds: { x, y, width: b.width, height: b.height } })
-  moveTab(tab, frame, to, 0)
+
+  activeDrag = null
+  const { tab, sourceFrame, currentFrame, hosted } = dragged
+  if (hosted && !currentFrame.win.isDestroyed()) {
+    const finalIndex = await currentFrame.strip.webContents
+      .executeJavaScript('window.ytfeedHostedTarget?.()')
+      .catch(() => null)
+    setIncoming(currentFrame, null)
+    if (Number.isInteger(finalIndex)) moveTab(tab, currentFrame, currentFrame, finalIndex)
+    if (!process.env.YTFEED_HIDDEN) currentFrame.win.focus()
+  } else if (!currentFrame.win.isDestroyed()) {
+    restoreFloatingWindow(currentFrame)
+    const x = Math.round(screenX - grab - TAB0_LEFT)
+    const y = Math.round(screenY - STRIP_HEIGHT / 2)
+    currentFrame.win.setPosition(x, y)
+    if (!process.env.YTFEED_HIDDEN) currentFrame.win.focus()
+  }
+  if (sourceFrame !== currentFrame && !sourceFrame.win.isDestroyed()) {
+    restoreFloatingWindow(sourceFrame)
+    if (sourceFrame.tabs.length === 0) sourceFrame.win.destroy()
+    else sendState(sourceFrame)
+  }
 }
 
 function remember(entry) {
@@ -887,9 +1079,15 @@ function stripBridge() {
     if (t && Number.isInteger(index)) moveTab(t, frame, frame, index)
   })
   on('strip:drop', (frame, id, x, y, grab) => {
-    const t = tabIn(frame, id)
-    if (t && [x, y, grab].every(Number.isFinite)) void dropTab(frame, t, x, y, grab)
+    if ([x, y, grab].every(Number.isFinite)) void dropTab(frame, id, x, y, grab)
+    else endDragPreview()
   })
+  on('strip:drag-move', (frame, id, x, y, grab, out, width) => {
+    if ([x, y, grab].every(Number.isFinite)) {
+      handleDragMove(frame, id, x, y, grab, !!out, Number.isFinite(width) ? width : 220)
+    }
+  })
+  on('strip:drag-end', () => endDragPreview())
   on('strip:menu', (frame, id) => { const t = tabIn(frame, id); if (t) showTabMenu(frame, t) })
   on('strip:mute', (frame, id) => {
     const t = tabIn(frame, id)
@@ -1348,6 +1546,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (e) => {
     if (!quitting) saveSession()
     quitting = true
+    endDragPreview()
     openServer?.close()
     openServer = null
     if (stopped || !running) {

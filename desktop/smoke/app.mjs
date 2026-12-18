@@ -229,7 +229,7 @@ try {
   const strip = app.windows().find((p) => p.url().endsWith('/tabstrip.html'))
   assert.ok(strip, 'a tab strip page')
   assert.deepEqual(Object.keys(await strip.evaluate(() => window.tabStrip)).sort(),
-    ['close', 'drop', 'menu', 'move', 'mute', 'newTab', 'onState', 'overview', 'select'])
+    ['close', 'dragEnd', 'dragMove', 'drop', 'menu', 'move', 'mute', 'newTab', 'onIncoming', 'onState', 'overview', 'select'])
   assert.equal(await strip.evaluate(() => typeof window.ytfeedApp), 'undefined')
   await untilTabs(() => true)
   for (let i = 0; i < 50 && !(await hook('stripState', 0)).tabs[0].icon; i++) await wait(200)
@@ -486,6 +486,8 @@ try {
   now = await untilTabs((ws) => ws.length === 3)
   assert.deepEqual(now.map((w) => w.tabs.length), [2, 1, 1])
   assert.equal(now[2].tabs[0].id, byPointer.id, 'the tab dragged off is the new window’s')
+  const remainingDomIds = await strip0.evaluate(() => [...document.querySelectorAll('.tab')].map((el) => Number(el.dataset.id)))
+  assert.ok(!remainingDomIds.includes(byPointer.id), 'the original strip removes the detached tab from its DOM')
   await hook('move', byPointer.id, 0, 1)
   await untilTabs((ws) => ws.length === 2)
   step('a tab dragged off the strip becomes a window of its own')
