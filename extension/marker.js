@@ -15,6 +15,42 @@
  * to tell an old extension from a new one.
  */
 document.documentElement.dataset.ytfeedEmbedClean = '1'
+document.documentElement.dataset.ytfeedHomeSync = '1'
+
+/*
+ * Bridge on-demand YouTube Home sync requests from the YT Feed web page to the
+ * extension's background service worker. Only accepts messages from this same
+ * window and replies strictly to `location.origin`.
+ */
+window.addEventListener('message', async (event) => {
+  if (event.source !== window) return
+  const data = event.data
+  if (!data || data.type !== 'ytfeed-sync-home-request') return
+  const requestId = data.requestId
+  try {
+    const reply = await chrome.runtime.sendMessage({
+      type: 'sync-youtube-home',
+      origin: location.origin,
+    })
+    window.postMessage({
+      type: 'ytfeed-sync-home-response',
+      requestId,
+      ok: Boolean(reply?.ok),
+      count: reply?.count ?? 0,
+      synced_at: reply?.synced_at ?? null,
+      error: reply?.error || null,
+    }, location.origin)
+  } catch (err) {
+    window.postMessage({
+      type: 'ytfeed-sync-home-response',
+      requestId,
+      ok: false,
+      count: 0,
+      synced_at: null,
+      error: String(err?.message || err),
+    }, location.origin)
+  }
+})
 
 
 /*

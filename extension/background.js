@@ -18,6 +18,10 @@ const DEFAULT_ORIGIN = 'http://localhost:5173'
 // Mac app wins whenever it is running, even with a web dev server beside it;
 // falls back to the configured address when the Mac app is closed.
 const MAC_APP_ORIGIN = 'http://localhost:47800'
+// Where the local dev Mac app listens (`mac-app-dev.md`). Checked alongside
+// MAC_APP_ORIGIN and the web app for YouTube Home sync so a running installed
+// Mac app never blocks syncing into a dev Mac app or web server.
+const DEV_MAC_APP_ORIGIN = 'http://localhost:47820'
 // Hash fragment tagged onto YouTube links opened deliberately in the browser
 // ("Open on YouTube", "Open Link in Browser" from the Mac app) so they stay
 // in Chrome rather than looping back into YT Feed.
@@ -734,12 +738,697 @@ const YOUTUBE_NAV_FILTER = {
   ],
 }
 
+/* ── YouTube Home feed sync ─────────────────────────────────────────────────
+ *
+ * Reads the signed-in user's personalized YouTube homepage recommendations
+ * directly from https://www.youtube.com/ (carrying browser cookies via the
+ * extension's host permission) and hands the ordered list — video IDs plus
+ * lightweight fallback metadata — to YT Feed, which enriches the batch with
+ * exact stats, publish dates, avatars and localized titles.
+ */
+const HOME_SYNC_ALARM = 'yt-home-auto-sync'
+const HOME_POLL_ALARM = 'yt-home-poll'
+const HOME_LAST_SYNC_KEY = 'youtubeHomeLastSyncAt'
+const HOME_VISIT_COOLDOWN_MS = 2 * 60 * 1000
+const HOME_EXTRA_PAGES = 5
+const HOME_MAX_VIDEOS = 150
+const HOME_DNR_RULE_ID = 9001
+
+const HOME_SKIP_KEYS = new Set([
+  'adSlotRenderer',
+  'inFeedAdLayoutRenderer',
+  'promotedSparklesWebRenderer',
+  'promotedSparklesTextSearchRenderer',
+  'displayAdRenderer',
+  'brandVideoShelfRenderer',
+  'brandVideoSingletonRenderer',
+  'promotedVideoRenderer',
+  'compactPromotedVideoRenderer',
+  'statementBannerRenderer',
+  'feedNudgeRenderer',
+  'radioRenderer',
+  'playlistRenderer',
+  'channelRenderer',
+  'movieRenderer',
+])
+
+/** Brace-matched JSON extraction for inline YouTube page payloads. */
+function extractJson(html, name) {
+  let at = -1
+  if (name === 'ytInitialData') {
+    for (const marker of ['var ytInitialData =', 'window["ytInitialData"] =', 'ytInitialData =']) {
+      at = html.indexOf(marker)
+      if (at >= 0) break
+    }
+  }
+  if (at < 0) at = html.indexOf(name)
+  if (at < 0) return null
+  const start = html.indexOf('{', at)
+  if (start < 0) return null
+
+  let depth = 0
+  let inStr = false
+  let escaped = false
+  for (let i = start; i < html.length; i++) {
+    const c = html[i]
+    if (escaped) { escaped = false; continue }
+    if (c === '\\') { escaped = true; continue }
+    if (c === '"') { inStr = !inStr; continue }
+    if (inStr) continue
+    if (c === '{') depth++
+    else if (c === '}' && --depth === 0) {
+      try {
+        return JSON.parse(html.slice(start, i + 1))
+      } catch {
+        return null
+      }
+    }
+  }
+  return null
+}
+
+function deepFind(node, key, d = 0) {
+  if (!node || typeof node !== 'object' || d > 25) return null
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = deepFind(child, key, d + 1)
+      if (found) return found
+    }
+    return null
+  }
+  if (node[key]) return node[key]
+  for (const k of Object.keys(node)) {
+    const found = deepFind(node[k], key, d + 1)
+    if (found) return found
+  }
+  return null
+}
+
+function ytText(n) {
+  if (!n) return ''
+  if (typeof n === 'string') return n
+  if (typeof n.simpleText === 'string') return n.simpleText
+  if (typeof n.content === 'string') return n.content
+  if (Array.isArray(n.runs)) return n.runs.map((r) => r?.text || '').join('')
+  return ''
+}
+
+function parseClockSeconds(label) {
+  if (!label) return 0
+  const m = String(label).trim().match(/^\d+(?::\d{1,2}){1,2}$/)
+  if (!m) return 0
+  const parts = m[0].split(':').map((p) => parseInt(p, 10))
+  if (parts.some(Number.isNaN)) return 0
+  return parts.reduce((acc, p) => acc * 60 + p, 0)
+}
+
+function pickLastUrl(list) {
+  if (!Array.isArray(list) || !list.length) return ''
+  const last = list[list.length - 1]
+  return typeof last?.url === 'string' ? last.url : ''
+}
+
+function homeBylineFromLockup(meta) {
+  const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows ?? []
+  for (const row of rows) {
+    for (const part of row?.metadataParts ?? []) {
+      const browse = deepFind(part, 'browseEndpoint')
+      if (browse?.browseId?.startsWith('UC')) {
+        return { id: browse.browseId, name: ytText(part.text) }
+      }
+    }
+  }
+  const browse = deepFind(meta?.image, 'browseEndpoint')
+  const label = deepFind(meta?.image, 'a11yLabel') ?? ''
+  const fallbackName = String(label).replace(/^Go to channel\s*/i, '').trim()
+  const firstRowText = ytText(rows[0]?.metadataParts?.[0]?.text)
+  return {
+    id: browse?.browseId?.startsWith('UC') ? browse.browseId : '',
+    name: fallbackName || firstRowText || '',
+  }
+}
+
+function fromHomeVideoRenderer(r) {
+  const id = r?.videoId
+  if (!VIDEO_ID_RE.test(id || '')) return null
+  const bylineRun =
+    r.ownerText?.runs?.[0] ||
+    r.longBylineText?.runs?.[0] ||
+    r.shortBylineText?.runs?.[0]
+  const chanThumb = pickLastUrl(
+    r.channelThumbnailSupportedRenderers?.channelThumbnailWithLinkRenderer?.thumbnail?.thumbnails ||
+    r.avatar?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image?.sources
+  )
+  return {
+    youtube_id: id,
+    title: ytText(r.title),
+    channel_id: bylineRun?.navigationEndpoint?.browseEndpoint?.browseId || '',
+    channel_name: bylineRun?.text || '',
+    channel_thumbnail: chanThumb,
+    thumbnail_url: pickLastUrl(r.thumbnail?.thumbnails),
+    duration_seconds: parseClockSeconds(ytText(r.lengthText)),
+    is_short: false,
+  }
+}
+
+function fromHomeLockup(l) {
+  if (l?.contentType && l.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO') return null
+  const id = l?.contentId
+  if (!VIDEO_ID_RE.test(id || '')) return null
+  const meta = l.metadata?.lockupMetadataViewModel ?? {}
+  const badge = deepFind(l.contentImage?.thumbnailViewModel?.overlays, 'thumbnailBadgeViewModel')
+  const who = homeBylineFromLockup(meta)
+  const avatarSources =
+    deepFind(meta.image, 'avatarViewModel')?.image?.sources ||
+    deepFind(meta.image, 'thumbnails') ||
+    []
+  return {
+    youtube_id: id,
+    title: ytText(meta.title),
+    channel_id: who.id,
+    channel_name: who.name,
+    channel_thumbnail: pickLastUrl(avatarSources),
+    thumbnail_url: pickLastUrl(l.contentImage?.thumbnailViewModel?.image?.sources),
+    duration_seconds: parseClockSeconds(badge?.text),
+    is_short: false,
+  }
+}
+
+function fromShortsLockup(s) {
+  let id = s?.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId || ''
+  if (!VIDEO_ID_RE.test(id)) {
+    const m = String(s?.entityId || '').match(/([A-Za-z0-9_-]{11})$/)
+    id = m ? m[1] : ''
+  }
+  if (!VIDEO_ID_RE.test(id)) return null
+  return {
+    youtube_id: id,
+    title: ytText(s.overlayMetadata?.primaryText),
+    channel_id: '',
+    channel_name: '',
+    channel_thumbnail: '',
+    thumbnail_url: pickLastUrl(
+      s.thumbnail?.sources || s.thumbnailViewModel?.image?.sources
+    ),
+    duration_seconds: 0,
+    is_short: true,
+  }
+}
+
+function fromReelItem(r) {
+  const id = r?.videoId
+  if (!VIDEO_ID_RE.test(id || '')) return null
+  return {
+    youtube_id: id,
+    title: ytText(r.headline),
+    channel_id: '',
+    channel_name: '',
+    channel_thumbnail: '',
+    thumbnail_url: pickLastUrl(r.thumbnail?.thumbnails),
+    duration_seconds: 0,
+    is_short: true,
+  }
+}
+
+/** Walk a YouTube Home payload in document order, skipping ads and non-videos. */
+function readHomeVideos(node, out = [], d = 0) {
+  if (!node || typeof node !== 'object' || d > 40) return out
+  if (Array.isArray(node)) {
+    for (const child of node) readHomeVideos(child, out, d + 1)
+    return out
+  }
+  for (const skip of HOME_SKIP_KEYS) {
+    if (skip in node) return out
+  }
+  if (node.videoRenderer) {
+    const v = fromHomeVideoRenderer(node.videoRenderer)
+    if (v) out.push(v)
+    return out
+  }
+  if (node.gridVideoRenderer) {
+    const v = fromHomeVideoRenderer(node.gridVideoRenderer)
+    if (v) out.push(v)
+    return out
+  }
+  if (node.lockupViewModel) {
+    const v = fromHomeLockup(node.lockupViewModel)
+    if (v) out.push(v)
+    return out
+  }
+  if (node.shortsLockupViewModel) {
+    const v = fromShortsLockup(node.shortsLockupViewModel)
+    if (v) out.push(v)
+    return out
+  }
+  if (node.reelItemRenderer) {
+    const v = fromReelItem(node.reelItemRenderer)
+    if (v) out.push(v)
+    return out
+  }
+  for (const k of Object.keys(node)) {
+    if (HOME_SKIP_KEYS.has(k)) continue
+    readHomeVideos(node[k], out, d + 1)
+  }
+  return out
+}
+
+function tokenFromContinuationNode(item) {
+  if (!item || typeof item !== 'object') return null
+  const renderer = item.continuationItemRenderer || item.continuationItemViewModel
+  if (!renderer) return null
+  const cmd = deepFind(renderer, 'continuationCommand')
+  return cmd?.token || null
+}
+
+function findContinuationInItems(node, d = 0) {
+  if (!node || typeof node !== 'object' || d > 40) return null
+  if (Array.isArray(node)) {
+    for (let i = node.length - 1; i >= 0; i--) {
+      const direct = tokenFromContinuationNode(node[i])
+      if (direct) return direct
+    }
+    for (let i = node.length - 1; i >= 0; i--) {
+      const found = findContinuationInItems(node[i], d + 1)
+      if (found) return found
+    }
+    return null
+  }
+  const gridContents = node.richGridRenderer?.contents
+  if (Array.isArray(gridContents)) {
+    for (let i = gridContents.length - 1; i >= 0; i--) {
+      const direct = tokenFromContinuationNode(gridContents[i])
+      if (direct) return direct
+    }
+  }
+  const contItems = node.appendContinuationItemsAction?.continuationItems
+  if (Array.isArray(contItems)) {
+    for (let i = contItems.length - 1; i >= 0; i--) {
+      const direct = tokenFromContinuationNode(contItems[i])
+      if (direct) return direct
+    }
+  }
+  const direct = tokenFromContinuationNode(node)
+  if (direct) return direct
+  for (const k of Object.keys(node)) {
+    const found = findContinuationInItems(node[k], d + 1)
+    if (found) return found
+  }
+  return null
+}
+
+function findContinuation(node, d = 0) {
+  if (d === 0) {
+    const preferred = findContinuationInItems(node)
+    if (preferred) return preferred
+  }
+  if (!node || typeof node !== 'object' || d > 40) return null
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findContinuation(child, d + 1)
+      if (found) return found
+    }
+    return null
+  }
+  if (node.continuationCommand?.token) return node.continuationCommand.token
+  for (const k of Object.keys(node)) {
+    const found = findContinuation(node[k], d + 1)
+    if (found) return found
+  }
+  return null
+}
+
+function extractInnertube(html) {
+  const key = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1]
+  const version = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1]
+  const visitorData = html.match(/"VISITOR_DATA":"([^"]+)"/)?.[1] || ''
+  const sessionIndex = html.match(/"SESSION_INDEX":"([^"]+)"/)?.[1] || '0'
+  const delegatedSessionId = html.match(/"DELEGATED_SESSION_ID":"([^"]+)"/)?.[1] || ''
+  if (!key) return null
+  const context = extractJson(html, 'INNERTUBE_CONTEXT')
+  if (context?.client) {
+    return {
+      key,
+      context,
+      clientVersion: context.client.clientVersion || version || '',
+      visitorData: context.client.visitorData || visitorData,
+      sessionIndex,
+      delegatedSessionId,
+    }
+  }
+  if (!version) return null
+  return {
+    key,
+    context: { client: { clientName: 'WEB', clientVersion: version } },
+    clientVersion: version,
+    visitorData,
+    sessionIndex,
+    delegatedSessionId,
+  }
+}
+
+async function sha1Hex(text) {
+  const bytes = new TextEncoder().encode(text)
+  const digest = await crypto.subtle.digest('SHA-1', bytes)
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Compute YouTube's `SAPISIDHASH` Authorization header locally from Chrome's
+ * youtube.com session cookies so signed-in `youtubei/v1/browse` continuations
+ * are accepted by YouTube. Cookies never leave Chrome.
+ */
+async function buildYouTubeAuthHeader() {
+  if (!chrome.cookies?.get || !crypto?.subtle?.digest) return ''
+  try {
+    const origin = 'https://www.youtube.com'
+    const [sapisid, p1, p3] = await Promise.all([
+      chrome.cookies.get({ url: origin, name: 'SAPISID' }),
+      chrome.cookies.get({ url: origin, name: '__Secure-1PAPISID' }),
+      chrome.cookies.get({ url: origin, name: '__Secure-3PAPISID' }),
+    ])
+    const ts = Math.floor(Date.now() / 1000)
+    const parts = []
+    const mainVal = sapisid?.value || p3?.value || ''
+    if (mainVal) {
+      parts.push(`SAPISIDHASH ${ts}_${await sha1Hex(`${ts} ${mainVal} ${origin}`)}`)
+    }
+    if (p1?.value) {
+      parts.push(`SAPISID1PHASH ${ts}_${await sha1Hex(`${ts} ${p1.value} ${origin}`)}`)
+    }
+    if (p3?.value) {
+      parts.push(`SAPISID3PHASH ${ts}_${await sha1Hex(`${ts} ${p3.value} ${origin}`)}`)
+    }
+    return parts.join(' ')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * YouTube's `youtubei/v1/browse` rejects `Origin: chrome-extension://...` with
+ * HTTP 403, so continuations from a service worker need `Origin` and `Referer`
+ * rewritten to `https://www.youtube.com`. Scoped strictly to requests initiated
+ * by this extension's own worker.
+ */
+async function ensureYouTubeOriginRule() {
+  if (!chrome.declarativeNetRequest?.updateSessionRules || !chrome.runtime?.id) return
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [HOME_DNR_RULE_ID],
+      addRules: [{
+        id: HOME_DNR_RULE_ID,
+        priority: 1,
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [
+            { header: 'Origin', operation: 'set', value: 'https://www.youtube.com' },
+            { header: 'Referer', operation: 'set', value: 'https://www.youtube.com/' },
+          ],
+        },
+        condition: {
+          urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
+          initiatorDomains: [chrome.runtime.id],
+          resourceTypes: ['xmlhttprequest'],
+        },
+      }],
+    })
+  } catch { /* ignore in test stubs */ }
+}
+
+async function fetchYouTubeHomeFeed() {
+  await ensureYouTubeOriginRule()
+
+  const res = await fetch('https://www.youtube.com/', { credentials: 'include' })
+  if (!res.ok) throw new Error(`YouTube returned HTTP ${res.status}`)
+  const html = await res.text()
+
+  if (/"LOGGED_IN"\s*:\s*false/.test(html)) {
+    throw new Error('Sign in to YouTube in Chrome to sync YouTube Home.')
+  }
+
+  const data = extractJson(html, 'ytInitialData')
+  if (!data) throw new Error('Could not read YouTube Home page data.')
+
+  const videos = readHomeVideos(data.contents || data)
+  const seen = new Set(videos.map((v) => v.youtube_id))
+  const tube = extractInnertube(html)
+  let token = findContinuation(data.contents || data)
+  const authHeader = token ? await buildYouTubeAuthHeader() : ''
+  const debug = {
+    initial: seen.size,
+    had_token: Boolean(token),
+    has_auth: Boolean(authHeader),
+    pages: 1,
+    last_status: null,
+  }
+
+  for (let page = 0; page < HOME_EXTRA_PAGES && token && tube && seen.size < HOME_MAX_VIDEOS; page++) {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-Origin': 'https://www.youtube.com',
+        'X-YouTube-Client-Name': '1',
+        'X-Goog-AuthUser': tube.sessionIndex || '0',
+      }
+      if (authHeader) headers.Authorization = authHeader
+      if (tube.clientVersion) headers['X-YouTube-Client-Version'] = tube.clientVersion
+      if (tube.visitorData) headers['X-Goog-Visitor-Id'] = tube.visitorData
+      if (tube.delegatedSessionId) headers['X-Goog-PageId'] = tube.delegatedSessionId
+
+      const next = await fetch(`https://www.youtube.com/youtubei/v1/browse?key=${tube.key}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ context: tube.context, continuation: token }),
+      })
+      debug.last_status = next.status
+      if (!next.ok) break
+      const blob = await next.json()
+      const root = blob.onResponseReceivedActions || blob.continuationContents || blob
+      const more = readHomeVideos(root)
+      if (!more.length) break
+      let addedAny = false
+      for (const v of more) {
+        if (seen.has(v.youtube_id)) continue
+        seen.add(v.youtube_id)
+        videos.push(v)
+        addedAny = true
+        if (seen.size >= HOME_MAX_VIDEOS) break
+      }
+      debug.pages++
+      if (!addedAny) break
+      token = findContinuation(root)
+    } catch {
+      break
+    }
+  }
+
+  const unique = []
+  const outSeen = new Set()
+  for (const v of videos) {
+    if (outSeen.has(v.youtube_id)) continue
+    outSeen.add(v.youtube_id)
+    unique.push(v)
+    if (unique.length >= HOME_MAX_VIDEOS) break
+  }
+  if (!unique.length) {
+    throw new Error('No videos found on YouTube Home.')
+  }
+  return { videos: unique, debug }
+}
+
+async function reachableHomeDestinations() {
+  const cfg = await config()
+  const candidates = [...new Set([MAC_APP_ORIGIN, DEV_MAC_APP_ORIGIN, cfg.origin])]
+  const checks = await Promise.all(candidates.map(async (candidate) => {
+    const seen = await probe(candidate)
+    if (!seen) return null
+    const isFixedDesktopPort = candidate === MAC_APP_ORIGIN || candidate === DEV_MAC_APP_ORIGIN
+    if (isFixedDesktopPort && candidate !== cfg.origin && !seen.desktop) return null
+    return {
+      origin: candidate,
+      apiKey: candidate === cfg.origin ? cfg.apiKey : '',
+      desktop: seen.desktop,
+    }
+  }))
+  return checks.filter(Boolean)
+}
+
+async function resolveExplicitHomeDestination(explicitOrigin) {
+  const cfg = await config()
+  try {
+    const u = new URL(explicitOrigin)
+    const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1'
+    if (isLocal || explicitOrigin === cfg.origin) {
+      return {
+        origin: explicitOrigin,
+        apiKey: explicitOrigin === cfg.origin ? cfg.apiKey : '',
+        desktop: false,
+      }
+    }
+  } catch { /* fall through */ }
+  return null
+}
+
+async function postHomeToDestination(dest, videos, debug) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (dest.apiKey) headers.Authorization = `Bearer ${dest.apiKey}`
+  const res = await fetch(`${dest.origin}/api/youtube-home`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ videos, debug }),
+  })
+  if (res.status === 404) return { unsupported: true }
+  if (!res.ok) {
+    let detail = null
+    try {
+      const body = await res.json()
+      detail = body?.detail || null
+    } catch { /* ignore */ }
+    throw new Error(detail || `HTTP ${res.status}`)
+  }
+  return await res.json()
+}
+
+async function reportHomeErrorToDestinations(destinations, message) {
+  const clean = String(message || '').replace(/^Error:\s*/i, '').trim()
+  if (!clean) return
+  await Promise.all(destinations.map(async (dest) => {
+    try {
+      const headers = { 'Content-Type': 'application/json' }
+      if (dest.apiKey) headers.Authorization = `Bearer ${dest.apiKey}`
+      await fetch(`${dest.origin}/api/youtube-home/sync-error`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ error: clean }),
+      })
+    } catch { /* older build or closed */ }
+  }))
+}
+
+let homeSyncInFlight = null
+
+async function syncYouTubeHome({ targetOrigin = null, quiet = false } = {}) {
+  if (homeSyncInFlight) return await homeSyncInFlight
+  const run = (async () => {
+    const explicit = targetOrigin ? await resolveExplicitHomeDestination(targetOrigin) : null
+    const destinations = explicit ? [explicit] : await reachableHomeDestinations()
+    if (!destinations.length) {
+      if (quiet) return { skipped: true }
+      throw new Error('YT Feed is not running.')
+    }
+
+    const { videos, debug } = await fetchYouTubeHomeFeed()
+    const results = await Promise.all(destinations.map(async (dest) => {
+      try {
+        const data = await postHomeToDestination(dest, videos, debug)
+        return { ok: !data.unsupported, data, unsupported: Boolean(data.unsupported) }
+      } catch (err) {
+        return { ok: false, error: err }
+      }
+    }))
+
+    const succeeded = results.find((r) => r.ok)
+    if (!succeeded) {
+      const firstErr = results.find((r) => r.error)?.error
+      if (firstErr) throw firstErr
+      if (quiet) return { skipped: true }
+      throw new Error('YT Feed does not support YouTube Home yet — restart or update the app.')
+    }
+
+    await chrome.storage.local.set({ [HOME_LAST_SYNC_KEY]: Date.now() })
+    return succeeded.data
+  })()
+
+  homeSyncInFlight = run
+  try {
+    return await run
+  } finally {
+    if (homeSyncInFlight === run) homeSyncInFlight = null
+  }
+}
+
+async function checkPendingHomeRefresh() {
+  try {
+    const destinations = await reachableHomeDestinations()
+    if (!destinations.length) return
+    const pendingDests = (await Promise.all(destinations.map(async (dest) => {
+      try {
+        const headers = dest.apiKey ? { Authorization: `Bearer ${dest.apiKey}` } : {}
+        const res = await fetch(`${dest.origin}/api/youtube-home/refresh-status`, {
+          headers,
+          signal: AbortSignal.timeout(2000),
+        })
+        if (!res.ok) return null
+        const status = await res.json()
+        return status?.pending ? dest : null
+      } catch {
+        return null
+      }
+    }))).filter(Boolean)
+
+    if (!pendingDests.length) return
+    try {
+      await syncYouTubeHome({ quiet: true })
+    } catch (err) {
+      await reportHomeErrorToDestinations(pendingDests, err?.message || err)
+    }
+  } catch { /* app closed or offline */ }
+}
+
+async function maybeSyncOnHomeVisit(details) {
+  if (!details || details.frameId !== 0) return
+  try {
+    const u = new URL(details.url)
+    if (u.hostname !== 'www.youtube.com' || u.pathname !== '/') return
+  } catch {
+    return
+  }
+  const stored = await chrome.storage.local.get(HOME_LAST_SYNC_KEY)
+  const last = Number(stored[HOME_LAST_SYNC_KEY] || 0)
+  if (Date.now() - last < HOME_VISIT_COOLDOWN_MS) return
+  try {
+    await syncYouTubeHome({ quiet: true })
+  } catch { /* signed out or app closed */ }
+}
+
+function ensureHomeAlarms() {
+  if (!chrome.alarms?.create) return
+  try {
+    chrome.alarms.create(HOME_SYNC_ALARM, { periodInMinutes: 15 })
+    try {
+      chrome.alarms.create(HOME_POLL_ALARM, { periodInMinutes: 0.5 })
+    } catch {
+      chrome.alarms.create(HOME_POLL_ALARM, { periodInMinutes: 1 })
+    }
+  } catch { /* ignore in test stubs */ }
+}
+
+async function quietSyncHome() {
+  try {
+    await syncYouTubeHome({ quiet: true })
+  } catch { /* signed out or app closed */ }
+}
+
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm?.name === HOME_SYNC_ALARM) {
+    void quietSyncHome()
+  } else if (alarm?.name === HOME_POLL_ALARM) {
+    void checkPendingHomeRefresh()
+  }
+})
+
+chrome.webNavigation?.onCompleted?.addListener((details) => {
+  void maybeSyncOnHomeVisit(details)
+}, YOUTUBE_NAV_FILTER)
+
 chrome.webNavigation?.onBeforeNavigate?.addListener((details) => {
   void handleNavigation(details, { fromHistory: false })
 }, YOUTUBE_NAV_FILTER)
 
 chrome.webNavigation?.onHistoryStateUpdated?.addListener((details) => {
   void handleNavigation(details, { fromHistory: true })
+  void maybeSyncOnHomeVisit(details)
 }, YOUTUBE_NAV_FILTER)
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
@@ -759,13 +1448,23 @@ async function initBadge() {
   const { interceptVideos } = await config()
   await syncActionBadge(interceptVideos)
 }
-chrome.runtime?.onInstalled?.addListener(() => { void initBadge() })
-chrome.runtime?.onStartup?.addListener(() => { void initBadge() })
+chrome.runtime?.onInstalled?.addListener(() => {
+  void initBadge()
+  ensureHomeAlarms()
+  void quietSyncHome()
+})
+chrome.runtime?.onStartup?.addListener(() => {
+  void initBadge()
+  ensureHomeAlarms()
+  void quietSyncHome()
+})
 void initBadge()
+ensureHomeAlarms()
 
 const HANDLERS = {
   'save-watch-later': (msg) => saveWatchLater(msg.videoId),
   'import-playlist': (msg) => importPlaylist(msg),
+  'sync-youtube-home': (msg) => syncYouTubeHome({ targetOrigin: msg.origin || null }),
   // `force` skips the TTL — the caller knows something the timer doesn't, e.g.
   // the tab was just switched back to from the app.
   'saved-ids': async (msg) => ({ ids: await savedIds(msg.force) }),

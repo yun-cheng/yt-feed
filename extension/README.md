@@ -17,9 +17,9 @@ behaviour is the default that ships.
 |---|---|---|
 | `embed.css` | `youtube.com/embed/*`, all frames | Hides the player chrome |
 | `embed-boost.js` | `youtube.com/embed/*`, all frames | Amplifies the embedded player past 100%, on the app's ask |
-| `marker.js` | `localhost`, `127.0.0.1` | Sets `data-ytfeed-embed-clean="1"` on `<html>`, and hands the worker the app's address and this browser's API key |
+| `marker.js` | `localhost`, `127.0.0.1` | Sets `data-ytfeed-embed-clean="1"` and `data-ytfeed-home-sync="1"` on `<html>`, hands the worker the app's address and API key, and forwards on-demand YouTube Home refresh requests |
 | `open-in-app.js` | `youtube.com/*` | The corner buttons on cards, the save-to-playlist menu, the watch-page pair, the channel-page pill, and the watch-history sampler |
-| `background.js` | service worker | Talks to the app's API, owns the configuration, and caches the Watch Later list, the channel list and the playlists |
+| `background.js` | service worker | Talks to the app's API, syncs signed-in YouTube Home recommendations on a schedule and on demand, owns the configuration, and caches Watch Later, channels and playlists |
 | `options.html` / `options.js` | extension options | The app's address and your API key |
 
 ## Open in YT Feed, and Save to Watch Later
