@@ -153,7 +153,7 @@ async def resolve_channel(raw: str) -> dict[str, Any] | None:
         finally:
             # Against the day but not the archive's share: looking a channel up
             # is incidental to adding one, and must not eat the fetching budget.
-            await quota.record(take_quota_delta(), archive=False)
+            await quota.record(take_quota_delta(), archive=False, category="channels")
 
     if info is None:
         info = await loop.run_in_executor(None, _extract_channel, parsed["url"])

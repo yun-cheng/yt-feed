@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Awaitable, Callable, Optional, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +24,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import (
     CaptionLangs, CaptionTranslation, Channel, Download, GeneratedCaptions,
-    ImportedVideo, User, Video, WatchHistory,
+    ImportedVideo, TextTranslation, User, Video, WatchHistory,
 )
 from app.ranking import format_range, range_cutoffs, rank_videos, resolve_range, score_video
 from app.categorizer import get_categories, get_channel_groups
@@ -845,7 +845,9 @@ def _translate_models() -> list[str]:
     return [m for i, m in enumerate(models) if m and m not in models[:i]]
 
 
-def _translate_batch(batch: list[str], header: str) -> dict[int, str] | None:
+def _translate_batch(
+    batch: list[str], header: str, errors: list[str] | None = None,
+) -> dict[int, str] | None:
     """Translate ONE batch, returning {line number: text}. Blocking.
 
     Runs in `_translate_pool`. None means every model failed it.
@@ -868,9 +870,13 @@ def _translate_batch(batch: list[str], header: str) -> dict[int, str] | None:
                     timeout=120,
                     reasoning=False,
                     provider_sort="latency",
+                    feature="captions",
                 )
             except Exception as exc:
-                print(f"[translate] {model} failed: {str(exc)[:300]}")
+                msg = str(exc)[:300]
+                print(f"[translate] {model} failed: {msg}")
+                if errors is not None and msg:
+                    errors.append(msg)
                 break
             got = _parse_numbered(raw, len(batch))
             if got:
@@ -892,6 +898,8 @@ async def _translate_lines(
     if every batch failed; a line that didn't come back, or a whole failed batch,
     is None in its place.
     """
+    from app.llm import LLMError
+
     header = ""
     if channel:
         header += f"Channel: {channel}\n"
@@ -899,11 +907,14 @@ async def _translate_lines(
         header += f"Title: {title}\n"
 
     batches = [lines[i:i + _TRANSLATE_BATCH] for i in range(0, len(lines), _TRANSLATE_BATCH)]
+    errors: list[str] = []
     loop = asyncio.get_event_loop()
     results = await asyncio.gather(*(
-        loop.run_in_executor(_translate_pool, _translate_batch, b, header) for b in batches
+        loop.run_in_executor(_translate_pool, _translate_batch, b, header, errors) for b in batches
     ))
     if all(r is None for r in results):
+        if errors:
+            raise LLMError(errors[-1])
         return None
 
     out: list[str] = []
@@ -1428,6 +1439,7 @@ async def get_translated_captions(
         # source, so the stretch still reads, and never stored.
         shown: dict[int, str] = {}
 
+        error: str | None = None
         missing = [i for i in range(idx, end) if sents[i]["text"] not in known]
         if missing:
             lo, hi = missing[0], missing[-1] + 1
@@ -1438,8 +1450,9 @@ async def get_translated_captions(
                 translated = await _translate_lines(
                     [s["text"] for s in sents[lo:hi]], title, channel
                 )
-            except Exception:
+            except Exception as exc:
                 translated = None
+                error = str(exc) or "translation failed"
             if translated:
                 for off, text in enumerate(translated):
                     sent = sents[lo + off]["text"]
@@ -1459,7 +1472,7 @@ async def get_translated_captions(
                 except Exception:
                     await db.rollback()
 
-    return {
+    out = {
         "lang": _TRANSLATE_TARGET,
         "sentences": [
             {"start": sents[i]["start"], "end": sents[i]["end"],
@@ -1468,6 +1481,9 @@ async def get_translated_captions(
             if (text := known.get(sents[i]["text"]) or shown.get(i))
         ],
     }
+    if error:
+        out["error"] = error
+    return out
 
 
 def _stored_translations(stored: "CaptionTranslation | None", cues: list[dict]) -> dict[str, str]:
@@ -1754,11 +1770,95 @@ _COMMENT_TRANSLATE_SYSTEM = (
 # cap); refusing past that keeps one request from being an arbitrary document.
 _COMMENT_MAX_CHARS = 10_000
 
-# Translations by (target, sha1 of the text). In memory, like the comments
-# themselves: they're refetched on a TTL anyway, and a translation costs a
-# fraction of a cent, so persisting them would be care spent on nothing.
+# Translations by (target, sha1 of the text). Fast L1 in-memory LRU backed by
+# SQLite (`text_translations`) with a 30-day TTL so reopening a video after an
+# app restart reuses prior translations while expired rows prune themselves.
 _ct_comment_cache: "OrderedDict[tuple[str, str], str]" = OrderedDict()
 _CT_COMMENT_MAX = 2000
+_TEXT_TRANSLATION_TTL = timedelta(days=30)
+_text_prune_at: float = 0.0
+_TEXT_PRUNE_INTERVAL = 3600.0
+
+
+async def _lookup_cached_translations(
+    db: AsyncSession, target: str, hashes: list[str]
+) -> dict[str, str]:
+    """Return {text_hash: translated} from L1 memory or non-expired SQLite cache."""
+    found: dict[str, str] = {}
+    missing: list[str] = []
+    for h in dict.fromkeys(hashes):
+        key = (target, h)
+        if key in _ct_comment_cache:
+            _ct_comment_cache.move_to_end(key)
+            found[h] = _ct_comment_cache[key]
+        else:
+            missing.append(h)
+    if not missing:
+        return found
+
+    cutoff = datetime.utcnow() - _TEXT_TRANSLATION_TTL
+    rows = (await db.execute(
+        select(TextTranslation.text_hash, TextTranslation.translated).where(
+            TextTranslation.target_lang == target,
+            TextTranslation.text_hash.in_(missing),
+            TextTranslation.updated_at >= cutoff,
+        )
+    )).all()
+    for text_hash, translated in rows:
+        found[text_hash] = translated
+        key = (target, text_hash)
+        _ct_comment_cache[key] = translated
+        if len(_ct_comment_cache) > _CT_COMMENT_MAX:
+            _ct_comment_cache.popitem(last=False)
+    return found
+
+
+async def _store_cached_translations(
+    db: AsyncSession, target: str, entries: dict[str, str]
+) -> None:
+    """Persist {text_hash: translated} in L1 memory and SQLite, pruning expired rows."""
+    global _text_prune_at
+    if not entries:
+        return
+    now_dt = datetime.utcnow()
+    for text_hash, translated in entries.items():
+        key = (target, text_hash)
+        _ct_comment_cache[key] = translated
+        _ct_comment_cache.move_to_end(key)
+        if len(_ct_comment_cache) > _CT_COMMENT_MAX:
+            _ct_comment_cache.popitem(last=False)
+
+    existing = {
+        r.text_hash: r
+        for r in (await db.execute(
+            select(TextTranslation).where(
+                TextTranslation.target_lang == target,
+                TextTranslation.text_hash.in_(list(entries.keys())),
+            )
+        )).scalars().all()
+    }
+    for text_hash, translated in entries.items():
+        row = existing.get(text_hash)
+        if row is not None:
+            row.translated = translated
+            row.updated_at = now_dt
+        else:
+            db.add(TextTranslation(
+                target_lang=target,
+                text_hash=text_hash,
+                translated=translated,
+                updated_at=now_dt,
+            ))
+
+    mono = time.monotonic()
+    if mono - _text_prune_at >= _TEXT_PRUNE_INTERVAL:
+        _text_prune_at = mono
+        await db.execute(
+            delete(TextTranslation).where(
+                TextTranslation.updated_at < now_dt - _TEXT_TRANSLATION_TTL
+            )
+        )
+    await db.commit()
 
 
 class CommentTranslateBody(BaseModel):
@@ -1784,10 +1884,10 @@ async def translate_comment(body: CommentTranslateBody, db: AsyncSession = Depen
     if len(text) > _COMMENT_MAX_CHARS:
         raise HTTPException(400, "comment too long to translate")
 
-    key = (body.target, hashlib.sha1(text.encode()).hexdigest())
-    if key in _ct_comment_cache:
-        _ct_comment_cache.move_to_end(key)
-        return {"text": _ct_comment_cache[key]}
+    text_hash = hashlib.sha1(text.encode()).hexdigest()
+    cached = await _lookup_cached_translations(db, body.target, [text_hash])
+    if text_hash in cached:
+        return {"text": cached[text_hash]}
 
     title = ""
     if body.video_id:
@@ -1807,6 +1907,7 @@ async def translate_comment(body: CommentTranslateBody, db: AsyncSession = Depen
                     model=model,
                     max_tokens=2000, timeout=60, reasoning=False,
                     provider_sort="latency",
+                    feature="comments",
                 ),
             )
         except Exception as e:
@@ -1819,10 +1920,173 @@ async def translate_comment(body: CommentTranslateBody, db: AsyncSession = Depen
     if not out:
         raise HTTPException(502, error)
 
-    _ct_comment_cache[key] = out
-    if len(_ct_comment_cache) > _CT_COMMENT_MAX:
-        _ct_comment_cache.popitem(last=False)
+    await _store_cached_translations(db, body.target, {text_hash: out})
     return {"text": out}
+
+
+_BATCH_TRANSLATE_SYSTEM = (
+    "You translate {subject} into {target}.\n"
+    "\n"
+    "The input is a JSON object mapping string keys to texts. Reply with ONLY\n"
+    "a valid JSON object using the exact same keys, where each value is the\n"
+    "translated text. No markdown fences, no notes, no extra keys.\n"
+    "\n"
+    "Rules:\n"
+    "- Keep line breaks inside each value.\n"
+    "- Keep timestamps (1:23, 1:02:03), @mentions, #hashtags, URLs and emoji\n"
+    "  exactly as written.\n"
+    "- Keep proper nouns, product names and code that have no established form\n"
+    "  in the target language.\n"
+    "- Translate slang and idioms for meaning in natural {target}.\n"
+    "- If an item is already in the target language, return it unchanged."
+)
+
+_BATCH_MAX_ITEMS = 500
+_BATCH_CHUNK_ITEMS = 20
+_BATCH_CHUNK_CHARS = 6_000
+
+
+class BatchTranslateItem(BaseModel):
+    id: str
+    text: str
+
+
+class BatchTranslateBody(BaseModel):
+    items: list[BatchTranslateItem]
+    target: str
+    video_id: str = ""
+    kind: str = "comments"  # "comments" | "info"
+
+
+def _translate_chunk_sync(
+    chunk: list[tuple[str, str]],
+    target: str,
+    title: str,
+    kind: str,
+    errors: list[str],
+) -> dict[str, str]:
+    """Translate one chunk of (id, text) pairs via llm.chat_json."""
+    from app import llm
+
+    subject = (
+        "a YouTube video's title and description"
+        if kind == "info"
+        else "YouTube comments"
+    )
+    system = _BATCH_TRANSLATE_SYSTEM.format(subject=subject, target=target)
+    indexed = {str(i): text for i, (_, text) in enumerate(chunk)}
+    prefix = f"Video title: {title}\n\n" if (title and kind != "info") else ""
+    user = prefix + json.dumps(indexed, ensure_ascii=False)
+
+    for model in _translate_models():
+        try:
+            raw = llm.chat_json(
+                system,
+                user,
+                model=model,
+                max_tokens=8000,
+                timeout=120,
+                reasoning=False,
+                provider_sort="latency",
+                feature="comments",
+            )
+        except Exception as e:
+            msg = str(e)[:300]
+            print(f"[translate] {model} batch failed: {msg}")
+            errors.append(msg)
+            continue
+        if not isinstance(raw, dict):
+            continue
+        out: dict[str, str] = {}
+        for i, (item_id, _) in enumerate(chunk):
+            val = raw.get(str(i))
+            if isinstance(val, str) and val.strip():
+                out[item_id] = val.strip()
+        if out:
+            return out
+    return {}
+
+
+@router.post("/comments-translate-batch")
+async def translate_comments_batch(
+    body: BatchTranslateBody, db: AsyncSession = Depends(get_db)
+):
+    """Translate multiple comments (or video info title/description) in batches."""
+    target = _COMMENT_TARGETS.get(body.target)
+    if target is None:
+        raise HTTPException(400, f"can't translate into {body.target!r}")
+    if not body.items or len(body.items) > _BATCH_MAX_ITEMS:
+        raise HTTPException(400, f"expected 1..{_BATCH_MAX_ITEMS} items")
+
+    kind = "info" if body.kind == "info" else "comments"
+    cleaned: list[tuple[str, str, str]] = []
+    seen_ids: set[str] = set()
+    for item in body.items:
+        item_id = item.id.strip()
+        text = item.text.strip()
+        if not item_id or not text or item_id in seen_ids:
+            continue
+        if len(text) > _COMMENT_MAX_CHARS:
+            raise HTTPException(400, "item too long to translate")
+        seen_ids.add(item_id)
+        cleaned.append((item_id, text, hashlib.sha1(text.encode()).hexdigest()))
+
+    cached = await _lookup_cached_translations(
+        db, body.target, [h for _, _, h in cleaned]
+    )
+    translations: dict[str, str] = {}
+    uncached: list[tuple[str, str, str]] = []
+    for item_id, text, text_hash in cleaned:
+        if text_hash in cached:
+            translations[item_id] = cached[text_hash]
+        else:
+            uncached.append((item_id, text, text_hash))
+
+    if not uncached:
+        return {"translations": translations}
+
+    title = ""
+    if body.video_id and kind != "info":
+        title = (await db.execute(
+            select(Video.title).where(Video.youtube_id == body.video_id)
+        )).scalar() or ""
+
+    chunks: list[list[tuple[str, str]]] = []
+    cur: list[tuple[str, str]] = []
+    cur_chars = 0
+    for item_id, text, _ in uncached:
+        if cur and (len(cur) >= _BATCH_CHUNK_ITEMS or cur_chars + len(text) > _BATCH_CHUNK_CHARS):
+            chunks.append(cur)
+            cur = []
+            cur_chars = 0
+        cur.append((item_id, text))
+        cur_chars += len(text)
+    if cur:
+        chunks.append(cur)
+
+    loop = asyncio.get_event_loop()
+    errors: list[str] = []
+    hash_by_id = {item_id: text_hash for item_id, _, text_hash in uncached}
+    results = await asyncio.gather(*(
+        loop.run_in_executor(
+            _translate_pool, _translate_chunk_sync, ch, target, title, kind, errors
+        )
+        for ch in chunks
+    ))
+    to_store: dict[str, str] = {}
+    for chunk_out in results:
+        for item_id, translated in chunk_out.items():
+            translations[item_id] = translated
+            th = hash_by_id.get(item_id)
+            if th is not None:
+                to_store[th] = translated
+
+    if to_store:
+        await _store_cached_translations(db, body.target, to_store)
+
+    if not to_store and not translations:
+        raise HTTPException(502, errors[0] if errors else "translation came back empty")
+    return {"translations": translations}
 
 
 @router.get("/statistics")

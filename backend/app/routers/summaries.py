@@ -183,6 +183,7 @@ async def run_summary(user_id: int, video_id: str, length: str = DEFAULT_LENGTH)
             _pool, partial(
                 llm.chat, system, question,
                 max_tokens=MAX_ANSWER_TOKENS, temperature=0.3, reasoning=False,
+                feature="summaries",
             ),
         )
     except Exception as e:  # noqa: BLE001

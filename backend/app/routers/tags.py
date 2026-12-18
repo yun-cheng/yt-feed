@@ -347,7 +347,7 @@ def llm_label_channel(
     raw_main: list[str] = []
     raw_sug: list[str] = []
     try:
-        out = llm.chat_json(_label_system_prompt(), user)
+        out = llm.chat_json(_label_system_prompt(), user, feature="tagging")
         raw_main = [str(x).lower().strip() for x in out.get("main", []) if str(x).strip()]
         raw_sug = [str(x).lower().strip() for x in out.get("suggested", []) if str(x).strip()]
     except Exception as e:  # missing key / API error / bad JSON — degrade, don't crash

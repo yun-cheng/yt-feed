@@ -187,7 +187,7 @@ async def fill_channel_avatars(records: Sequence[Any], db: AsyncSession) -> None
         finally:
             # Against the day but NOT the archive's share — this is incidental to
             # opening a video, and must not eat the fetching budget.
-            await quota.record(take_quota_delta(), archive=False)
+            await quota.record(take_quota_delta(), archive=False, category="channels", db=db)
 
     for rec in records:
         if not rec.channel_thumbnail:

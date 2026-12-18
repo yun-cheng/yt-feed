@@ -2,10 +2,10 @@
 
 YouTube exposes no RSS feed or Data API endpoint for personalized homepage
 recommendations. The companion Chrome extension reads the ordered video list
-(plus basic fallback metadata) from the user's signed-in youtube.com session
-and posts it here; we enrich the batch with exact stats, publish dates,
-localized titles, channel avatars and scores so every YT Feed sort and filter
-works on it.
+(including the titles YouTube rendered in the user's own language) from the
+user's signed-in youtube.com session and posts it here; we enrich the batch
+with exact stats, publish dates, channel avatars and scores so every YT Feed
+sort and filter works on it.
 """
 
 from __future__ import annotations
@@ -102,12 +102,17 @@ def _serialize(item: YouTubeHomeItem) -> dict:
 
 
 async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[dict]:
-    """Fill stats, publish dates, localized titles, channel avatars and scores.
+    """Fill stats, publish dates, channel avatars, scores and missing titles.
 
     Runs BEFORE the write transaction so network calls never hold SQLite's
     write lock. Reads local snapshots first (previous home items, subscribed
     videos, imported snapshots) so re-syncing within `batch_fetch_video_stats`'s
     hour-long cache keeps all numbers intact.
+
+    Titles from the extension are preserved as-is: `ytInitialData` carries full
+    titles in the user's signed-in YouTube language (including YouTube's
+    auto-translations), whereas `videos.list` uses a fixed `hl` and only
+    returns creator-supplied translations. Local/API titles only fill blanks.
     """
     ids = [v["youtube_id"] for v in videos if v.get("youtube_id")]
     if not ids:
@@ -128,7 +133,7 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
         prev = prev_rows.get(v["youtube_id"])
         if prev is None:
             continue
-        for key in ("channel_id", "channel_name", "channel_thumbnail", "thumbnail_url", "published_at"):
+        for key in ("title", "channel_id", "channel_name", "channel_thumbnail", "thumbnail_url", "published_at"):
             val = getattr(prev, key, "")
             if val and not v.get(key):
                 v[key] = val
@@ -138,8 +143,6 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
                 v[key] = val
         if prev.is_short and not v.get("is_short"):
             v["is_short"] = True
-        if prev.title and (not v.get("title") or len(prev.title) > len(v["title"])):
-            v["title"] = prev.title
 
     # 2. Subscribed-catalog videos + their channels (free).
     known_videos = {
@@ -166,6 +169,8 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
         if row is None:
             continue
         _, title, cid, views, likes, secs, published, thumb, is_short = row
+        if title and not v.get("title"):
+            v["title"] = title
         if cid and not v.get("channel_id"):
             v["channel_id"] = cid
         if cid and cid in known_channels:
@@ -186,8 +191,6 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
             v["published_at"] = published.isoformat()
         if is_short and not v.get("is_short"):
             v["is_short"] = True
-        if title:
-            v["title"] = title
 
     # 3. Imported-video snapshots (free).
     known_imported = {
@@ -200,7 +203,7 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
         imp = known_imported.get(v["youtube_id"])
         if imp is None:
             continue
-        for key in ("channel_id", "channel_name", "channel_thumbnail", "thumbnail_url", "published_at"):
+        for key in ("title", "channel_id", "channel_name", "channel_thumbnail", "thumbnail_url", "published_at"):
             val = getattr(imp, key, "")
             if val and not v.get(key):
                 v[key] = val
@@ -210,8 +213,6 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
                 v[key] = val
         if imp.is_short and not v.get("is_short"):
             v["is_short"] = True
-        if imp.title and (not v.get("title") or len(imp.title) > len(v["title"])):
-            v["title"] = imp.title
 
     # 4. YouTube Data API batch stats (1 quota unit per 50 videos; best-effort).
     loop = asyncio.get_event_loop()
@@ -223,17 +224,15 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
     except youtube_api.QuotaExceeded:
         stats = {}
     finally:
-        await quota.record(youtube_api.take_quota_delta())
+        await quota.record(youtube_api.take_quota_delta(), category="youtube_home")
 
     for v in videos:
         s = stats.get(v["youtube_id"])
         if not s:
             continue
-        for key in ("channel_id", "channel_name", "duration_seconds", "view_count", "like_count", "thumbnail_url"):
+        for key in ("title", "channel_id", "channel_name", "duration_seconds", "view_count", "like_count", "thumbnail_url"):
             if s.get(key) and not v.get(key):
                 v[key] = s[key]
-        if s.get("title"):
-            v["title"] = s["title"]
         if s.get("published_at") and not v.get("published_at"):
             v["published_at"] = s["published_at"].isoformat()
 

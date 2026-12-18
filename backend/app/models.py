@@ -195,6 +195,23 @@ class QuotaLedger(Base):
     quota_day = Column(String, primary_key=True)  # ISO date in US/Pacific
     units = Column(Integer, nullable=False, default=0)
     archive_units = Column(Integer, nullable=False, default=0)
+    # JSON map of {category: units} (e.g. {"feed_refresh": 120, "youtube_home": 6}).
+    breakdown = Column(Text, nullable=False, default="{}")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AiUsageLedger(Base):
+    """OpenRouter / LLM API usage, per UTC day and feature."""
+
+    __tablename__ = "ai_usage_ledger"
+
+    usage_day = Column(String, primary_key=True)  # ISO date in UTC
+    feature = Column(String, primary_key=True)    # captions, summaries, ask, comments, tagging, video_labels, other
+    calls = Column(Integer, nullable=False, default=0)
+    prompt_tokens = Column(Integer, nullable=False, default=0)
+    completion_tokens = Column(Integer, nullable=False, default=0)
+    total_tokens = Column(Integer, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=False, default=0.0)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
@@ -254,6 +271,20 @@ class CaptionTranslation(Base):
     # change to where sentences split can't hand a line to its neighbour.
     by_source = Column(Text, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class TextTranslation(Base):
+    """Cached LLM translations for comments and video Info (title/description).
+
+    Persisted locally with a 30-day TTL so reopening a video after an app
+    restart reuses prior translations while expired rows prune themselves.
+    """
+    __tablename__ = "text_translations"
+
+    target_lang = Column(String, primary_key=True)
+    text_hash = Column(String, primary_key=True)
+    translated = Column(Text, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class GeneratedCaptions(Base):

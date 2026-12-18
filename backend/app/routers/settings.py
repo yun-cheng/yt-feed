@@ -181,3 +181,21 @@ async def test_setting(key: str, request: Request, user: User | None = Depends(a
     await _require_owner_for_keys([key], user)
     ok, text = await check()
     return {"ok": ok, "text": text}
+
+
+@router.get("/usage")
+async def read_usage(
+    days: int = 7,
+    refresh_credit: bool = False,
+    user: User | None = Depends(auth.user_or_sole),
+):
+    """YouTube Data API and AI/OpenRouter usage with per-feature breakdowns."""
+    if not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can view API usage.")
+    from app import ai_usage, quota
+
+    span = max(1, min(int(days or 7), 30))
+    return {
+        "youtube": await quota.summary(days=span),
+        "ai": await ai_usage.summary(days=span, refresh_credit=refresh_credit),
+    }

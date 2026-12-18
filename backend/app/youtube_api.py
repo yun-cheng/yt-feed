@@ -234,6 +234,8 @@ def batch_fetch_video_stats(video_ids: list[str]) -> dict[str, dict[str, Any]]:
                 resp = _ask_sync_server(client, shared, ids_param)
                 if resp is None:
                     break
+                if resp.status_code == 200:
+                    _quota_used += 1
             else:
                 resp = _ask_youtube(client, creds, ids_param)
                 _quota_used += 1
@@ -739,6 +741,19 @@ def fetch_channel_details(channel_id: str = "", handle: str = "") -> dict[str, A
 def get_quota_used() -> int:
     """Return total YouTube Data API quota units used this session."""
     return _quota_used
+
+
+def quota_source() -> str:
+    """Where YouTube Data API calls are billed: 'own', 'shared', or 'none'."""
+    for p in _TOKEN_PATHS:
+        if Path(p).is_file():
+            return "own"
+    if lent_token() is not None:
+        return "own"
+    from app import sync
+    if sync.configured() is not None:
+        return "shared"
+    return "none"
 
 
 def clear_cache():

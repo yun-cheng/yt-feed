@@ -88,6 +88,8 @@ _COLUMN_MIGRATIONS = [
     # NULL marks a row still keyed by position (`lines`); the first read of it
     # converts (feed._stored_translations).
     ("caption_translations", "by_source", "TEXT"),
+    # Per-category YouTube Data API quota breakdown for the usage monitor.
+    ("quota_ledger", "breakdown", "TEXT NOT NULL DEFAULT '{}'"),
 ]
 
 # The tables whose primary key gained `user_id`. A row here that still lacks the

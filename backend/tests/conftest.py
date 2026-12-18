@@ -64,7 +64,7 @@ async def fresh_db():
     open their own sessions through `async_session` (they don't take an injected
     one), so there is no outer transaction for a test to own.
     """
-    from app import runtime_config
+    from app import runtime_config, youtube_api
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
@@ -74,6 +74,8 @@ async def fresh_db():
     # setting, but dropping the table underneath it isn't a write it can see. So
     # a key stored by one test would still answer for the next.
     runtime_config.invalidate()
+    youtube_api._quota_used = 0
+    youtube_api._quota_flushed = 0
     yield
 
 

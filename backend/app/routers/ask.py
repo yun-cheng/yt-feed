@@ -285,7 +285,7 @@ async def ask(
     turns = [{"role": m.role, "content": m.content} for m in history[-HISTORY_TURNS * 2:]]
     turns.append({"role": "user", "content": question})
 
-    stream = llm.chat_stream(system, turns, max_tokens=MAX_ANSWER_TOKENS)
+    stream = llm.chat_stream(system, turns, max_tokens=MAX_ANSWER_TOKENS, feature="ask")
     try:
         first = await anext(stream)
     except llm.LLMError as e:

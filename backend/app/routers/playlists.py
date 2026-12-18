@@ -370,7 +370,7 @@ async def _enrich(db: AsyncSession, videos: list[dict]) -> list[dict]:
     except youtube_api.QuotaExceeded:
         return videos  # the import still lands, just without the numbers
     finally:
-        await quota.record(youtube_api.take_quota_delta())
+        await quota.record(youtube_api.take_quota_delta(), category="playlists")
 
     # Only ever fill a gap, never overwrite. The extension's importer reads a
     # duration straight off the page, and a partial answer from here — 0 views
@@ -492,7 +492,7 @@ async def list_youtube_playlists(
             429, "YouTube's daily quota is spent. It resets at midnight Pacific."
         )
     finally:
-        await quota.record(youtube_api.take_quota_delta())
+        await quota.record(youtube_api.take_quota_delta(), category="playlists")
 
     linked = dict((await db.execute(
         select(Playlist.youtube_id, Playlist.id).where(
@@ -537,7 +537,7 @@ async def lookup_youtube_playlist(
             429, "YouTube's daily quota is spent. It resets at midnight Pacific."
         )
     finally:
-        await quota.record(youtube_api.take_quota_delta())
+        await quota.record(youtube_api.take_quota_delta(), category="playlists")
 
     if found is None:
         raise HTTPException(
@@ -630,7 +630,7 @@ async def _fetch(db: AsyncSession, yt_id: str) -> list[dict]:
             429, "YouTube's daily quota is spent. It resets at midnight Pacific."
         )
     finally:
-        await quota.record(youtube_api.take_quota_delta())
+        await quota.record(youtube_api.take_quota_delta(), category="playlists")
 
     if not videos:
         raise HTTPException(

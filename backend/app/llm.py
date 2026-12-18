@@ -76,6 +76,7 @@ def chat(
     timeout: float = 90,
     reasoning: bool = True,
     provider_sort: str | None = None,
+    feature: str = "other",
 ) -> str:
     """One-shot chat completion. Returns the assistant message text.
 
@@ -109,6 +110,7 @@ def chat(
         ],
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "usage": {"include": True},
     }
     if not reasoning:
         body["reasoning"] = {"enabled": False}
@@ -127,6 +129,8 @@ def chat(
         raise LLMError(f"{via} {resp.status_code}: {resp.text[:200]}")
     data = resp.json()
     _record_usage(data.get("usage"))
+    from app import ai_usage
+    ai_usage.record_sync(feature, data.get("usage"))
     # A 200 doesn't guarantee a completion: providers return null content when the
     # model emits only reasoning tokens, or gets cut off before writing any. Left
     # unguarded that None reaches the caller's .find() as an AttributeError, which
@@ -150,6 +154,7 @@ async def chat_stream(
     timeout: float = 120,
     reasoning: bool = False,
     provider_sort: str | None = None,
+    feature: str = "other",
 ) -> AsyncIterator[str]:
     """A multi-turn completion, yielded token by token as it arrives.
 
@@ -198,6 +203,7 @@ async def chat_stream(
 
     said_something = False
     finish = None
+    stream_usage: dict | None = None
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream(
@@ -222,7 +228,8 @@ async def chat_stream(
                     except ValueError:
                         continue  # a partial frame; the next line carries the rest
                     if chunk.get("usage"):
-                        _record_usage(chunk["usage"])
+                        stream_usage = chunk["usage"]
+                        _record_usage(stream_usage)
                     choices = chunk.get("choices") or []
                     finish = ((choices[0] or {}).get("finish_reason") if choices else None) or finish
                     delta = ((choices[0] or {}).get("delta") or {}).get("content") if choices else None
@@ -231,6 +238,10 @@ async def chat_stream(
                         yield delta
     except httpx.HTTPError as e:
         raise LLMError(f"request failed: {e!r}")
+
+    if said_something or stream_usage:
+        from app import ai_usage
+        await ai_usage.record(feature, stream_usage)
 
     if not said_something:
         # Same failure `chat()` guards: a 200 whose choices carry only reasoning

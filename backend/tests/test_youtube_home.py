@@ -61,6 +61,9 @@ async def test_sync_preserves_order_deduplicates_and_enriches(client, db, monkey
             "duration_seconds": 615,
             "thumbnail_url": "https://img/b.jpg",
         },
+        "eeeeeeeeeee": {
+            "title": "Fallback API Title",
+        },
     })
     monkeypatch.setattr(imported, "fetch_channel_avatars", lambda ids: {
         "UCext222": "https://img/ext-avatar.jpg",
@@ -69,24 +72,25 @@ async def test_sync_preserves_order_deduplicates_and_enriches(client, db, monkey
     res = await client.post("/api/youtube-home", json={
         "videos": [
             {"youtube_id": "not-valid"},
-            {"youtube_id": "bbbbbbbbbbb", "title": "Truncated…"},
+            {"youtube_id": "bbbbbbbbbbb", "title": "User Language Title"},
             {"youtube_id": "aaaaaaaaaaa", "title": "Page Title"},
             {"youtube_id": "bbbbbbbbbbb", "title": "Duplicate"},
             {"youtube_id": "ccccccccccc", "title": "Short Clip", "is_short": True},
+            {"youtube_id": "eeeeeeeeeee", "title": ""},
         ],
     })
     assert res.status_code == 200
     body = res.json()
-    assert body["count"] == 3
+    assert body["count"] == 4
     assert body["synced_at"]
 
     got = (await client.get("/api/youtube-home")).json()
     assert got["synced_at"] == body["synced_at"]
     vids = got["videos"]
-    assert [v["youtube_id"] for v in vids] == ["bbbbbbbbbbb", "aaaaaaaaaaa", "ccccccccccc"]
+    assert [v["youtube_id"] for v in vids] == ["bbbbbbbbbbb", "aaaaaaaaaaa", "ccccccccccc", "eeeeeeeeeee"]
 
-    b, a, c = vids
-    assert b["title"] == "Localized Full Title"
+    b, a, c, e = vids
+    assert b["title"] == "User Language Title"
     assert b["channel_id"] == "UCext222"
     assert b["channel_name"] == "External Chan"
     assert b["channel_thumbnail"] == "https://img/ext-avatar.jpg"
@@ -96,13 +100,14 @@ async def test_sync_preserves_order_deduplicates_and_enriches(client, db, monkey
     assert b["published_at"] == pub.isoformat()
     assert b["score"] > 0
 
-    assert a["title"] == "Catalog Title"
+    assert a["title"] == "Page Title"
     assert a["channel_name"] == "Known Chan"
     assert a["channel_thumbnail"] == "https://img/known.jpg"
     assert a["view_count"] == 12000
 
     assert c["is_short"] is True
     assert c["thumbnail_url"] == "https://i.ytimg.com/vi/ccccccccccc/hqdefault.jpg"
+    assert e["title"] == "Fallback API Title"
 
 
 async def test_resync_replaces_list_and_keeps_cached_stats(client, monkeypatch):

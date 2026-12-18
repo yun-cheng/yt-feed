@@ -51,7 +51,7 @@ PAGES_PER_STEP = 4
 async def _flush_quota(archive: bool = True) -> int:
     """Move what youtube_api just spent into the persisted ledger."""
     spent = take_quota_delta()
-    await quota.record(spent, archive=archive)
+    await quota.record(spent, archive=archive, category="archive" if archive else "feed_refresh")
     return spent
 
 

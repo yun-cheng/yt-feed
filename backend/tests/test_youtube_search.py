@@ -164,13 +164,35 @@ async def test_search_suggest_and_youtube_endpoints(client, db, seeded_user):
         ],
         "continuation": "TOK1",
     }
-    with patch.object(youtube_search, "search_youtube", new=AsyncMock(return_value=fake)):
+    with patch.object(youtube_search, "search_youtube", new=AsyncMock(return_value=fake)), \
+         patch("app.youtube_api.batch_fetch_video_stats", return_value={
+             "jNQXAC9IVRw": {
+                 "view_count": 345_000_000,
+                 "like_count": 17_000_000,
+                 "published_at": datetime(2005, 4, 24, 3, 31, 52, tzinfo=timezone.utc),
+                 "duration_seconds": 19,
+             }
+         }):
         r = await client.get("/api/search/youtube?q=lofi")
         assert r.status_code == 200
         body = r.json()
         assert body["continuation"] == "TOK1"
         assert len(body["videos"]) == 1
+        assert body["videos"][0]["like_count"] == 17_000_000
+        assert body["videos"][0]["view_count"] == 345_000_000
+        assert body["videos"][0]["published_at"] == "2005-04-24T03:31:52+00:00"
+        assert body["videos"][0]["score"] > 0
         assert [(c["youtube_id"], c["in_feed"]) for c in body["channels"]] == [
             ("UCSJ4gkVC6NrvII8umztf0Ow", True),
             ("UC_x5XG1OV2P6uZZ5FSM9Ttw", False),
         ]
+
+    from app.youtube_api import QuotaExceeded
+
+    with patch.object(youtube_search, "search_youtube", new=AsyncMock(return_value=fake)), \
+         patch("app.youtube_api.batch_fetch_video_stats", side_effect=QuotaExceeded("quota")):
+        r = await client.get("/api/search/youtube?q=lofi")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["videos"][0]["view_count"] == 100
+        assert body["videos"][0]["like_count"] == 0

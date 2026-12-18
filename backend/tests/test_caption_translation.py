@@ -209,3 +209,16 @@ async def test_a_comment_falls_back_too(monkeypatch, models, db):
     body = feed.CommentTranslateBody(text="Hello", target="zh-Hant")
     assert await feed.translate_comment(body, db) == {"text": "你好"}
     assert calls == ["main/model", "spare/model"]
+
+
+async def test_caption_translation_surfaces_error_when_all_models_fail(client, captions, monkeypatch, models):
+    from app.llm import LLMError
+    _llm(monkeypatch, {
+        "main/model": [LLMError("no OpenRouter key — add one under Settings → Services")],
+        "spare/model": [LLMError("no OpenRouter key — add one under Settings → Services")],
+    })
+    r = await client.get("/api/feed/captions-translate/vid1?at=0&count=3")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["sentences"] == []
+    assert "no OpenRouter key" in body["error"]

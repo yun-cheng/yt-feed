@@ -121,7 +121,7 @@ def _blanket_labels(channel_title: str | None, tags: list[str], titles: list[str
     )
     user = f"{_channel_context(channel_title, tags)}\n\nSample titles:\n" + "\n".join(titles)
     try:
-        out = llm.chat_json(system, user, max_tokens=512, reasoning=False)
+        out = llm.chat_json(system, user, max_tokens=512, reasoning=False, feature="video_labels")
     except Exception as e:  # noqa: BLE001 — best-effort; tags still cover the common case
         print(f"[video_labels] blanket-subject call failed: {e}")
         return []
@@ -232,7 +232,8 @@ def _label_batch(items: list[tuple[str, str]], vocab: list[str], allow_new: bool
         # videos with no labels and left the channel page saying "finding topics"
         # for as long as it did.
         out = llm.chat_json(
-            _build_prompt(allow_new, stops), user, max_tokens=8192, reasoning=False
+            _build_prompt(allow_new, stops), user, max_tokens=8192, reasoning=False,
+            feature="video_labels",
         )
     except Exception as e:  # missing key / API error / bad JSON — degrade
         print(f"[video_labels] batch failed: {e}")

@@ -312,7 +312,7 @@ async def run_update():
         except QuotaExceeded as e:
             out_of_quota = True
             print(f"  [quota] {e}")
-        await quota.record(take_quota_delta())
+        await quota.record(take_quota_delta(), category="feed_refresh")
         print(f"  API quota used: ~{get_quota_used()} units")
     else:
         print("No new videos to update.")
@@ -366,7 +366,7 @@ async def run_update():
                 print(f"  [quota] {e}; stopping the refresh")
                 break
             print(f"  refreshed {min(i + 250, len(stale_list))}/{len(stale_list)}")
-        await quota.record(take_quota_delta())
+        await quota.record(take_quota_delta(), category="feed_refresh")
         print(f"  Total API quota: ~{get_quota_used()} units")
     else:
         print("No stale videos to refresh.")
@@ -382,14 +382,14 @@ async def run_update():
         except QuotaExceeded as e:
             out_of_quota = True
             print(f"  [quota] {e}; stopping the catch-up")
-        await quota.record(take_quota_delta())
+        await quota.record(take_quota_delta(), category="feed_refresh")
 
     # Lifetime upload counts, so the channel pages can say how much of each
     # archive we hold. ~3 units for a whole library; never gated, because the
     # readout is useful whether or not the fill below is switched on.
     try:
         await archive.refresh_lifetime_counts()
-        await quota.record(take_quota_delta())
+        await quota.record(take_quota_delta(), category="feed_refresh")
     except Exception as e:
         print(f"  [archive] lifetime counts skipped: {e}")
 

@@ -319,3 +319,101 @@ async def test_a_model_failure_is_a_502_and_is_not_cached(client, monkeypatch):
     res = await client.post("/api/feed/comments-translate", json={"text": "hi", "target": "en"})
     assert res.status_code == 502
     assert feed._ct_comment_cache == {}
+
+
+@pytest.mark.asyncio
+async def test_batch_translate_translates_multiple_and_uses_cache(client, monkeypatch):
+    import json
+    from app import llm
+    feed._ct_comment_cache.clear()
+    calls: list[dict] = []
+
+    def fake_chat_json(system, user, **kw):
+        calls.append({"system": system, "user": user})
+        blob = json.loads(user[user.find("{"):])
+        return {k: f"zh:{v}" for k, v in blob.items()}
+
+    monkeypatch.setattr(llm, "chat_json", fake_chat_json)
+    res = await client.post("/api/feed/comments-translate-batch", json={
+        "items": [{"id": "c1", "text": "hello"}, {"id": "c2", "text": "world"}],
+        "target": "zh-Hant",
+    })
+    assert res.status_code == 200
+    assert res.json() == {"translations": {"c1": "zh:hello", "c2": "zh:world"}}
+    assert len(calls) == 1
+
+    # Re-requesting c1 plus a new c3 only sends c3 to the model.
+    res2 = await client.post("/api/feed/comments-translate-batch", json={
+        "items": [{"id": "c1", "text": "hello"}, {"id": "c3", "text": "again"}],
+        "target": "zh-Hant",
+    })
+    assert res2.status_code == 200
+    assert res2.json() == {"translations": {"c1": "zh:hello", "c3": "zh:again"}}
+    assert len(calls) == 2
+    assert "hello" not in calls[1]["user"]
+    assert "again" in calls[1]["user"]
+
+
+@pytest.mark.asyncio
+async def test_batch_translate_info_kind(client, monkeypatch):
+    import json
+    from app import llm
+    feed._ct_comment_cache.clear()
+    seen_sys: list[str] = []
+
+    def fake_chat_json(system, user, **kw):
+        seen_sys.append(system)
+        blob = json.loads(user)
+        return {k: f"tr:{v}" for k, v in blob.items()}
+
+    monkeypatch.setattr(llm, "chat_json", fake_chat_json)
+    res = await client.post("/api/feed/comments-translate-batch", json={
+        "items": [
+            {"id": "title", "text": "My Video"},
+            {"id": "description", "text": "Line 1\n0:30 Intro"},
+        ],
+        "target": "zh-Hant",
+        "kind": "info",
+    })
+    assert res.status_code == 200
+    assert res.json() == {
+        "translations": {"title": "tr:My Video", "description": "tr:Line 1\n0:30 Intro"},
+    }
+    assert "title and description" in seen_sys[0]
+
+
+@pytest.mark.asyncio
+async def test_text_translation_persists_across_restarts_and_expires_after_ttl(client, db, model):
+    from datetime import datetime, timedelta
+    import hashlib
+    from sqlalchemy import select
+    from app.models import TextTranslation
+
+    # First call translates and persists to SQLite.
+    r1 = await client.post("/api/feed/comments-translate", json={"text": "persist me", "target": "zh-Hant"})
+    assert r1.status_code == 200
+    assert r1.json() == {"text": "translated: persist me"}
+    assert len(model) == 1
+
+    # Simulate an app restart by wiping the in-memory L1 cache: still hits SQLite.
+    feed._ct_comment_cache.clear()
+    r2 = await client.post("/api/feed/comments-translate", json={"text": "persist me", "target": "zh-Hant"})
+    assert r2.status_code == 200
+    assert r2.json() == {"text": "translated: persist me"}
+    assert len(model) == 1
+
+    # Age the row past the 30-day TTL and wipe L1: must re-translate and refresh it.
+    text_hash = hashlib.sha1(b"persist me").hexdigest()
+    row = (await db.execute(
+        select(TextTranslation).where(
+            TextTranslation.target_lang == "zh-Hant",
+            TextTranslation.text_hash == text_hash,
+        )
+    )).scalar_one()
+    row.updated_at = datetime.utcnow() - timedelta(days=31)
+    await db.commit()
+    feed._ct_comment_cache.clear()
+
+    r3 = await client.post("/api/feed/comments-translate", json={"text": "persist me", "target": "zh-Hant"})
+    assert r3.status_code == 200
+    assert len(model) == 2
