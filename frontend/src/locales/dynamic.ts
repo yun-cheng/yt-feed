@@ -171,4 +171,7 @@ export const DYNAMIC_MESSAGES: string[] = [
   'Comment translation',
   'Channel tagging',
   'Video topics',
+  // YouTube history writeback (backend/app/app_settings.py)
+  'Sync what you watch back to YouTube',
+  "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.",
 ]

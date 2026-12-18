@@ -836,4 +836,6 @@ export const vi: Record<string, string> = {
   'Translate all': 'Dịch tất cả',
   'Show all original': 'Hiện tất cả bản gốc',
   "Couldn't translate all — try again": 'Không thể dịch tất cả — thử lại',
+  'Sync what you watch back to YouTube': 'Đồng bộ lịch sử xem ngược về YouTube',
+  "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.": 'Khi cài đặt tiện ích Chrome và đăng nhập YouTube, các video bạn xem trong YT Feed cùng tiến độ sẽ được gửi về lịch sử xem YouTube để đề xuất và vị trí xem tiếp luôn đồng bộ.',
 }

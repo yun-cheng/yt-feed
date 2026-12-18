@@ -753,6 +753,7 @@ const HOME_VISIT_COOLDOWN_MS = 2 * 60 * 1000
 const HOME_EXTRA_PAGES = 5
 const HOME_MAX_VIDEOS = 150
 const HOME_DNR_RULE_ID = 9001
+const STATS_DNR_RULE_ID = 9002
 
 const HOME_SKIP_KEYS = new Set([
   'adSlotRenderer',
@@ -775,8 +776,8 @@ const HOME_SKIP_KEYS = new Set([
 /** Brace-matched JSON extraction for inline YouTube page payloads. */
 function extractJson(html, name) {
   let at = -1
-  if (name === 'ytInitialData') {
-    for (const marker of ['var ytInitialData =', 'window["ytInitialData"] =', 'ytInitialData =']) {
+  if (name === 'ytInitialData' || name === 'ytInitialPlayerResponse') {
+    for (const marker of [`var ${name} =`, `window["${name}"] =`, `${name} =`]) {
       at = html.indexOf(marker)
       if (at >= 0) break
     }
@@ -1133,24 +1134,34 @@ async function buildYouTubeAuthHeader() {
 async function ensureYouTubeOriginRule() {
   if (!chrome.declarativeNetRequest?.updateSessionRules || !chrome.runtime?.id) return
   try {
+    const headers = [
+      { header: 'Origin', operation: 'set', value: 'https://www.youtube.com' },
+      { header: 'Referer', operation: 'set', value: 'https://www.youtube.com/' },
+    ]
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [HOME_DNR_RULE_ID],
-      addRules: [{
-        id: HOME_DNR_RULE_ID,
-        priority: 1,
-        action: {
-          type: 'modifyHeaders',
-          requestHeaders: [
-            { header: 'Origin', operation: 'set', value: 'https://www.youtube.com' },
-            { header: 'Referer', operation: 'set', value: 'https://www.youtube.com/' },
-          ],
+      removeRuleIds: [HOME_DNR_RULE_ID, STATS_DNR_RULE_ID],
+      addRules: [
+        {
+          id: HOME_DNR_RULE_ID,
+          priority: 1,
+          action: { type: 'modifyHeaders', requestHeaders: headers },
+          condition: {
+            urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
+            initiatorDomains: [chrome.runtime.id],
+            resourceTypes: ['xmlhttprequest'],
+          },
         },
-        condition: {
-          urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
-          initiatorDomains: [chrome.runtime.id],
-          resourceTypes: ['xmlhttprequest'],
+        {
+          id: STATS_DNR_RULE_ID,
+          priority: 1,
+          action: { type: 'modifyHeaders', requestHeaders: headers },
+          condition: {
+            urlFilter: 'https://www.youtube.com/api/stats/*',
+            initiatorDomains: [chrome.runtime.id],
+            resourceTypes: ['xmlhttprequest'],
+          },
         },
-      }],
+      ],
     })
   } catch { /* ignore in test stubs */ }
 }
@@ -1410,11 +1421,166 @@ async function quietSyncHome() {
   } catch { /* signed out or app closed */ }
 }
 
+/* ── Watch history writeback to YouTube ────────────────────────────────────
+ *
+ * Reports videos watched in YT Feed back to YouTube using the user's signed-in
+ * Chrome session: fetches the watch page to obtain YouTube's signed
+ * `videostatsPlaybackUrl` and `videostatsWatchtimeUrl`, then issues the
+ * playback + watchtime pings first-party on `www.youtube.com`.
+ */
+const CPN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+
+function randomCpn() {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) out += CPN_ALPHABET[bytes[i] & 63]
+  return out
+}
+
+function buildYouTubeStatsUrl(baseUrl, params) {
+  const u = new URL(baseUrl)
+  // Stay first-party on www.youtube.com (matching YouTube's own web player and
+  // our host permission) so Chrome attaches the signed-in session cookies.
+  if (u.hostname === 's.youtube.com') u.hostname = 'www.youtube.com'
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== '' && v != null) u.searchParams.set(k, String(v))
+  }
+  return u.toString()
+}
+
+async function pushWatchToYouTube({ youtube_id, position_seconds, duration_seconds, watched }) {
+  if (!VIDEO_ID_RE.test(youtube_id || '')) throw new Error('Invalid video id')
+  await ensureYouTubeOriginRule()
+
+  const pageRes = await fetch(`https://www.youtube.com/watch?v=${youtube_id}`, {
+    credentials: 'include',
+  })
+  if (!pageRes.ok) throw new Error(`YouTube watch page returned HTTP ${pageRes.status}`)
+  const html = await pageRes.text()
+  if (/"LOGGED_IN"\s*:\s*false/.test(html)) {
+    throw new Error('Sign in to YouTube in Chrome to sync watch history.')
+  }
+
+  const player = extractJson(html, 'ytInitialPlayerResponse')
+  const pt = player?.playbackTracking
+  const playbackBase = pt?.videostatsPlaybackUrl?.baseUrl
+  const watchtimeBase = pt?.videostatsWatchtimeUrl?.baseUrl
+  if (!playbackBase || !watchtimeBase) {
+    throw new Error('Could not read YouTube playback tracking URL.')
+  }
+
+  const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1] || ''
+  const len = Number(player?.videoDetails?.lengthSeconds || duration_seconds || 0)
+  let pos = Math.max(1, Number(position_seconds) || 0)
+  if (len > 0) pos = watched ? len : Math.min(pos, len)
+
+  const seg = Math.min(pos, 15)
+  const st = Math.max(0, pos - seg).toFixed(3)
+  const et = pos.toFixed(3)
+  const rt = (seg + 1.5).toFixed(3)
+  const rtn = String(Math.ceil(seg + 2))
+  const cpn = randomCpn()
+  const common = {
+    cpn,
+    ver: '2',
+    c: 'WEB',
+    cver: clientVersion,
+    volume: '100',
+    muted: '0',
+    len: len > 0 ? String(len) : '',
+  }
+
+  const playbackUrl = buildYouTubeStatsUrl(playbackBase, {
+    ...common,
+    cmt: st,
+    rt: '0.500',
+    lact: '500',
+  })
+  const r1 = await fetch(playbackUrl, { credentials: 'include' })
+  if (!r1.ok && r1.status !== 204) throw new Error(`Playback ping failed (HTTP ${r1.status})`)
+
+  const watchtimeUrl = buildYouTubeStatsUrl(watchtimeBase, {
+    ...common,
+    st,
+    et,
+    cmt: et,
+    state: watched ? 'ended' : 'paused',
+    final: '1',
+    rt,
+    rtn,
+    lact: '1000',
+    fs: '0',
+  })
+  const r2 = await fetch(watchtimeUrl, { credentials: 'include' })
+  if (!r2.ok && r2.status !== 204) throw new Error(`Watchtime ping failed (HTTP ${r2.status})`)
+  return { ok: true }
+}
+
+let writebackInFlight = null
+
+async function flushYouTubeHistoryWriteback() {
+  if (writebackInFlight) return await writebackInFlight
+  const run = (async () => {
+    const destinations = await reachableHomeDestinations()
+    if (!destinations.length) return
+    for (const dest of destinations) {
+      try {
+        const headers = dest.apiKey ? { Authorization: `Bearer ${dest.apiKey}` } : {}
+        const res = await fetch(`${dest.origin}/api/history/youtube-writeback/pending`, {
+          headers,
+          signal: AbortSignal.timeout(2500),
+        })
+        if (!res.ok) continue
+        const body = await res.json().catch(() => null)
+        if (!body?.enabled || !Array.isArray(body.items) || !body.items.length) continue
+
+        const acks = []
+        for (const item of body.items.slice(0, 5)) {
+          try {
+            await pushWatchToYouTube(item)
+            acks.push({
+              youtube_id: item.youtube_id,
+              position_seconds: item.position_seconds,
+              ok: true,
+            })
+          } catch (err) {
+            acks.push({
+              youtube_id: item.youtube_id,
+              position_seconds: item.position_seconds,
+              ok: false,
+              error: String(err?.message || err),
+            })
+            // Stop this cycle if the user isn't signed in to YouTube.
+            if (/sign in/i.test(String(err?.message || err))) break
+          }
+        }
+        if (acks.length) {
+          const postHeaders = { 'Content-Type': 'application/json', ...headers }
+          await fetch(`${dest.origin}/api/history/youtube-writeback/ack`, {
+            method: 'POST',
+            headers: postHeaders,
+            body: JSON.stringify({ items: acks }),
+          })
+        }
+      } catch { /* app closed or older build */ }
+    }
+  })()
+
+  writebackInFlight = run
+  try {
+    await run
+  } finally {
+    if (writebackInFlight === run) writebackInFlight = null
+  }
+}
+
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm?.name === HOME_SYNC_ALARM) {
     void quietSyncHome()
   } else if (alarm?.name === HOME_POLL_ALARM) {
     void checkPendingHomeRefresh()
+    void flushYouTubeHistoryWriteback()
   }
 })
 
@@ -1452,11 +1618,13 @@ chrome.runtime?.onInstalled?.addListener(() => {
   void initBadge()
   ensureHomeAlarms()
   void quietSyncHome()
+  void flushYouTubeHistoryWriteback()
 })
 chrome.runtime?.onStartup?.addListener(() => {
   void initBadge()
   ensureHomeAlarms()
   void quietSyncHome()
+  void flushYouTubeHistoryWriteback()
 })
 void initBadge()
 ensureHomeAlarms()

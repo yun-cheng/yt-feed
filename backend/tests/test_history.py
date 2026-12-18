@@ -420,3 +420,52 @@ async def test_restoring_leaves_a_row_you_have_since_watched_alone(client):
 
     assert (await client.post("/api/history/restore", json=removed)).json()["restored"] is False
     assert (await client.get("/api/history/vid1")).json()["position_seconds"] == 300.0
+
+
+# ── Writeback queue to YouTube ───────────────────────────────────────
+
+
+async def test_writeback_queues_in_app_watches_when_enabled_and_acks(client):
+    from app import app_settings
+
+    # On by default: an in-app watch queues immediately.
+    await report(client, youtube_id="dQw4w9WgXcQ", position=45.0, duration=200)
+    pending = (await client.get("/api/history/youtube-writeback/pending")).json()
+    assert pending["enabled"] is True
+    assert pending["items"] == [{
+        "youtube_id": "dQw4w9WgXcQ",
+        "position_seconds": 45.0,
+        "duration_seconds": 200,
+        "watched": False,
+    }]
+
+    # Turning the setting off hides the queue and stops new writes from queueing.
+    await app_settings.put({"youtube_history_writeback": False}, user_id=1)
+    assert (await client.get("/api/history/youtube-writeback/pending")).json() == {
+        "enabled": False,
+        "items": [],
+    }
+    await app_settings.put({"youtube_history_writeback": True}, user_id=1)
+
+    # Ack marks it synced; a tiny 10s heartbeat stays quiet, a 35s jump re-queues.
+    ack = await client.post("/api/history/youtube-writeback/ack", json={
+        "items": [{"youtube_id": "dQw4w9WgXcQ", "position_seconds": 45.0, "ok": True}],
+    })
+    assert ack.json() == {"status": "ok", "acked": 1}
+    assert (await client.get("/api/history/youtube-writeback/pending")).json()["items"] == []
+
+    await report(client, youtube_id="dQw4w9WgXcQ", position=55.0, duration=200)
+    assert (await client.get("/api/history/youtube-writeback/pending")).json()["items"] == []
+
+    await report(client, youtube_id="dQw4w9WgXcQ", position=85.0, duration=200)
+    assert len((await client.get("/api/history/youtube-writeback/pending")).json()["items"]) == 1
+
+
+async def test_writeback_ignores_reports_coming_from_youtube(client, monkeypatch):
+    from app import app_settings
+    from app.routers import imported as imported_mod
+
+    monkeypatch.setattr(imported_mod, "_extract", lambda vid: _info())
+    await app_settings.put({"youtube_history_writeback": True}, user_id=1)
+    await report_by_id(client, "openedAAAAA", position=120.0, duration=300)
+    assert (await client.get("/api/history/youtube-writeback/pending")).json()["items"] == []

@@ -377,6 +377,20 @@ SPEC: tuple[Spec, ...] = (
         group="Library",
     ),
     Spec(
+        key="youtube_history_writeback",
+        type="bool",
+        default=lambda: True,
+        scope="user",
+        label="Sync what you watch back to YouTube",
+        description=(
+            "With the Chrome extension installed and signed in to YouTube, videos "
+            "you watch in YT Feed are reported to your YouTube watch history with "
+            "your progress so YouTube's recommendations and resume points stay in sync."
+        ),
+        group="Library",
+        status="/api/history/youtube-writeback/status",
+    ),
+    Spec(
         key="playback_speeds",
         # A JSON list of numbers: the rates the player's speed menu offers, and
         # the ones the slower/faster keys step through. One list for both — a

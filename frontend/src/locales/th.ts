@@ -836,4 +836,6 @@ export const th: Record<string, string> = {
   'Translate all': 'แปลทั้งหมด',
   'Show all original': 'แสดงต้นฉบับทั้งหมด',
   "Couldn't translate all — try again": 'แปลทั้งหมดไม่สำเร็จ — ลองอีกครั้ง',
+  'Sync what you watch back to YouTube': 'ซิงก์ประวัติการดูกลับไปยัง YouTube',
+  "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.": 'เมื่อติดตั้งส่วนขยาย Chrome และลงชื่อเข้าใช้ YouTube แล้ว วิดีโอที่คุณดูใน YT Feed พร้อมตำแหน่งการเล่นจะถูกส่งกลับไปยังประวัติการดูของ YouTube เพื่อให้คำแนะนำและจุดเล่นต่อตรงกัน',
 }

@@ -6,12 +6,13 @@ one way — `open-in-app.js` records what you watch *there* into the app's histo
 you watched *here*, so its recommendations and resume points reflect the
 watching you actually did?
 
-**Investigated and deliberately not built.** This is the record of what was
-measured, so that reopening the question starts from evidence rather than from
-the same four guesses. The decision and the design that would have worked are at
-the bottom.
+**Implemented via Path 2 on 2026-12-19.** Earlier passes (2026-08-14, 2026-08-23)
+measured Paths 0, 1 and 1b, and probed Path 2's inputs without firing the stats
+pings. On 2026-12-19, Path 2 was built and verified live against Chrome on macOS:
+first-party `playback` + `watchtime` pings from the extension service worker land
+in `youtube.com/feed/history` with matching progress bars.
 
-**Tested 2026-08-14, extended 2026-08-23**, Chrome on macOS, signed into YouTube in the profile under
+**Originally tested 2026-08-14, extended 2026-08-23, implemented 2026-12-19**, Chrome on macOS, signed into YouTube in the profile under
 test.
 
 ## The API door is shut, and always was
@@ -167,27 +168,28 @@ of Path 2 should carry its own check that the write landed.
 
 ## Where this landed
 
-**Not built. Decided 2026-08-23.** This file is the record, not a plan.
+**Implemented via Path 2 on 2026-12-19 and verified live.**
 
-If it is ever picked up, the shape that survives the evidence is a **batched,
-deliberate flush** rather than a per-video sync. Chrome will not load media in a
-hidden tab, so any working version has to take the foreground — but nothing
-requires it to do so *at the moment you finish watching*. Decoupling the two
-turns an ambush into a scheduling choice:
+The working design pairs a backend queue (`youtube_history_writeback` table and
+`/api/history/youtube-writeback/{pending,ack,status}` endpoints) with the Chrome
+extension's background worker:
 
-1. Queue finished videos in the app — id, position, timestamp — behind a setting
-   that is off by default, next to the existing "record what you watch on
-   youtube.com" switch.
-2. Flush on demand from Settings, one reused tab cycling the queue. At ~0.35s of
-   required playback the per-video cost is page load, roughly three seconds, so
-   a dozen videos is under a minute.
-3. Optionally flush on `chrome.idle` afterwards, aborting when input resumes.
+1. In-app playback (`POST /api/history`) queues watched videos when
+   `youtube_history_writeback` is enabled (on by default under **Settings →
+   Library**). Reports arriving from `youtube.com` (`/api/history/by-id`) skip
+   the queue so playback on YouTube stays one-way.
+2. Every 30 seconds, the extension worker polls pending items across reachable
+   YT Feed instances, fetches `https://www.youtube.com/watch?v=<id>` with
+   Chrome's signed-in cookies, reads `playbackTracking.videostatsPlaybackUrl`
+   and `videostatsWatchtimeUrl` from `ytInitialPlayerResponse`, rewrites
+   `s.youtube.com` to `www.youtube.com` (first-party, with a worker-scoped
+   `Origin`/`Referer` declarativeNetRequest rule), and sends both `playback` and
+   `watchtime` pings sharing a freshly generated `cpn` and realistic
+   `st`/`et`/`cmt`/`rt` timing parameters.
+3. Successful items are acknowledged back to the backend with their synced
+   position; subsequent heartbeats only re-queue once progress moves by at least
+   30 seconds or the video reaches completion.
 
-Two unknowns were never tested and would need answering first:
-
-- **`seekTo(position)` before `playVideo()`** — if the watchtime ping then
-  reports the real position, YouTube's resume points and progress bars would
-  match reality, which was Path 2's only genuine advantage over this.
-- **Pre-roll ads** — `currentTime` tracks the ad, not the video, so a watch may
-  not register until real content starts. This could turn three seconds per
-  video into ten.
+Tested live in the Mac app + Chrome extension on 2026-12-19: watched videos land
+directly on `youtube.com/feed/history` with matching progress bars and zero tabs
+opened.

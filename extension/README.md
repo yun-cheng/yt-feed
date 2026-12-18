@@ -302,26 +302,20 @@ sidebar is a `<video>` too, so `mainVideo()` takes the widest one on the page.
 Same trick as `thumbnailLink`, and for the same reason — it names no YouTube
 element.
 
-## Watch history, from YouTube into the app
+## Watch history, both ways
 
 Watching something on youtube.com writes to the app's history, the same as
 watching it in the app: the red progress bar on the card, the resume point, and
-a row on the History page. There's no button for it — it's what the watch page
-does while you're on it.
+a row on the History page.
 
-**Only this direction**, by decision rather than by accident. The Data API has
-never had a write endpoint for watch history, and the playlist that used to
-stand in for one (`HL`) was withdrawn years ago, so there is nothing to POST to.
-The only thing that registers is a browser playing the video for real, and
-Chrome will not load media in a hidden tab — so it cannot be done quietly in the
-background. It would have to take the foreground, on a tab you didn't ask for,
-every time you finished something.
-
-That was measured rather than guessed, along with three other routes that all
-turned out to be closed:
-[docs/youtube-history-writeback.md](../docs/youtube-history-writeback.md) has
-what each one did. The conclusion was that the cost is worse than the gap, so
-this half doesn't exist.
+In the other direction, videos watched inside YT Feed queue in the backend and
+are synced back to YouTube quietly by the extension's background worker using
+Chrome's signed-in session (via YouTube's first-party `videostats` playback and
+watchtime pings). Both directions are controlled independently under
+**Settings → Library** (**Record what you watch on youtube.com** and **Sync what
+you watch back to YouTube**). See
+[docs/youtube-history-writeback.md](../docs/youtube-history-writeback.md) for
+the full investigation and mechanism.
 
 ### Turning it off
 

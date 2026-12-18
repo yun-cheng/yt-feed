@@ -836,4 +836,6 @@ export const ja: Record<string, string> = {
   'Translate all': 'すべて翻訳',
   'Show all original': 'すべて原文を表示',
   "Couldn't translate all — try again": 'すべて翻訳できませんでした — 再試行',
+  'Sync what you watch back to YouTube': '視聴履歴を YouTube に同期',
+  "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.": 'Chrome 拡張機能をインストールして YouTube にログインしていると、YT Feed で視聴した動画と再生位置が YouTube の視聴履歴に送信され、おすすめや再開位置が同期されます。',
 }

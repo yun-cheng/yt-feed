@@ -8,18 +8,24 @@ writes here are frequent and small — one upsert keyed by video id, no history
 of individual sessions.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import app_settings, auth, receipts
 from app.database import async_session
-from app.models import User, WatchHistory
+from app.models import User, WatchHistory, YouTubeHistoryWriteback
 
 router = APIRouter(prefix="/history")
+
+# Minimum progress movement (in seconds) before re-reporting an already-synced
+# video back to YouTube, so normal 10s heartbeats don't spam YouTube.
+_WRITEBACK_STEP_SECONDS = 30.0
+_WRITEBACK_ERR_TTL = timedelta(minutes=15)
+_writeback_last_error: dict[int, tuple[datetime, str]] = {}
 
 # A video counts as watched at 90% — past that it's credits, outros and end
 # cards — or within the last minute, which covers long videos where 90% still
@@ -100,6 +106,106 @@ async def list_history(
     return [_serialize(h) for h in rows]
 
 
+def _needs_writeback(row: YouTubeHistoryWriteback) -> bool:
+    if row.synced_at is None or row.synced_position is None:
+        return True
+    if row.updated_at is None or row.updated_at <= row.synced_at:
+        return False
+    if row.watched and row.duration_seconds > 0 and row.synced_position < row.duration_seconds * WATCHED_RATIO:
+        return True
+    return abs((row.position_seconds or 0.0) - row.synced_position) >= _WRITEBACK_STEP_SECONDS
+
+
+class WritebackAckItem(BaseModel):
+    youtube_id: str
+    position_seconds: float = 0.0
+    ok: bool = True
+    error: str = ""
+
+
+class WritebackAckBody(BaseModel):
+    items: list[WritebackAckItem]
+
+
+@router.get("/youtube-writeback/pending")
+async def pending_youtube_writeback(
+    user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
+    """Videos watched in YT Feed waiting for the extension to report to YouTube."""
+    enabled = bool(await app_settings.get("youtube_history_writeback", user.id))
+    if not enabled:
+        return {"enabled": False, "items": []}
+    rows = (await db.execute(
+        select(YouTubeHistoryWriteback)
+        .where(YouTubeHistoryWriteback.user_id == user.id)
+        .order_by(YouTubeHistoryWriteback.updated_at.asc())
+    )).scalars().all()
+    pending = [
+        {
+            "youtube_id": r.youtube_id,
+            "position_seconds": round(float(r.position_seconds or 0.0), 1),
+            "duration_seconds": int(r.duration_seconds or 0),
+            "watched": bool(r.watched),
+        }
+        for r in rows
+        if _needs_writeback(r)
+    ][:10]
+    return {"enabled": True, "items": pending}
+
+
+@router.post("/youtube-writeback/ack")
+async def ack_youtube_writeback(
+    body: WritebackAckBody,
+    user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
+    """Record which queued watches the extension reported to YouTube."""
+    now = datetime.utcnow()
+    acked = 0
+    last_err = ""
+    for item in body.items:
+        row = await db.get(YouTubeHistoryWriteback, (user.id, item.youtube_id))
+        if item.ok:
+            if row is not None:
+                row.synced_position = float(item.position_seconds or row.position_seconds or 0.0)
+                row.synced_at = now
+                acked += 1
+        elif item.error:
+            last_err = item.error.strip()[:240]
+    await db.commit()
+    if acked > 0:
+        _writeback_last_error.pop(user.id, None)
+    elif last_err:
+        _writeback_last_error[user.id] = (now, last_err)
+    return {"status": "ok", "acked": acked}
+
+
+@router.get("/youtube-writeback/status")
+async def youtube_writeback_status(
+    user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
+    """Live one-line readout under Settings → Library."""
+    if not await app_settings.get("youtube_history_writeback", user.id):
+        return {"text": None}
+    rows = (await db.execute(
+        select(YouTubeHistoryWriteback).where(YouTubeHistoryWriteback.user_id == user.id)
+    )).scalars().all()
+    pending = sum(1 for r in rows if _needs_writeback(r))
+    synced = sum(1 for r in rows if r.synced_at is not None)
+    err_entry = _writeback_last_error.get(user.id)
+    if err_entry and datetime.utcnow() - err_entry[0] <= _WRITEBACK_ERR_TTL:
+        return {"text": f"Last YouTube sync failed: {err_entry[1]}"}
+    if pending:
+        noun = "video" if pending == 1 else "videos"
+        return {"text": f"{pending} {noun} waiting for Chrome extension ({synced} synced)."}
+    if synced:
+        noun = "video" if synced == 1 else "videos"
+        return {"text": f"{synced} {noun} synced to YouTube."}
+    return {"text": "Ready — watches in YT Feed will sync via Chrome."}
+
+
 @router.get("/{video_id}")
 async def get_history(
     video_id: str,
@@ -111,16 +217,13 @@ async def get_history(
     return _serialize(h) if h else {}
 
 
-@router.post("")
-async def report_progress(
+async def _record_progress(
     p: ProgressUpdate,
-    user: User = Depends(auth.account),
-    db: AsyncSession = Depends(get_db),
+    user: User,
+    db: AsyncSession,
+    *,
+    enqueue_writeback: bool,
 ):
-    """Record how far into a video the player has got (upsert).
-
-    Called on a timer while playing, and once more when the page closes.
-    """
     if p.position_seconds < MIN_POSITION_SECONDS:
         return {"status": "ignored"}
 
@@ -157,8 +260,39 @@ async def report_progress(
         h.like_count = p.like_count
         h.is_short = p.is_short
         h.score = p.score
+    if enqueue_writeback and await app_settings.get("youtube_history_writeback", user.id):
+        wb = await db.get(YouTubeHistoryWriteback, (user.id, p.youtube_id))
+        if wb is None:
+            wb = YouTubeHistoryWriteback(
+                user_id=user.id,
+                youtube_id=p.youtube_id,
+                position_seconds=p.position_seconds,
+                duration_seconds=p.duration_seconds or h.duration_seconds or 0,
+                watched=bool(h.watched),
+                updated_at=now,
+            )
+            db.add(wb)
+        else:
+            wb.position_seconds = p.position_seconds
+            if p.duration_seconds:
+                wb.duration_seconds = p.duration_seconds
+            wb.watched = bool(wb.watched) or bool(h.watched)
+            wb.updated_at = now
     await db.commit()
     return {"status": "ok", "watched": h.watched}
+
+
+@router.post("")
+async def report_progress(
+    p: ProgressUpdate,
+    user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
+    """Record how far into a video the player has got (upsert).
+
+    Called on a timer while playing, and once more when the page closes.
+    """
+    return await _record_progress(p, user, db, enqueue_writeback=True)
 
 
 class ProgressById(BaseModel):
@@ -215,7 +349,7 @@ async def report_progress_by_id(
     resolved_duration = int(snapshot.pop("duration_seconds", 0) or 0)
     duration = p.duration_seconds or resolved_duration
 
-    return await report_progress(
+    return await _record_progress(
         ProgressUpdate(
             youtube_id=video_id,
             **snapshot,
@@ -224,6 +358,7 @@ async def report_progress_by_id(
         ),
         user,
         db,
+        enqueue_writeback=False,
     )
 
 

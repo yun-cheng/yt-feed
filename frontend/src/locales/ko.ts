@@ -836,4 +836,6 @@ export const ko: Record<string, string> = {
   'Translate all': '모두 번역',
   'Show all original': '모두 원문 보기',
   "Couldn't translate all — try again": '모두 번역할 수 없습니다 — 다시 시도',
+  'Sync what you watch back to YouTube': '시청 기록을 YouTube로 동기화',
+  "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.": 'Chrome 확장 프로그램이 설치되어 있고 YouTube에 로그인되어 있으면 YT Feed에서 시청한 영상과 재생 위치가 YouTube 시청 기록에 반영되어 추천과 이어보기 위치가 동기화됩니다.',
 }

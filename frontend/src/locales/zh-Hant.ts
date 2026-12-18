@@ -837,4 +837,6 @@ export const zhHant: Record<string, string> = {
   'Translate all': '全部翻譯',
   'Show all original': '全部顯示原文',
   "Couldn't translate all — try again": '無法全部翻譯 — 再試一次',
+  'Sync what you watch back to YouTube': '將觀看紀錄同步回 YouTube',
+  "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.": '安裝 Chrome 擴充功能並登入 YouTube 後，你在 YT Feed 觀看的影片與進度會回報到 YouTube 觀看紀錄，讓 YouTube 的推薦與續播進度保持同步。',
 }

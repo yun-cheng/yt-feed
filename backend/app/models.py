@@ -422,6 +422,24 @@ class WatchHistory(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, index=True)
 
 
+class YouTubeHistoryWriteback(Base):
+    """In-app watches queued for the Chrome extension to report back to YouTube.
+
+    Populated only by in-app playback (`POST /api/history`) when the user turns
+    on `youtube_history_writeback`, never by `/by-id` reports from youtube.com.
+    """
+    __tablename__ = "youtube_history_writeback"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    youtube_id = Column(String, primary_key=True)
+    position_seconds = Column(Float, nullable=False, default=0.0)
+    duration_seconds = Column(Integer, nullable=False, default=0)
+    watched = Column(Boolean, nullable=False, default=False)
+    synced_position = Column(Float, nullable=True)
+    synced_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ImportedVideo(Base):
     """A one-off video the user imported by pasting its URL.
 
