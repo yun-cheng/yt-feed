@@ -14,8 +14,8 @@ type Props = {
   // neither meaning is reached by cycling past the other.
   onExcludeTag?: (tag: string) => void
   onSetTags: (tags: string[]) => void
-  page: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
-  onPageChange: (p: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => void
+  page: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
+  onPageChange: (p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => void
   onHome: () => void
   onToggleCollapse: () => void
   onClearFilter: () => void
@@ -90,6 +90,13 @@ const GROUP_ORDER = [
 const HomeIcon = () => (
   <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
     <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>
+  </svg>
+)
+
+const YouTubeHomeIcon = () => (
+  <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} aria-hidden="true">
+    <path strokeLinecap="round" strokeLinejoin="round" d="M3 10.5L12 3l9 7.5M5 9.5V19a1.5 1.5 0 001.5 1.5h11A1.5 1.5 0 0019 19V9.5"/>
+    <path fill="currentColor" stroke="none" d="M10.2 11.4v5.2l4.5-2.6-4.5-2.6z"/>
   </svg>
 )
 
@@ -485,6 +492,16 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
             <span className="text-[10px]">{t('My Feed')}</span>
           </button>
           <button
+            onClick={() => onPageChange('youtubehome')}
+            aria-current={page === 'youtubehome' ? 'page' : undefined}
+            className={`w-full flex flex-col items-center gap-0.5 py-3 transition-colors ${
+              page === 'youtubehome' ? 'text-white' : 'text-shade-99 hover:text-white'
+            }`}
+          >
+            <YouTubeHomeIcon />
+            <span className="text-[10px]">{t('YT Home')}</span>
+          </button>
+          <button
             onClick={() => onPageChange('channels')}
             className={`w-full flex flex-col items-center gap-0.5 py-3 transition-colors ${
               page === 'channels' ? 'text-white' : 'text-shade-99 hover:text-white'
@@ -619,6 +636,18 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
         >
           <HomeIcon />
           {t('My Feed')}
+        </button>
+        <button
+          onClick={() => onPageChange('youtubehome')}
+          aria-current={page === 'youtubehome' ? 'page' : undefined}
+          className={`w-full flex items-center gap-4 px-4 py-2.5 text-sm transition-colors ${
+            page === 'youtubehome'
+              ? 'bg-shade-27 text-white font-medium'
+              : 'text-shade-aa hover:bg-shade-1a hover:text-white'
+          }`}
+        >
+          <YouTubeHomeIcon />
+          {t('YouTube Home')}
         </button>
         <button
           onClick={() => onPageChange('channels')}

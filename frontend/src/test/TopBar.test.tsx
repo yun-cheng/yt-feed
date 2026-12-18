@@ -1,6 +1,8 @@
-import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import TopBar from '../components/TopBar'
+
+afterEach(() => { vi.restoreAllMocks() })
 
 const defaultProps = {
   variant: 'feed' as const,
@@ -59,7 +61,7 @@ describe('TopBar', () => {
 
   it('renders a search box', () => {
     render(<TopBar {...defaultProps} />)
-    expect(screen.getByRole('textbox', { name: 'Search' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Search' })).toBeInTheDocument()
   })
 
   it('renders channel variant controls in topbar', () => {
@@ -106,5 +108,78 @@ describe('TopBar — search scope', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Search only this channel' }))
     expect(onScopeToggle).toHaveBeenCalled()
     expect(onSearchChange).not.toHaveBeenCalled()
+  })
+})
+
+describe('TopBar — YouTube search mode & live suggestions', () => {
+  it('switches between My Feed and YouTube search modes', () => {
+    const onSearchModeChange = vi.fn()
+    render(<TopBar {...defaultProps} searchMode="feed" onSearchModeChange={onSearchModeChange} />)
+    const feedBtn = screen.getByRole('button', { name: 'My Feed' })
+    const ytBtn = screen.getByRole('button', { name: 'Search YouTube' })
+    expect(feedBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(ytBtn).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(ytBtn)
+    expect(onSearchModeChange).toHaveBeenCalledWith('youtube')
+  })
+
+  it('hides local scope buttons (such as In YouTube Home) when in YouTube search mode', () => {
+    const { rerender } = render(
+      <TopBar
+        {...defaultProps}
+        searchMode="feed"
+        onSearchModeChange={vi.fn()}
+        scopeLabel="In YouTube Home"
+        onScopeToggle={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Search only YouTube Home' })).toBeInTheDocument()
+
+    rerender(
+      <TopBar
+        {...defaultProps}
+        searchMode="youtube"
+        onSearchModeChange={vi.fn()}
+        scopeLabel="In YouTube Home"
+        onScopeToggle={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Search only YouTube Home' })).not.toBeInTheDocument()
+  })
+
+  it('shows live YouTube keyword suggestions and supports keyboard selection', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ query: 'lofi', suggestions: ['lofi girl', 'lofi beats'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    const onSearchChange = vi.fn()
+    const onSearchSubmit = vi.fn()
+    render(
+      <TopBar
+        {...defaultProps}
+        searchQuery="lofi"
+        onSearchChange={onSearchChange}
+        onSearchSubmit={onSearchSubmit}
+      />,
+    )
+    const input = screen.getByRole('combobox', { name: 'Search' })
+    fireEvent.focus(input)
+
+    const opt1 = await screen.findByRole('option', { name: 'lofi girl' })
+    expect(opt1).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'lofi beats' })).toBeInTheDocument()
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(opt1).toHaveAttribute('aria-selected', 'true')
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSearchChange).toHaveBeenCalledWith('lofi girl')
+    expect(onSearchSubmit).toHaveBeenCalledWith('lofi girl')
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
   })
 })

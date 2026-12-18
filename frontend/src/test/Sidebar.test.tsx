@@ -97,6 +97,16 @@ describe('Sidebar — expanded', () => {
     expect(onPageChange).toHaveBeenCalledWith('channels')
   })
 
+  it('renders and activates YouTube Home nav button', () => {
+    const onPageChange = vi.fn()
+    render(<Sidebar {...defaultProps} page="youtubehome" onPageChange={onPageChange} />)
+    const btn = screen.getByRole('button', { name: /YouTube Home/i })
+    expect(btn.className).toMatch(/bg-shade-27\b/)
+    expect(btn).toHaveAttribute('aria-current', 'page')
+    fireEvent.click(btn)
+    expect(onPageChange).toHaveBeenCalledWith('youtubehome')
+  })
+
   it('highlights active page in nav', () => {
     render(<Sidebar {...defaultProps} page="channels" />)
     const channelsBtn = screen.getByRole('button', { name: /Channels/i })

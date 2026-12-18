@@ -38,6 +38,7 @@ export type SortOption = { value: string; label: string }
 // order.
 const PAGE_SORTS: Record<string, readonly SortOption[]> = {
   feed: SORT_OPTIONS,
+  youtubehome: listSortOptions('Recommended'),
   channel: SORT_OPTIONS,
   channels: CHANNEL_SORT_OPTIONS,
   watchlater: listSortOptions('Saved'),

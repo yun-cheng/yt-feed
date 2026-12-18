@@ -31,6 +31,9 @@ export type PageDefaultOverrides = Record<string, Partial<PageDefault>>
 // that default is left out, so ordinary URLs stay short.
 export const BUILT_IN_DEFAULTS: Record<string, PageDefault> = {
   feed: { age: '0-3', sort: 'likes', watch: DEFAULT_WATCH_STATUSES },
+  // YouTube Home often recommends older videos, so open on all time and
+  // preserve YouTube's recommendation order ('recent').
+  youtubehome: { age: '0-all', sort: 'recent', watch: DEFAULT_WATCH_STATUSES },
   // A channel page opens on a wider window (one channel posts far less often)
   // and with nothing filtered out — you came to see what it has.
   channel: { age: '0-30', sort: 'likes', watch: [] },
@@ -65,7 +68,7 @@ export const DEFAULT_PAGES = Object.keys(BUILT_IN_DEFAULTS)
 // Watch Later and Imported don't HAVE a watch selection of their own — they
 // read the feed's, one list of statuses for all three. So they have no default
 // of their own either: theirs is whatever the feed's is.
-export const SHARES_FEED_WATCH = new Set(['watchlater', 'imported'])
+export const SHARES_FEED_WATCH = new Set(['watchlater', 'imported', 'youtubehome'])
 
 /**
  * One page's defaults under a given set of overrides. Pure, so the settings

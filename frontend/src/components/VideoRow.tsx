@@ -81,13 +81,15 @@ export default function VideoRow({ group, onChannelClick, sort, watchLaterIds, o
   return (
     <section className="mb-8">
       {/* Group header */}
-      <div className="flex items-center gap-2 mb-4">
-        {group.icon && <span className="text-lg">{group.icon}</span>}
-        <h2 className="text-lg font-semibold text-white">{group.name}</h2>
-        <span className="text-xs text-shade-99 ml-1">
-          {(() => { const n = totalCount ?? group.videos.length; return tn(n, '{n} video', '{n} videos') })()}
-        </span>
-      </div>
+      {group.name && (
+        <div className="flex items-center gap-2 mb-4">
+          {group.icon && <span className="text-lg">{group.icon}</span>}
+          <h2 className="text-lg font-semibold text-white">{group.name}</h2>
+          <span className="text-xs text-shade-99 ml-1">
+            {(() => { const n = totalCount ?? group.videos.length; return tn(n, '{n} video', '{n} videos') })()}
+          </span>
+        </div>
+      )}
 
       {/* Video grid */}
       <div className={`grid gap-x-4 gap-y-6 ${

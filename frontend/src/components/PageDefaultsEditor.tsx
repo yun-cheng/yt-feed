@@ -11,6 +11,7 @@ import { t } from '../lib/i18n'
 // In the order the sidebar lists them, named the way it names them.
 const PAGES: { page: string; label: string }[] = [
   { page: 'feed', label: 'Home' },
+  { page: 'youtubehome', label: 'YouTube Home' },
   { page: 'channel', label: 'A channel' },
   { page: 'channels', label: 'Channels' },
   { page: 'watchlater', label: 'Watch Later' },

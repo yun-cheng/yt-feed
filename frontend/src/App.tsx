@@ -21,8 +21,9 @@ import PlaylistsPage from './components/PlaylistsPage'
 import type { PlaylistSummary } from './components/PlaylistsPage'
 import PlaylistPage from './components/PlaylistPage'
 import WatchPage from './components/WatchPage'
-import type { TopBarVariant } from './components/TopBar'
+import type { SearchMode, TopBarVariant } from './components/TopBar'
 import ImportedPage from './components/ImportedPage'
+import YouTubeHomePage from './components/YouTubeHomePage'
 import HistoryPage from './components/HistoryPage'
 import ImportDialog from './components/ImportDialog'
 import type { ImportResult } from './components/ImportDialog'
@@ -37,6 +38,7 @@ import { DEFAULT_RANGE, formatAge, inWindow, parseAge, stampMs } from './lib/tim
 import { DEFAULT_PAGES, DEFAULT_WATCH_STATUSES, defaultsFor, setPageDefaultOverrides } from './lib/pageDefaults'
 import type { TimeRange } from './lib/timeWindow'
 import { t } from './lib/i18n'
+import { hasHomeSync, requestExtensionHomeSync } from './lib/ext'
 import { TITLE_RANK, useDocumentTitle } from './lib/title'
 import { savePref } from './lib/prefs'
 
@@ -222,7 +224,7 @@ export function filterByLength<T extends VideoItem>(videos: T[], lengths: string
 // mounted underneath with its scroll and loaded videos intact.
 // 'local' is the list of local folders; 'localfolder' is one folder's videos.
 // /local/:folderId/:videoId is likewise an OVERLAY over the folder page.
-type Page = 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
+type Page = 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
 
 type PathState = {
   page: Page
@@ -264,6 +266,7 @@ function parsePath(): PathState {
     channelId: null, playlistId: null, videoId: null, startAt: null,
     localFolderId: null, localVideoId: null,
   }
+  if (path === '/youtube-home') return { page: 'youtubehome', ...base }
   if (path === '/channels') return { page: 'channels', ...base }
   if (path === '/watchlater') return { page: 'watchlater', ...base }
   if (path === '/downloads') return { page: 'downloads', ...base }
@@ -302,12 +305,12 @@ const defaultRange = (page: string) => parseAge(defaultsFor(page).age) ?? DEFAUL
 // These same sets decide what the sidebar renders: a filter that can't change
 // what you're looking at shouldn't be there to click, and it shouldn't be in the
 // URL either. One table, so the two can't disagree.
-const USES_WINDOW = new Set(['feed', 'channel', 'watchlater', 'imported', 'downloads', 'history', 'playlist'])
+const USES_WINDOW = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'imported', 'downloads', 'history', 'playlist'])
 /** Whether a page has a time window at all (Channels, a grid of channels, doesn't). */
 export const pageHasWindow = (page: string) => USES_WINDOW.has(page)
-const USES_SORT = new Set(['feed', 'channel', 'channels', 'watchlater', 'imported', 'downloads', 'history', 'playlist'])
-const USES_WATCH = new Set(['feed', 'watchlater', 'channel', 'history', 'imported', 'playlist'])
-const USES_SHORTS = new Set(['feed', 'channel', 'history'])
+const USES_SORT = new Set(['feed', 'youtubehome', 'channel', 'channels', 'watchlater', 'imported', 'downloads', 'history', 'playlist'])
+const USES_WATCH = new Set(['feed', 'youtubehome', 'watchlater', 'channel', 'history', 'imported', 'playlist'])
+const USES_SHORTS = new Set(['feed', 'youtubehome', 'channel', 'history'])
 // Tags are attached to channels, so they only filter lists of subscribed
 // channels' videos. A channel page swaps them for that channel's own topics;
 // imported videos come from channels you don't follow and have no tags at all.
@@ -318,12 +321,12 @@ const USES_HIDDEN = new Set(['feed'])
 // the two server-paged lists filter in SQL (see routers/summaries.py's
 // summarised_video_ids), the rest client-side off the map every card already
 // reads. Not on `channels`, which lists channels rather than videos.
-const USES_SUMMARISED = new Set(['feed', 'channel', 'watchlater', 'history', 'imported', 'playlist'])
+const USES_SUMMARISED = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'history', 'imported', 'playlist'])
 // "How long is it" applies wherever videos are listed, for the same reason the
 // summarised filter does — and split the same way: the two server-paged lists
 // filter in SQL (LENGTH_BUCKETS in routers/tags.py), the rest client-side off
 // the duration every card already shows.
-const USES_LENGTH = new Set(['feed', 'channel', 'watchlater', 'history', 'imported', 'playlist'])
+const USES_LENGTH = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'history', 'imported', 'playlist'])
 /**
  * The pages the search box can be confined to in place — every one that holds
  * its whole list already, so it filters on the client under the page's own
@@ -331,6 +334,7 @@ const USES_LENGTH = new Set(['feed', 'channel', 'watchlater', 'history', 'import
  * (A channel is scoped too, but it searches on the server; see searchChannel.)
  */
 export const SEARCHABLE_PAGES: Partial<Record<Page, string>> = {
+  youtubehome: 'In YouTube Home',
   channels: 'In channels',
   history: 'In history',
   watchlater: 'In Watch Later',
@@ -384,6 +388,7 @@ type QueryState = {
   // filter" value at once, so unlike `watch` it needs no way to spell nothing.
   length: string[]
   q: string
+  searchMode: SearchMode
 }
 
 function parseQuery(page: Page): QueryState {
@@ -401,6 +406,7 @@ function parseQuery(page: Page): QueryState {
     summarised: p.get('summarised') === '1',
     length: p.get('length')?.split(',').filter(Boolean) ?? [],
     q: p.get('q') || '',
+    searchMode: page === 'search' && p.get('source') === 'youtube' ? 'youtube' : 'feed',
   }
 }
 
@@ -418,6 +424,7 @@ export type UrlState = {
   summarised?: boolean
   length?: string[]
   q?: string
+  searchMode?: SearchMode
 }
 
 export function buildPath(s: UrlState): string {
@@ -445,9 +452,11 @@ export function buildPath(s: UrlState): string {
   // on a library page (History, a playlist, …) it's that page filtered the
   // same way. Same param every time — the page it sits on is what says which.
   if ((page === 'search' || page === 'channel' || page in SEARCHABLE_PAGES) && s.q) params.set('q', s.q)
+  if (page === 'search' && s.searchMode === 'youtube') params.set('source', 'youtube')
   const qs = params.toString()
 
   const path = page === 'feed' ? '/'
+    : page === 'youtubehome' ? '/youtube-home'
     : page === 'channel' && s.channelId ? `/channel/${s.channelId}`
     // Carries its id like a channel page does, so its window and sort can ride
     // in the query beside it and survive a refresh.
@@ -520,6 +529,7 @@ function stateFromUrl() {
   return {
     ...path,
     q: q.q,
+    searchMode: q.searchMode,
     // A `?q=` on a channel page IS the scope — there's nowhere else it could be
     // confined to — so the URL never has to name the channel twice.
     inChannel: owns('channel') && q.q ? path.channelId : null,
@@ -531,7 +541,7 @@ function stateFromUrl() {
     summarised: q.summarised,
     lengths: q.length,
     views,
-    watchStatuses: owns('feed', 'watchlater', 'imported') && q.watch !== null ? q.watch : loadWatchStatuses(),
+    watchStatuses: owns('feed', 'youtubehome', 'watchlater', 'imported') && q.watch !== null ? q.watch : loadWatchStatuses(),
     channelWatchStatuses: owns('channel') && q.watch !== null ? q.watch : defaultsFor('channel').watch,
     playlistWatchStatuses: owns('playlist') && q.watch !== null ? q.watch : defaultsFor('playlist').watch,
     historyWatchStatuses: owns('history') && q.watch !== null ? q.watch : defaultsFor('history').watch,
@@ -723,6 +733,7 @@ const FEED_PAGE_SIZE = 60  // home-feed pagination: videos fetched per page
 // The tab title of each page that has one name. The same words as its
 // sidebar entry.
 const PAGE_TITLES: Partial<Record<Page, string>> = {
+  youtubehome: 'YouTube Home',
   channels: 'Channels',
   watchlater: 'Watch Later',
   downloads: 'Downloads',
@@ -761,6 +772,8 @@ export default function App() {
   // A cold load of /local/:folder/:video has always worked this way.
   const overlayOpenRef = useRef<boolean>(false)
   const [searchInput, setSearchInput] = useState<string>(init.q)
+  const [searchMode, setSearchMode] = useState<SearchMode>(init.searchMode)
+  const [searchSubmitSeq, setSearchSubmitSeq] = useState(0)
   // Search scope: the channel a search is confined to. Set, the box filters that
   // channel's own page — so the window, the sort, the topic chips and the watch
   // statuses all go on applying, which a results page of its own could not do.
@@ -1054,6 +1067,104 @@ export default function App() {
     await undoable.removeImported(video.youtube_id, fetchImported)
   }, [fetchImported])
 
+  // ── YouTube Home feed ─────────────────────────────────
+  // Personalized recommendations synced from the user's signed-in YouTube
+  // homepage by the companion Chrome extension.
+  const [youtubeHome, setYoutubeHome] = useState<VideoItem[]>([])
+  const [youtubeHomeSyncedAt, setYoutubeHomeSyncedAt] = useState<string | null>(null)
+  const [youtubeHomeSyncing, setYoutubeHomeSyncing] = useState(false)
+  const [youtubeHomeWaiting, setYoutubeHomeWaiting] = useState(false)
+  const [youtubeHomeError, setYoutubeHomeError] = useState<string | null>(null)
+  const youtubeHomePollRef = useRef<number | null>(null)
+
+  const stopYouTubeHomePoll = useCallback(() => {
+    if (youtubeHomePollRef.current !== null) {
+      window.clearInterval(youtubeHomePollRef.current)
+      youtubeHomePollRef.current = null
+    }
+  }, [])
+
+  useEffect(() => stopYouTubeHomePoll, [stopYouTubeHomePoll])
+
+  const fetchYouTubeHome = useCallback(async (): Promise<{ videos: VideoItem[]; synced_at: string | null; last_error: string | null } | null> => {
+    try {
+      const res = await apiFetch('/api/youtube-home')
+      if (!res.ok) return null
+      const data = await res.json()
+      const videos: VideoItem[] = Array.isArray(data.videos) ? data.videos : []
+      const syncedAt: string | null = typeof data.synced_at === 'string' ? data.synced_at : null
+      const lastError: string | null = typeof data.last_error === 'string' ? data.last_error : null
+      setYoutubeHome(videos)
+      setYoutubeHomeSyncedAt(syncedAt)
+      return { videos, synced_at: syncedAt, last_error: lastError }
+    } catch {
+      return null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (page === 'youtubehome') void fetchYouTubeHome()
+  }, [page, fetchYouTubeHome])
+
+  const refreshYouTubeHome = useCallback(async () => {
+    if (youtubeHomeSyncing) return
+    stopYouTubeHomePoll()
+    setYoutubeHomeSyncing(true)
+    setYoutubeHomeWaiting(false)
+    setYoutubeHomeError(null)
+
+    // In Chrome with the companion extension loaded on this tab, sync directly
+    // through marker.js for an immediate round-trip.
+    if (hasHomeSync()) {
+      const reply = await requestExtensionHomeSync()
+      if (reply.ok) {
+        await fetchYouTubeHome()
+        setYoutubeHomeSyncing(false)
+        return
+      }
+      setYoutubeHomeError(reply.error || t('Could not reach the Chrome extension. Make sure Chrome is open with YT Feed companion reloaded.'))
+      setYoutubeHomeSyncing(false)
+      return
+    }
+
+    // Outside Chrome (e.g. the Mac app), post a refresh request that the Chrome
+    // extension's background worker picks up, then poll for the new snapshot.
+    const prevSyncedAt = youtubeHomeSyncedAt
+    try {
+      const req = await apiFetch('/api/youtube-home/refresh-request', { method: 'POST' })
+      if (!req.ok) throw new Error(`HTTP ${req.status}`)
+    } catch {
+      setYoutubeHomeError(t('Could not reach the Chrome extension. Make sure Chrome is open with YT Feed companion reloaded.'))
+      setYoutubeHomeSyncing(false)
+      return
+    }
+
+    setYoutubeHomeWaiting(true)
+    const startedAt = Date.now()
+    youtubeHomePollRef.current = window.setInterval(async () => {
+      const got = await fetchYouTubeHome()
+      if (got && got.synced_at && got.synced_at !== prevSyncedAt) {
+        stopYouTubeHomePoll()
+        setYoutubeHomeWaiting(false)
+        setYoutubeHomeSyncing(false)
+        return
+      }
+      if (got?.last_error) {
+        stopYouTubeHomePoll()
+        setYoutubeHomeWaiting(false)
+        setYoutubeHomeSyncing(false)
+        setYoutubeHomeError(got.last_error)
+        return
+      }
+      if (Date.now() - startedAt > 65_000) {
+        stopYouTubeHomePoll()
+        setYoutubeHomeWaiting(false)
+        setYoutubeHomeSyncing(false)
+        setYoutubeHomeError(t('Could not reach the Chrome extension. Make sure Chrome is open with YT Feed companion reloaded.'))
+      }
+    }, 2000)
+  }, [youtubeHomeSyncing, youtubeHomeSyncedAt, stopYouTubeHomePoll, fetchYouTubeHome])
+
   // ── Local folders ─────────────────────────────────────
   // A directory on the backend's machine, listed as a feed. The folder's videos
   // live here rather than in the folder page so the watch overlay can read the
@@ -1276,6 +1387,7 @@ export default function App() {
       setSelectedVideo(null)
       setPageRaw(s.page)
       setSearchInput(s.q)
+      setSearchMode(s.searchMode)
       setSearchChannel(s.inChannel)
       setSearchPage(s.inPage)
       setSelectedChannelId(s.channelId)
@@ -1469,6 +1581,24 @@ export default function App() {
       searchPage, searchInput],
   )
 
+  // YouTube Home splits Videos and Shorts, windows by publish date, and shares
+  // the global watch-status / summarised / length filters (no channel tags,
+  // since recommendations come mostly from unsubscribed channels).
+  const visibleYouTubeHome = useMemo(() => {
+    const byMode = youtubeHome.filter(v => (contentMode === 'shorts' ? !!v.is_short : !v.is_short))
+    return filterByText(filterByLength(
+      filterBySummarised(
+        filterByWatchStatus(
+          filterByTime(byMode, views.youtubehome.age, v => v.published_at),
+          watchStatuses, progressById,
+        ),
+        summarisedOnly, summarisedIds,
+      ),
+      modeLengths,
+    ), searchPage === 'youtubehome' ? searchInput : '')
+  }, [youtubeHome, contentMode, views.youtubehome.age, watchStatuses, progressById,
+    summarisedOnly, summarisedIds, modeLengths, searchPage, searchInput])
+
   // Downloads window by when the file was fetched. No watch-status or tag
   // filter here: the page is the shelf of what's on disk.
   const visibleDownloads = useMemo(
@@ -1504,9 +1634,10 @@ export default function App() {
     // Leftover text on a library page is just text until the scope is on;
     // writing it anyway would turn it into a search on the next reload.
     q: page in SEARCHABLE_PAGES && searchPage !== page ? '' : searchInput,
+    searchMode,
   }), [page, selectedChannelId, selectedPlaylistId, selectedTags, view, contentMode,
     watchStatuses, channelWatchStatuses, historyWatchStatuses, playlistWatchStatuses, selectedLabel,
-    showHidden, summarisedOnly, lengths, searchInput, searchPage])
+    showHidden, summarisedOnly, lengths, searchInput, searchPage, searchMode])
 
   // replaceState for reactive filter changes (tags, window, sort, …) — no new history entry
   const syncUrl = useCallback(() => {
@@ -1692,7 +1823,7 @@ export default function App() {
 
   // ── Actions ───────────────────────────────────────────
   // pushState for explicit navigations (page/channel changes create a history entry)
-  const setPage = useCallback((p: 'feed' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
+  const setPage = useCallback((p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
     if (p !== page) leavePresetRef.current()
     // Push the bare page path; the URL-sync effect appends that page's filters
     // (replaceState) once the state below has settled.
@@ -1749,12 +1880,43 @@ export default function App() {
       // several keystrokes land before the re-render.
       searchPushedRef.current = true
       setSearchFrom(page)
-      history.pushState(null, '', buildPath({ page: 'search', q }))
+      history.pushState(null, '', buildPath({ page: 'search', q, searchMode }))
       setPageRaw('search')
       return
     }
-    history.replaceState(null, '', buildPath({ page: 'search', q }))
-  }, [searchScoped, page])
+    history.replaceState(null, '', buildPath({ page: 'search', q, searchMode }))
+  }, [searchScoped, page, searchMode])
+
+  const onSearchModeChange = useCallback((next: SearchMode) => {
+    setSearchMode(next)
+    if (next === 'youtube') {
+      setSearchChannel(null)
+      setSearchPage(null)
+    }
+    const q = searchInput.trim()
+    if (!q) return
+    if (page !== 'search') {
+      searchPushedRef.current = true
+      setSearchFrom(page)
+      history.pushState(null, '', buildPath({ page: 'search', q: searchInput, searchMode: next }))
+      setPageRaw('search')
+    } else {
+      history.replaceState(null, '', buildPath({ page: 'search', q: searchInput, searchMode: next }))
+    }
+  }, [searchInput, page])
+
+  const onSearchSubmit = useCallback((q: string) => {
+    setSearchSubmitSeq((n) => n + 1)
+    if (searchScoped || !q.trim()) return
+    if (page !== 'search') {
+      searchPushedRef.current = true
+      setSearchFrom(page)
+      history.pushState(null, '', buildPath({ page: 'search', q, searchMode }))
+      setPageRaw('search')
+    } else {
+      history.replaceState(null, '', buildPath({ page: 'search', q, searchMode }))
+    }
+  }, [searchScoped, page, searchMode])
 
   // Refocusing the box while it still holds a query returns to the results page
   // (the query now persists across navigation, so the text can outlive /search).
@@ -1762,9 +1924,9 @@ export default function App() {
     if (!searchInput.trim() || page === 'search' || searchScoped) return
     searchPushedRef.current = true
     setSearchFrom(page)
-    history.pushState(null, '', buildPath({ page: 'search', q: searchInput }))
+    history.pushState(null, '', buildPath({ page: 'search', q: searchInput, searchMode }))
     setPageRaw('search')
-  }, [searchInput, page, searchScoped])
+  }, [searchInput, page, searchScoped, searchMode])
 
   // Leaving the search page by any route (nav, channel open, browser back) ends
   // the search session, so the next search pushes a fresh returnable entry.
@@ -2249,6 +2411,9 @@ export default function App() {
           searchQuery={searchInput}
           onSearchChange={onSearchChange}
           onSearchFocus={onSearchFocus}
+          searchMode={searchMode}
+          onSearchModeChange={onSearchModeChange}
+          onSearchSubmit={onSearchSubmit}
           searching={searchingChannel || searchingChannels}
           scoped={searchScoped}
           scopeLabel={t((scopablePage && SEARCHABLE_PAGES[scopablePage]) || 'In this channel')}
@@ -2257,12 +2422,14 @@ export default function App() {
             // page, and the search you opened from it (selectedChannelId outlives
             // that navigation, so the button follows you into the results).
             // A library page gets the same button, on itself and on a search
-            // begun there.
-            scopablePage
-              ? (searchPage ? clearPageScope : () => scopeSearchToPage(scopablePage))
-              : selectedChannelId && (page === 'channel' || page === 'search')
-                ? (searchChannel ? clearSearchScope : scopeSearchToChannel)
-                : undefined
+            // begun there. Hidden when searching YouTube globally.
+            searchMode === 'youtube'
+              ? undefined
+              : scopablePage
+                ? (searchPage ? clearPageScope : () => scopeSearchToPage(scopablePage))
+                : selectedChannelId && (page === 'channel' || page === 'search')
+                  ? (searchChannel ? clearSearchScope : scopeSearchToChannel)
+                  : undefined
           }
           age={USES_WINDOW.has(page) ? view.age : undefined}
           onAgeChange={setAge}
@@ -2321,7 +2488,11 @@ export default function App() {
         ) : page === 'search' ? (
           <SearchPage
             query={searchInput}
+            mode={searchMode}
+            onModeChange={onSearchModeChange}
+            submitSeq={searchSubmitSeq}
             onChannelClick={selectChannel}
+            onChannelAdded={fetchTags}
             sort={view.sort}
             watchLaterIds={watchLaterIds}
             onToggleWatchLater={toggleWatchLater}
@@ -2364,6 +2535,24 @@ export default function App() {
             onDownload={startDownload}
             downloadIds={downloadIds}
             onRemoveHistory={removeHistory}
+          />
+        ) : page === 'youtubehome' ? (
+          <YouTubeHomePage
+            videos={visibleYouTubeHome}
+            totalCount={youtubeHome.length}
+            syncedAt={youtubeHomeSyncedAt}
+            syncing={youtubeHomeSyncing}
+            waitingForExtension={youtubeHomeWaiting}
+            error={youtubeHomeError}
+            onRefresh={refreshYouTubeHome}
+            query={searchPage === 'youtubehome' ? searchInput : ''}
+            sort={view.sort}
+            onChannelClick={selectChannel}
+            watchLaterIds={watchLaterIds}
+            onToggleWatchLater={toggleWatchLater}
+            onDownload={startDownload}
+            downloadIds={downloadIds}
+            progressById={progressById}
           />
         ) : page === 'imported' ? (
           <ImportedPage
