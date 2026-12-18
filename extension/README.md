@@ -28,12 +28,31 @@ Hover any video thumbnail on YouTube — home, search, a channel, the sidebar of
 watch page — and three small buttons appear, stacked, in its top-left corner.
 
 The first opens that video in the app rather than on YouTube, in a new tab each
-time, so opening a second video never takes the place of the first. If the app
-is the Mac app (`desktop/`), it opens there instead: the button follows a
-`ytfeed://watch/<id>` link, which macOS hands the app (starting it if it isn't
-running) and which brings it forward on that video. Chrome asks the first time
-whether youtube.com may open YT Feed; tick *Always allow* and it won't again.
-The watch page's own Open button does the same, carrying the position over.
+time, so opening a second video never takes the place of the first. When the
+Mac app (`desktop/`) is running, it takes priority: the worker posts the video
+directly to `POST /api/desktop/open` so the app opens a new tab and comes
+forward immediately (falling back to `ytfeed://watch/<id>` for older Mac app
+builds). The watch page's own Open button does the same, carrying the position
+over.
+
+## Opening YouTube video links anywhere in Chrome
+
+Every top-level click on a YouTube video link — `/watch`, `/shorts`, `/live`,
+or `youtu.be` — from any website (or from another Mac app opening a tab in
+Chrome) opens straight in the Mac app first, falling back to the web app when
+the Mac app is closed. Channel pages, playlists, search results and embedded
+players stay on YouTube.
+
+- **Transient tab cleanup:** when a link opened a fresh tab and the Mac app
+  accepted it over `/api/desktop/open`, the extension closes that empty Chrome
+  tab.
+- **On youtube.com:** left-clicks on video cards are caught before YouTube's
+  router runs so your scroll position stays put; holding `Option` (`⌥`) opens
+  that video on YouTube instead.
+- **Pausing:** click the extension's toolbar icon (the badge shows `OFF`), or
+  toggle it in Extension options.
+- **Opening on YouTube from inside YT Feed:** links tagged `#ytfeed-web`
+  (*Open on YouTube* and *Open Link in Browser*) stay in Chrome.
 
 The second saves it to the app's Watch Later without leaving the page you're on,
 and is the only thing here that talks to the app rather than just linking to it.
@@ -590,13 +609,12 @@ can't use it: its worker posts on behalf of a `youtube.com` page, so the cookie
 would need `SameSite=None`, which requires `Secure`, which requires HTTPS —
 a certificate to talk to `http://localhost`. A bearer token has none of that.
 
-**The Mac app** is found without either. Its backend always listens on
-`http://localhost:47800`, and when the configured address doesn't answer, the
-worker tries that one; its `/api/health` says `desktop: true`, which is how the
-buttons know to open videos with a `ytfeed://` link rather than a tab. The API
-key goes only to the address it was set for, so the Mac app found this way gets
-none and answers as its one account. Which app answers is remembered for a
-minute, and forgotten the moment a request fails.
+**The Mac app** takes priority automatically. Its backend always listens on
+`http://localhost:47800`, and the worker probes it first (requiring
+`desktop: true` from `/api/health`) before falling back to the configured web
+address. The API key goes only to the address it was set for, so the Mac app
+found on its fixed port gets none and answers as its one account. Which app
+answers is remembered for a minute, and forgotten the moment a request fails.
 
 The worker owns both values, and `open-in-app.js` asks it for the address rather
 than keeping its own copy. It used to be a constant in both files: change one and

@@ -9,6 +9,7 @@
 const CONFIG_KEY = 'config'
 const DEFAULT_ORIGIN = 'http://localhost:5173'
 
+const $intercept = document.getElementById('intercept')
 const $origin = document.getElementById('origin')
 const $key = document.getElementById('key')
 const $save = document.getElementById('save')
@@ -22,6 +23,7 @@ function say(text, bad = false) {
 
 async function load() {
   const { [CONFIG_KEY]: config = {} } = await chrome.storage.local.get(CONFIG_KEY)
+  $intercept.checked = config.interceptVideos !== false
   $origin.value = config.origin || DEFAULT_ORIGIN
   $key.value = config.apiKey || ''
 }
@@ -34,6 +36,7 @@ function cleanOrigin(raw) {
 async function save() {
   const origin = cleanOrigin($origin.value)
   const apiKey = $key.value.trim()
+  const interceptVideos = $intercept.checked
 
   try {
     new URL(origin)
@@ -43,7 +46,7 @@ async function save() {
   }
 
   $save.disabled = true
-  await chrome.storage.local.set({ [CONFIG_KEY]: { origin, apiKey } })
+  await chrome.storage.local.set({ [CONFIG_KEY]: { origin, apiKey, interceptVideos } })
   $origin.value = origin
 
   // Check it rather than just storing it — a typo'd key fails silently

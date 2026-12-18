@@ -33,36 +33,64 @@
  * default, which is what an unconfigured install uses anyway.
  */
 let appOrigin = 'http://localhost:5173'
-// Whether that's the Mac app, which opens videos itself (see openInApp).
-let appIsDesktop = false
+// Whether automatic video-link interception is on, and whether an app answered
+// last time we asked (kept here so left-click interception can preventDefault
+// synchronously before YouTube's SPA router navigates).
+let interceptEnabled = true
+let appReachable = true
 
 async function refreshOrigin(force = false) {
-  const reply = await ask({ type: 'app-origin', force })
-  if (reply?.ok && reply.origin) {
-    appOrigin = reply.origin
-    appIsDesktop = reply.desktop === true
+  const reply = await ask({ type: 'intercept-state', force })
+  if (reply?.ok) {
+    if (reply.origin) appOrigin = reply.origin
+    interceptEnabled = reply.enabled !== false
+    appReachable = reply.reachable === true
   }
 }
 
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes.config) void refreshOrigin(true)
+})
+
 /* Every click gets its own tab, so one video never replaces another. */
 const APP_TAB = '_blank'
+const BROWSER_HASH = '#ytfeed-web'
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/
 
 /**
- * Open a video in the app. The Mac app takes a ytfeed:// link, which macOS
- * hands it (starting it if need be) and which brings it forward on that video;
- * Chrome asks once whether youtube.com may open it. The app in a browser gets a
- * tab of its own. Asked fresh each time, so an app started since the page loaded
- * is the one that opens; the click's permission to open things outlasts the ask.
+ * Open a video in the app. The worker asks the Mac app first (directly over
+ * /api/desktop/open, falling back to ytfeed:// for older Mac builds), then the
+ * web app in a browser tab. When triggered by intercepting a normal click on
+ * YouTube and neither app answers anymore, falls back to `fallbackHref` so the
+ * click still opens on YouTube rather than doing nothing.
  */
-async function openInApp(id, query = '') {
-  await refreshOrigin(true)
-  if (appIsDesktop) {
-    const link = document.createElement('a')
-    link.href = `ytfeed://watch/${id}${query}`
-    link.click()
-    return
+async function openInApp(id, seconds = 0, { fallbackHref = null } = {}) {
+  const t = Math.max(0, Math.floor(Number(seconds) || 0))
+  const reply = await ask({ type: 'open-video', videoId: id, t })
+  if (reply?.ok && reply.reachable) {
+    appOrigin = reply.origin || appOrigin
+    appReachable = true
+    if (reply.method === 'api') return true
+    if (reply.method === 'scheme' && reply.url) {
+      const link = document.createElement('a')
+      link.href = reply.url
+      link.click()
+      return true
+    }
+    if (reply.method === 'tab' && reply.url) {
+      window.open(reply.url, APP_TAB)
+      return true
+    }
   }
+  if (fallbackHref) {
+    appReachable = false
+    await ask({ type: 'allow-video', videoId: id })
+    location.assign(fallbackHref)
+    return false
+  }
+  const query = t > 0 ? `?t=${t}` : ''
   window.open(`${appOrigin}/watch/${id}${query}`, APP_TAB)
+  return true
 }
 
 /* Below this, a link is a chip or a text mention rather than a video card. */
@@ -74,17 +102,42 @@ const INSET = 8
 /* Below this many seconds in, there's no position worth handing to the app. */
 const HANDOFF_MIN_SEC = 5
 
-/** The YouTube video id in a link, or null if it isn't a link to a video. */
-function videoId(href) {
+function parseTimestamp(raw) {
+  if (!raw) return 0
+  const m = /^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s?)?$/.exec(raw)
+  if (!m) return 0
+  const seconds = Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0)
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 999_999) : 0
+}
+
+/** Parse a YouTube video link (/watch, /shorts, /live), or null for channels,
+ *  playlists and other links. */
+function parseVideoLink(href) {
   let url
   try {
     url = new URL(href, location.origin)
   } catch {
     return null
   }
-  if (url.pathname === '/watch') return url.searchParams.get('v')
-  const short = url.pathname.match(/^\/shorts\/([\w-]{5,})/)
-  return short ? short[1] : null
+  if (url.hostname !== location.hostname && url.hostname !== 'youtu.be') return null
+  let id = null
+  if (url.hostname === 'youtu.be') {
+    const m = url.pathname.match(/^\/([A-Za-z0-9_-]{11})$/)
+    id = m ? m[1] : null
+  } else if (url.pathname === '/watch') {
+    id = url.searchParams.get('v')
+  } else {
+    const m = url.pathname.match(/^\/(?:shorts|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/)
+    id = m ? m[1] : null
+  }
+  if (!id || !VIDEO_ID_RE.test(id)) return null
+  const t = parseTimestamp(url.searchParams.get('t') || url.searchParams.get('start') || '')
+  return { id, t, bypass: url.hash === BROWSER_HASH }
+}
+
+/** The YouTube video id in a link, or null if it isn't a link to a video. */
+function videoId(href) {
+  return parseVideoLink(href)?.id ?? null
 }
 
 /**
@@ -980,6 +1033,7 @@ openButton.addEventListener('click', (e) => {
   // The buttons are siblings of the page rather than children of the card's
   // link, so nothing needs preventing — YouTube's navigation never sees this.
   e.stopPropagation()
+  pauseAllVideos()
   if (currentId) void openInApp(currentId)
   hide()
 })
@@ -1149,7 +1203,7 @@ openPill.addEventListener('click', () => {
   // `?t=0` would be worse than silence — it would override the app's own resume
   // position with the top of the video.
   const at = Math.floor(player?.currentTime ?? 0)
-  const t = at > HANDOFF_MIN_SEC ? `?t=${at}` : ''
+  const t = at > HANDOFF_MIN_SEC ? at : 0
 
   // Otherwise this tab keeps playing behind the app's copy of the same video.
   player?.pause()
@@ -1419,6 +1473,79 @@ addPill.addEventListener('click', async () => {
   }
 })
 
+// Pause every <video> on the page (watch player, miniplayer, hover preview),
+// and briefly suppress YouTube's delayed autoplay when a video was just handed
+// off to YT Feed so Chrome never plays audio behind the Mac app.
+let suppressVideoId = null
+let suppressUntil = 0
+
+function pauseAllVideos() {
+  for (const v of document.querySelectorAll('video')) {
+    try { v.pause() } catch { /* ignore */ }
+  }
+}
+
+function suppressAutoplayFor(id) {
+  suppressVideoId = id || null
+  suppressUntil = Date.now() + 8000
+  pauseAllVideos()
+}
+
+function maybeSuppressPlay(e) {
+  if (Date.now() > suppressUntil) return
+  if (suppressVideoId && watchId() && watchId() !== suppressVideoId) return
+  if (e.target instanceof HTMLVideoElement) {
+    try { e.target.pause() } catch { /* ignore */ }
+  }
+}
+
+document.addEventListener('play', maybeSuppressPlay, true)
+document.addEventListener('playing', maybeSuppressPlay, true)
+// A deliberate click on the player cancels suppression so the user can always
+// press play if they switch back to Chrome and want to watch it there.
+document.addEventListener('pointerdown', (e) => {
+  if (Date.now() <= suppressUntil && e.target?.closest?.('#movie_player')) {
+    suppressUntil = 0
+  }
+}, true)
+
+async function checkHandedOff() {
+  const id = watchId()
+  if (!id) return
+  const reply = await ask({ type: 'check-handed-off', videoId: id })
+  if (reply?.ok && reply.handedOff) suppressAutoplayFor(id)
+}
+
+chrome.runtime?.onMessage?.addListener((msg) => {
+  if (msg?.type === 'pause-video') suppressAutoplayFor(msg.videoId)
+})
+
+/** Find the video <a> behind a click, including inside Shadow DOM or YouTube's
+ *  floating inline hover preview (`ytd-video-preview`). */
+function clickedVideoLink(e) {
+  const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target]
+  for (const node of path) {
+    if (node === host || node === barHost || node === channelHost) return null
+    if (node instanceof HTMLAnchorElement && node.href) {
+      const parsed = parseVideoLink(node.href)
+      if (parsed) return { href: node.href, parsed }
+    }
+    if (node instanceof Element && node.tagName === 'YTD-VIDEO-PREVIEW') {
+      const previewLink = node.querySelector('a[href]')
+      if (previewLink?.href) {
+        const parsed = parseVideoLink(previewLink.href)
+        if (parsed) return { href: previewLink.href, parsed }
+      }
+    }
+  }
+  const link = e.target?.closest?.('a[href]')
+  if (link?.href) {
+    const parsed = parseVideoLink(link.href)
+    if (parsed) return { href: link.href, parsed }
+  }
+  return null
+}
+
 // Fired by YouTube's own router on every in-page navigation.
 addEventListener('yt-navigate-finish', () => {
   // Before anything else: the player is already on the new video, so the last
@@ -1426,12 +1553,37 @@ addEventListener('yt-navigate-finish', () => {
   if (seen && seen.id !== watchId()) flushHistory()
   syncBar()
   syncAdd()
+  void checkHandedOff()
 })
 
+// Intercept plain left-clicks on YouTube video links before YouTube's SPA
+// router navigates, keeping the current browse/channel page right where it is.
+// Option-click opens the video on YouTube as a one-shot escape hatch; chapter
+// and comment timestamp links for the video currently playing stay in-page.
+window.addEventListener('click', (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return
+  if (menuFor) return
+  const found = clickedVideoLink(e)
+  if (!found || found.parsed.bypass) return
+  if (found.parsed.id === watchId()) return
+  if (e.altKey) {
+    void ask({ type: 'allow-video', videoId: found.parsed.id })
+    return
+  }
+  if (!interceptEnabled || !appReachable) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  pauseAllVideos()
+  hide()
+  void openInApp(found.parsed.id, found.parsed.t, { fallbackHref: found.href })
+}, true)
+
 // Coming back from the app is when this is most likely to be stale — you may
-// have just added or removed the very channel you're looking at.
+// have just added or removed the very channel you're looking at, or started or
+// quit the Mac app.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return
+  void refreshOrigin(true)
   if (Date.now() - knownAskedAt > ASK_EVERY_MS) refreshKnown(true)
   // The same argument applies to the history switch, and more sharply: coming
   // back from the app is when you'd have just flipped it.
@@ -1443,3 +1595,4 @@ syncBar()
 refreshSaved()
 syncAdd()
 refreshKnown()
+void checkHandedOff()
