@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import auth, search_index, users
+from app import auth, search_index, users, youtube_search
 from app.models import User
 
 router = APIRouter(prefix="/search")
@@ -26,6 +26,43 @@ async def search(
         q, limit=limit, offset=offset,
         channel_ids=await users.held_channel_ids(db, user),
     )
+
+
+@router.get("/suggest")
+async def search_suggest(
+    q: str = Query(default="", max_length=200),
+    hl: str = Query(default="en", max_length=16),
+    _user: User = Depends(auth.account),
+):
+    """Live YouTube keyword completions for the search box dropdown."""
+    suggestions = await youtube_search.suggest(q, hl=hl)
+    return {"query": q, "suggestions": suggestions}
+
+
+@router.get("/youtube")
+async def search_youtube(
+    q: str = Query(default="", max_length=200),
+    continuation: str = Query(default="", max_length=4000),
+    hl: str = Query(default="en", max_length=16),
+    user: User = Depends(auth.account),
+    db: AsyncSession = Depends(auth.get_db),
+):
+    """Global YouTube video and channel search with pagination."""
+    result = await youtube_search.search_youtube(
+        q,
+        continuation=continuation or None,
+        hl=hl,
+    )
+    held = await users.held_channel_ids(db, user)
+    channels = [
+        {**c, "in_feed": c["youtube_id"] in held}
+        for c in result["channels"]
+    ]
+    return {
+        "channels": channels,
+        "videos": result["videos"],
+        "continuation": result["continuation"],
+    }
 
 
 @router.post("/reindex")
