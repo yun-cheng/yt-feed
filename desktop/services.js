@@ -88,7 +88,7 @@ function writeNodeShim(runDir, execPath) {
   return file
 }
 
-function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodePath = '' }) {
+function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodePath = '', openUrl = '', openToken = '' }) {
   const extraPath = ['/opt/homebrew/bin', '/usr/local/bin']  // ffmpeg, for now
   const pathList = [...(base.PATH || '').split(':').filter(Boolean)]
   for (const p of extraPath) if (!pathList.includes(p)) pathList.push(p)
@@ -106,6 +106,8 @@ function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodeP
     // Said in /api/health, so the browser extension opens videos here.
     YTFEED_DESKTOP: '1',
     ...(nodePath ? { YTDLP_NODE_PATH: nodePath } : {}),
+    ...(openUrl ? { YTFEED_DESKTOP_OPEN_URL: openUrl } : {}),
+    ...(openToken ? { YTFEED_DESKTOP_OPEN_TOKEN: openToken } : {}),
   }
 }
 
@@ -202,7 +204,7 @@ async function waitUntilUp(url, { service, ms = 60000, every = 200, fetchImpl = 
 /** Start both, Meilisearch first so the backend's startup reindex finds it.
  *  Search is optional: without the binary, or if it won't come up, the app
  *  still starts and search returns nothing. */
-async function startAll({ home, resources, env = process.env, execPath = null }) {
+async function startAll({ home, resources, env = process.env, execPath = null, openUrl = '', openToken = '' }) {
   const dirs = layout(home)
   fs.mkdirSync(dirs.data, { recursive: true })
   const p = ports(env)
@@ -229,6 +231,7 @@ async function startAll({ home, resources, env = process.env, execPath = null })
     env: backendEnv({
       base: env, dataDir: dirs.data, spaDir: resources.spaDir, port: p.app, meiliUrl,
       nodePath: execPath ? writeNodeShim(dirs.run, execPath) : '',
+      openUrl, openToken,
     }),
     dirs, marker: 'uvicorn',
   })

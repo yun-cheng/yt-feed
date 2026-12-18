@@ -11,6 +11,10 @@
 
 const SCHEME = 'ytfeed'
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/
+// Appended to YouTube links opened deliberately in the browser ("Open on
+// YouTube", "Open Link in Browser") so neither this app nor the Chrome
+// extension redirects them back into YT Feed.
+const BROWSER_HASH = '#ytfeed-web'
 
 /** The app path a link opens, or null for a link this app doesn't make. */
 function pathFor(raw) {
@@ -36,6 +40,7 @@ function youtubePath(raw) {
   let url
   try { url = new URL(raw) } catch { return null }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  if (url.hash === BROWSER_HASH) return null
   const host = url.hostname.toLowerCase()
   const parts = url.pathname.split('/').filter(Boolean)
   let id = null
@@ -53,4 +58,13 @@ function youtubePath(raw) {
   return seconds > 0 ? `/watch/${id}?t=${seconds}` : `/watch/${id}`
 }
 
-module.exports = { SCHEME, pathFor, youtubePath }
+/** Tag a YouTube link that is being sent to the browser on purpose, so the
+ *  extension leaves it there instead of bouncing it straight back here. */
+function markBrowserUrl(raw) {
+  if (!youtubePath(raw)) return raw
+  const url = new URL(raw)
+  url.hash = BROWSER_HASH
+  return url.href
+}
+
+module.exports = { SCHEME, BROWSER_HASH, pathFor, youtubePath, markBrowserUrl }

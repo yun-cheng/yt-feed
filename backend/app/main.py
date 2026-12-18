@@ -1,14 +1,17 @@
 import asyncio
 import os
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -301,8 +304,41 @@ app.include_router(tags_router, prefix="/api")
 @app.get("/api/health")
 async def health():
     # `desktop`: this is the Mac app, which the browser extension opens videos
-    # in through its ytfeed:// link rather than in a tab (see desktop/).
+    # in directly (via /api/desktop/open or ytfeed://) rather than in a tab.
     return {"status": "ok", "desktop": settings.ytfeed_desktop}
+
+
+_DESKTOP_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+class DesktopOpenRequest(BaseModel):
+    video_id: str
+    t: int = 0
+
+
+@app.post("/api/desktop/open")
+async def desktop_open(req: DesktopOpenRequest):
+    """Ask the running Mac app to open a video in a new tab and come forward.
+
+    Only active when the backend was started by the Mac app (127.0.0.1-only).
+    Requires JSON POST, so browsers block cross-site web pages via CORS
+    preflight while the Chrome extension's service worker calls it directly.
+    """
+    if not settings.ytfeed_desktop or not settings.ytfeed_desktop_open_url:
+        raise HTTPException(404, "Not Found")
+    if not _DESKTOP_VIDEO_ID.match(req.video_id):
+        raise HTTPException(422, "Invalid video id")
+    t = max(0, min(req.t, 999_999))
+    url = f"ytfeed://watch/{req.video_id}?t={t}" if t > 0 else f"ytfeed://watch/{req.video_id}"
+    headers = {"X-YTFeed-Token": settings.ytfeed_desktop_open_token} if settings.ytfeed_desktop_open_token else {}
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            res = await client.post(settings.ytfeed_desktop_open_url, json={"url": url}, headers=headers)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Mac app did not answer: {e}") from e
+    if res.status_code != 200:
+        raise HTTPException(502, "Mac app refused the link")
+    return {"opened": True}
 
 
 @app.get("/api/youtube-token")

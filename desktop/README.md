@@ -196,13 +196,16 @@ everything else works.
   Chrome would, at document start in YouTube's frames. The window also lets a
   video start with sound without a click, which a browser allows only after
   one, so a video opened from YouTube doesn't start muted.
-- **`ytfeed://` links** are how the browser extension opens a video here
-  (`links.js`): `ytfeed://watch/<id>?t=<seconds>` opens that video in a new tab
-  and brings the app forward, and one that starts the app waits for it. A link can only name a
-  watch page. macOS routes the scheme only to an app whose Info.plist declares
-  it, so from the browser this works in the packaged app, not `npm start`. The backend runs with
-  `YTFEED_DESKTOP=1`, which its `/api/health` reports, and that is how the
-  extension tells the Mac app from the app in a browser tab.
+- **`ytfeed://` links and `/api/desktop/open`** are how the browser extension
+  opens a video here (`links.js`): `ytfeed://watch/<id>?t=<seconds>` opens that
+  video in a new tab and brings the app forward, and one that starts the app
+  waits for it. When the app is already running, the backend also serves
+  `POST /api/desktop/open` on `127.0.0.1` (forwarding with a per-launch token to
+  the Electron process), letting the extension open YouTube video links from any
+  website directly. Links opened in the browser from inside the app (*Open on
+  YouTube*, *Open Link in Browser*) are tagged `#ytfeed-web` so they stay in
+  Chrome. The backend runs with `YTFEED_DESKTOP=1`, which its `/api/health`
+  reports, and that is how the extension recognises the Mac app.
 - **YouTube's player challenge** needs yt-dlp to run a script, which needs a
   JavaScript runtime. The app writes `run/node`, a shim that runs the app's own
   binary as Node (`ELECTRON_RUN_AS_NODE`), and hands it to the backend as

@@ -43,3 +43,12 @@ test("a YouTube video or channel address is the app's own page", () => {
   assert.equal(youtubePath('https://www.youtube.com/watch?v=../../api'), null)
   assert.equal(youtubePath('javascript:alert(1)'), null)
 })
+
+test('links tagged for the browser stay out of the app, and only YouTube links get tagged', () => {
+  const { BROWSER_HASH, youtubePath, markBrowserUrl } = require('../links')
+  const yt = 'https://www.youtube.com/watch?v=jNQXAC9IVRw&t=42s'
+  const tagged = markBrowserUrl(yt)
+  assert.equal(tagged, `${yt}${BROWSER_HASH}`)
+  assert.equal(youtubePath(tagged), null)
+  assert.equal(markBrowserUrl('https://example.com/page'), 'https://example.com/page')
+})

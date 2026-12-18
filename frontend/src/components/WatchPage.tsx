@@ -3262,7 +3262,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         // otherwise, and two copies of the same audio is a worse greeting than
         // having to press play again.
         p?.pauseVideo()
-        window.open(`${youtubeUrl}&t=${at}s`, '_blank', 'noopener,noreferrer')
+        window.open(`${youtubeUrl}&t=${at}s#ytfeed-web`, '_blank', 'noopener,noreferrer')
       }}
       // Two placements: a button in our row, or a floating pill in the
       // bottom-right corner over YouTube's chrome, on the button-row line so it
@@ -3881,7 +3881,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/95 px-6 text-center">
             <p className="text-sm text-shade-aa">This video can’t be played in-app (the uploader disabled embedding).</p>
             <a
-              href={youtubeUrl}
+              href={`${youtubeUrl}#ytfeed-web`}
               target="_blank"
               rel="noreferrer"
               className="rounded-full bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 transition-colors"

@@ -183,6 +183,20 @@ try {
   step('a ytfeed:// link opens its video in a new tab beside yours; one that names none is ignored')
   await hook('closeTab', now[0].tabs[1].id)
 
+  // Direct loopback handoff used by the Chrome extension when the Mac app is
+  // running: opens the same watch tab without Chrome's per-site protocol prompt.
+  const openRes = await fetch(`${origin}/api/desktop/open`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ video_id: VIDEO, t: 12 }),
+  })
+  assert.equal(openRes.status, 200)
+  await pageWith((u) => u.pathname === `/watch/${VIDEO}`)
+  now = await tabs()
+  assert.deepEqual(now[0].tabs.map((t) => t.path), ['/settings', `/watch/${VIDEO}`])
+  step('POST /api/desktop/open opens a video tab directly in the running Mac app')
+  await hook('closeTab', now[0].tabs[1].id)
+
   // The mouse's back and forward buttons (preload.js); Playwright's mouse has
   // no such buttons, so the events the page would get.
   const mouse = (button) => page.evaluate((button) => {

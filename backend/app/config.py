@@ -124,9 +124,14 @@ class Settings(BaseSettings):
     archive_fill_enabled: bool = False
 
     # Set by the Mac app (desktop/services.js) for the backend it runs. Said in
-    # /api/health, which is how the browser extension knows to open videos with
-    # a ytfeed:// link, bringing the app forward, rather than in a browser tab.
+    # /api/health, which is how the browser extension knows to open videos here,
+    # bringing the app forward, rather than in a browser tab.
     ytfeed_desktop: bool = False
+    # Loopback endpoint in the Mac app's Electron process and its per-launch
+    # token, backing POST /api/desktop/open so the Chrome extension can open a
+    # video tab directly without per-site ytfeed:// prompts.
+    ytfeed_desktop_open_url: str = ""
+    ytfeed_desktop_open_token: str = ""
     # The Mac app opens on the welcome screen (sign in to a sync server) until
     # it's connected: GET /api/sync/welcome. Off for the desktop smoke test.
     sync_required: bool = True

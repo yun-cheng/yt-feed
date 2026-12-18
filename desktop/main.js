@@ -14,7 +14,9 @@
 // carry on and the window comes back instantly; Quit stops everything.
 
 const { app, BaseWindow, Menu, Notification, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell, session } = require('electron')
+const crypto = require('node:crypto')
 const fs = require('node:fs')
+const http = require('node:http')
 const path = require('node:path')
 const services = require('./services')
 const player = require('./player')
@@ -35,6 +37,7 @@ app.setPath('userData', path.join(HOME, 'browser'))
 
 let tray = null
 let running = null       // what services.startAll returned
+let openServer = null    // loopback listener for POST /api/desktop/open
 let ready = false        // the app's first page is up
 let pendingPath = null   // a ytfeed:// link that came before that
 let quitting = false
@@ -48,6 +51,12 @@ function appOrigin() {
 
 function isAppUrl(url) {
   try { return new URL(url).origin === new URL(appOrigin()).origin } catch { return false }
+}
+
+/** Open a link in the user's browser, tagging YouTube links with #ytfeed-web
+ *  so the Chrome extension leaves them there instead of bouncing them back. */
+function openInBrowser(raw) {
+  void shell.openExternal(links.markBrowserUrl(raw))
 }
 
 // ── Windows and tabs ────────────────────────────────────────────────────────
@@ -348,14 +357,14 @@ function wireTab(frame, tab) {
       if (disposition === 'new-window') openWindow(to)
       else openTab(to, { frame: owner(), background: disposition === 'background-tab', after: tab })
     } else {
-      void shell.openExternal(to)
+      openInBrowser(to)
     }
     return { action: 'deny' }
   })
   const keepInside = (e, to) => {
     if (to.startsWith('file:') || isAppUrl(to)) return
     e.preventDefault()
-    void shell.openExternal(to)
+    openInBrowser(to)
   }
   wc.on('will-navigate', keepInside)
   wc.on('will-redirect', keepInside)
@@ -654,7 +663,7 @@ function showContextMenu(frame, params, source = null) {
     const click = {
       'open-tab': () => openTab(item.url, { frame, background: true, after: source }),
       'open-window': () => openWindow(item.url),
-      'open-browser': () => void shell.openExternal(item.url),
+      'open-browser': () => openInBrowser(item.url),
       'copy-link': () => clipboard.writeText(item.url),
     }[item.action]
     return { label: item.label, click }
@@ -1228,6 +1237,50 @@ async function loadPlayerExtension(extensionDir) {
   await session.defaultSession.extensions.loadExtension(dir)
 }
 
+/** Loopback listener the backend forwards POST /api/desktop/open to, so the
+ *  Chrome extension can open a video tab directly without per-site ytfeed://
+ *  protocol prompts. Authenticated with a per-launch token passed only to our
+ *  backend child process. */
+function startOpenServer() {
+  const token = crypto.randomBytes(16).toString('hex')
+  const expected = Buffer.from(token)
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (req.method !== 'POST' || req.url !== '/open') {
+        res.writeHead(404).end()
+        return
+      }
+      const given = Buffer.from(String(req.headers['x-ytfeed-token'] || ''))
+      if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+        res.writeHead(403).end()
+        return
+      }
+      let raw = ''
+      req.setEncoding('utf8')
+      req.on('data', (chunk) => {
+        raw += chunk
+        if (raw.length > 4096) req.destroy()
+      })
+      req.on('end', () => {
+        let body = null
+        try { body = JSON.parse(raw) } catch { /* bad json */ }
+        const url = typeof body?.url === 'string' ? body.url : ''
+        if (!links.pathFor(url)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"opened":false}')
+          return
+        }
+        openLink(url)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"opened":true}')
+      })
+    })
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      resolve({ server, url: `http://127.0.0.1:${port}/open`, token })
+    })
+  })
+}
+
 async function start() {
   limitPermissions()
   appBridge()
@@ -1249,7 +1302,12 @@ async function start() {
     if (!fs.existsSync(path.join(resources.spaDir, 'index.html'))) {
       throw new Error('The frontend isn\'t built yet: run `npm run build` in frontend/.')
     }
-    running = await services.startAll({ home: HOME, resources, execPath: process.execPath })
+    const bridge = await startOpenServer()
+    openServer = bridge.server
+    running = await services.startAll({
+      home: HOME, resources, execPath: process.execPath,
+      openUrl: bridge.url, openToken: bridge.token,
+    })
     running.backend.child.on('exit', () => {
       if (quitting) return
       for (const f of frameList()) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`, f)
@@ -1290,6 +1348,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (e) => {
     if (!quitting) saveSession()
     quitting = true
+    openServer?.close()
+    openServer = null
     if (stopped || !running) {
       // A staged update replaces the app once this process has gone.
       updater?.installOnQuit({ relaunch: relaunchAfterQuit })

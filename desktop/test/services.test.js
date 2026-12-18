@@ -71,6 +71,18 @@ test("yt-dlp's node is the app itself, run as Node", () => {
   assert.equal(s.backendEnv({ base: {}, dataDir: '/d', spaDir: '/s', port: 1, meiliUrl: 'm' }).YTDLP_NODE_PATH, undefined)
 })
 
+test('the desktop open bridge url and token pass through to the backend when provided', () => {
+  const env = s.backendEnv({
+    base: {}, dataDir: '/d', spaDir: '/s', port: 47800, meiliUrl: 'm',
+    openUrl: 'http://127.0.0.1:50123/open', openToken: 'secret',
+  })
+  assert.equal(env.YTFEED_DESKTOP_OPEN_URL, 'http://127.0.0.1:50123/open')
+  assert.equal(env.YTFEED_DESKTOP_OPEN_TOKEN, 'secret')
+  const plain = s.backendEnv({ base: {}, dataDir: '/d', spaDir: '/s', port: 47800, meiliUrl: 'm' })
+  assert.equal(plain.YTFEED_DESKTOP_OPEN_URL, undefined)
+  assert.equal(plain.YTFEED_DESKTOP_OPEN_TOKEN, undefined)
+})
+
 test('a process a dead run left behind is stopped, a recycled pid is not', () => {
   const run = tmp()
   const killed = []
