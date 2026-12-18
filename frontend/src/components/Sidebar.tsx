@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { TagInfo, LabelCount } from '../App'
 import { WATCH_STATUSES, VIDEO_LENGTHS, isExcluded, tagName } from '../App'
+import { desktopApp, type UpdateState } from '../lib/desktopApp'
 import type { Preset } from '../lib/presets'
 import { t } from '../lib/i18n'
 import { useSyncAdmin } from '../lib/syncAdmin'
@@ -460,6 +461,18 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
   const showHiddenToggle = filters.hidden && !!hiddenCount
   // Only where this app manages a sync server, for its owner.
   const admin = useSyncAdmin()
+  // Mac app update status: show a badge on Settings when an update is ready or available.
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null)
+  useEffect(() => {
+    const app = desktopApp()
+    if (!app) return
+    let live = true
+    let pushed = false
+    app.info().then((i) => { if (live && !pushed) setUpdateState(i.updates) }).catch(() => {})
+    const off = app.onUpdateState((s) => { pushed = true; if (live) setUpdateState(s) })
+    return () => { live = false; off() }
+  }, [])
+  const hasAppUpdate = updateState?.phase === 'ready' || updateState?.phase === 'available'
   const grouped = new Map<string, TagInfo[]>()
   for (const tag of tags) {
     const g = tag.group || 'Other'
@@ -761,6 +774,14 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
         >
           <SettingsIcon />
           {t('Settings')}
+          {hasAppUpdate && (
+            <span
+              title={updateState.name}
+              className="ml-auto text-[11px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-full px-2 py-0.5 font-medium"
+            >
+              {t('Update')}
+            </span>
+          )}
         </button>
         {(admin.enabled || page === 'admin') && (
           <button

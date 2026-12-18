@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import Sidebar from '../components/Sidebar'
 import type { TagInfo } from '../App'
@@ -355,5 +355,34 @@ describe('Sidebar — length chips', () => {
       lengths={['under5', '5to10', '10to20', 'over20']} onToggleLength={onToggleLength} />)
     fireEvent.click(screen.getByText('Length').closest('button')!)
     expect(onToggleLength.mock.calls.map(c => c[0])).toEqual(['under5', '5to10', '10to20', 'over20'])
+  })
+})
+
+describe('Sidebar — Mac app update badge', () => {
+  it('shows an Update badge on Settings when a Mac app update is ready or available', async () => {
+    let listener: ((s: { phase: string; name?: string; version?: string }) => void) | null = null
+    ;(window as unknown as { ytfeedApp?: unknown }).ytfeedApp = {
+      info: vi.fn(async () => ({ version: '2026.12.18', updates: { phase: 'idle' } })),
+      checkForUpdates: vi.fn(),
+      restartToUpdate: vi.fn(),
+      openDownloadPage: vi.fn(),
+      onUpdateState: vi.fn((cb: (s: { phase: string; name?: string; version?: string }) => void) => {
+        listener = cb
+        return () => { listener = null }
+      }),
+    }
+    try {
+      render(<Sidebar {...defaultProps} />)
+      expect(screen.queryByText('Update')).not.toBeInTheDocument()
+
+      act(() => {
+        listener!({ phase: 'ready', name: '2026.12.19', version: '2026.12.19' })
+      })
+      const badge = await screen.findByText('Update')
+      expect(badge.closest('button')).toHaveTextContent(/Settings/i)
+      expect(badge).toHaveAttribute('title', '2026.12.19')
+    } finally {
+      delete (window as unknown as { ytfeedApp?: unknown }).ytfeedApp
+    }
   })
 })

@@ -2165,6 +2165,40 @@ export default function App() {
     setMobileMenuOpen(false)
   }
 
+  // Mac app navigation to homepage: Back with no prior history replaces in
+  // place (so pressing Back again doesn't bounce back), while clicking the
+  // tab-bar Home button pushes a history entry so Back can still return.
+  useEffect(() => {
+    const onNavHome = (e: Event) => {
+      e.preventDefault()
+      const replace = (e as CustomEvent<{ replace?: boolean }>).detail?.replace !== false
+      overlayOpenRef.current = false
+      setSelectedVideoId(null)
+      setSelectedVideo(null)
+      setSelectedLocalVideoId(null)
+      setSelectedTags([])
+      setWatchStatuses(defaultsFor('feed').watch)
+      setSearchInput('')
+      setSearchChannel(null)
+      setSearchPage(null)
+      setSelectedChannelId(null)
+      setSelectedPlaylistId(null)
+      setSelectedLabel(null)
+      setPageRaw('feed')
+      resetView('feed')
+      if (replace) {
+        history.replaceState(null, '', '/')
+      } else if (window.location.pathname !== '/' || window.location.search !== '') {
+        history.pushState(null, '', '/')
+      }
+      mainRef.current?.scrollTo({ top: 0 })
+      setTopbarPinned(true)
+      setMobileMenuOpen(false)
+    }
+    window.addEventListener('ytfeed:go-home', onNavHome)
+    return () => window.removeEventListener('ytfeed:go-home', onNavHome)
+  }, [resetView])
+
   function clearFilter() {
     setSelectedTags([])
   }

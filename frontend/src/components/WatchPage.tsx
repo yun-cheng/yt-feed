@@ -5,6 +5,7 @@ import type { VideoItem } from '../App'
 import { ensureYTApi, hideYouTubeCaptions } from './VideoCard'
 import SaveToPlaylist from './SaveToPlaylist'
 import { useVolume, setAudioVolume, VOLUME_STEP } from '../hooks/audioStore'
+import { pushToast } from '../hooks/toastStore'
 import { useFocusMode } from '../hooks/focusMode'
 import { formatTime, timeAgo } from '../lib/time'
 import LocalControls, { localPlayer, playerIsLive, BAR_BUTTON } from './LocalControls'
@@ -32,7 +33,7 @@ import AskPanel from './AskPanel'
 import type { StoryboardInfo } from '../lib/storyboard'
 import { chapterAt, type Chapter } from '../lib/chapters'
 import { MENU_LAYER, inPortal, usePopover } from '../lib/popover'
-import { t, tc } from '../lib/i18n'
+import { looksWrittenIn, t, tc, translateTarget } from '../lib/i18n'
 import { TITLE_RANK, useDocumentTitle } from '../lib/title'
 import { captionDefaults } from '../lib/captionDefaults'
 import { loadChannelCaptions, saveChannelCaptions } from '../lib/channelCaptions'
@@ -508,6 +509,14 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // our bar's track; over a bare embed, YouTube's own bar already shows them.
   const [description, setDescription] = useState('')
   const [chapters, setChapters] = useState<Chapter[]>([])
+  const [infoTranslation, setInfoTranslation] = useState<
+    { status: 'loading' } | { status: 'error' } | { status: 'done'; title?: string; description?: string } | null
+  >(null)
+  const [showInfoTranslated, setShowInfoTranslated] = useState(false)
+  useEffect(() => {
+    setInfoTranslation(null)
+    setShowInfoTranslated(false)
+  }, [videoId])
   // Whether it was a stream whose chat YouTube kept: what puts the Chat tab
   // on the panel. Read off the same extraction as the description.
   const [hasChat, setHasChat] = useState(false)
@@ -597,6 +606,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const aiBusy = useRef(false)
   // Play-head positions already asked about, so an uncoverable one is tried once.
   const aiTried = useRef<Set<number>>(new Set())
+  const aiErrorShown = useRef<string | null>(null)
   // Caption display mode: 'word' reveals word-by-word when the track carries
   // per-word timing (the default); 'sentence' stitches cues into whole sentences
   // and shows each at once, centered. Applies to both the main and second tracks.
@@ -699,6 +709,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const aiTranscriptDone = useRef(false)
   const [showTranscriptLangMenu, setShowTranscriptLangMenu] = useState(false)
   const transcriptLangRef = useRef<HTMLDivElement>(null)
+  const [showPanelTranscriptLangMenu, setShowPanelTranscriptLangMenu] = useState(false)
+  const panelTranscriptLangRef = useRef<HTMLDivElement>(null)
   // Transient volume HUD shown while adjusting with the keyboard, YouTube-style.
   const [volHint, setVolHint] = useState<{ vol: number; muted: boolean } | null>(null)
   const volHintTimer = useRef<number | undefined>(undefined)
@@ -1509,6 +1521,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     setAiSents([])
     aiBusy.current = false
     aiTried.current = new Set()
+    aiErrorShown.current = null
     setTranslating(false)
   }, [videoId, effCaptionLang])
 
@@ -1551,11 +1564,15 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       .then((d) => {
         const got = Array.isArray(d?.sentences) ? d.sentences : []
         if (got.length) {
+          aiErrorShown.current = null
           setAiSents((prev) => {
             const byStart = new Map(prev.map((s) => [s.start, s]))
             got.forEach((s: { start: number; end: number; text: string }) => byStart.set(s.start, s))
             return [...byStart.values()].sort((a, b) => a.start - b.start)
           })
+        } else if (typeof d?.error === 'string' && d.error && aiErrorShown.current !== d.error) {
+          aiErrorShown.current = d.error
+          pushToast(d.error)
         }
         // `d.lang` is the AI target (zh-Hant). Only record it as the second
         // track's active lang when AI actually IS the second track — otherwise a
@@ -1673,7 +1690,14 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           const d = await r.json()
           const got: { start: number; end: number; text: string }[] = Array.isArray(d?.sentences) ? d.sentences : []
           if (cancelled) return
-          if (!got.length) break
+          if (!got.length) {
+            if (typeof d?.error === 'string' && d.error && aiErrorShown.current !== d.error) {
+              aiErrorShown.current = d.error
+              pushToast(d.error)
+            }
+            break
+          }
+          aiErrorShown.current = null
           setAiTranscript((prev) => {
             const byStart = new Map(prev.map((s) => [s.start, s]))
             got.forEach((s) => byStart.set(s.start, s))
@@ -1706,6 +1730,21 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [showTranscriptLangMenu])
+
+  useEffect(() => {
+    if (!showPanelTranscriptLangMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (panelTranscriptLangRef.current && !panelTranscriptLangRef.current.contains(e.target as Node)) {
+        setShowPanelTranscriptLangMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [showPanelTranscriptLangMenu])
+
+  useEffect(() => {
+    if (!panelOpen || panelTabShown !== 'transcript') setShowPanelTranscriptLangMenu(false)
+  }, [panelOpen, panelTabShown])
 
   // Close the caption menu on an outside click (mirrors the save popover).
   useEffect(() => {
@@ -2350,6 +2389,78 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       (i === 0 ? captionPos : captionPos2) === pos && lines.length > 0 ? lines : null),
   })).filter((stack) => stack.rows.some(Boolean))
 
+  const infoLang = translateTarget()
+  const titleNeedsTranslate = Boolean(meta?.title && !looksWrittenIn(meta.title, infoLang))
+  const descNeedsTranslate = Boolean(description && !looksWrittenIn(description, infoLang))
+  const offerInfoTranslate = titleNeedsTranslate || descNeedsTranslate
+  const infoHasMissing =
+    infoTranslation?.status === 'done' &&
+    ((titleNeedsTranslate && !infoTranslation.title) ||
+      (descNeedsTranslate && !infoTranslation.description))
+
+  const toggleInfoTranslate = async () => {
+    if (infoTranslation?.status === 'loading') return
+    if (infoTranslation?.status === 'done' && !infoHasMissing) {
+      setShowInfoTranslated((v) => !v)
+      return
+    }
+    const existingTitle = infoTranslation?.status === 'done' ? infoTranslation.title : undefined
+    const existingDesc = infoTranslation?.status === 'done' ? infoTranslation.description : undefined
+    const items: { id: string; text: string }[] = []
+    if (titleNeedsTranslate && meta?.title && !existingTitle) items.push({ id: 'title', text: meta.title })
+    if (descNeedsTranslate && description && !existingDesc) items.push({ id: 'description', text: description })
+    if (items.length === 0) return
+    setInfoTranslation({ status: 'loading' })
+    try {
+      const res = await apiFetch('/api/feed/comments-translate-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items, target: infoLang, video_id: videoId, kind: 'info' }),
+        quiet: true,
+      })
+      if (!res.ok) throw new Error()
+      const d = await res.json()
+      const got: Record<string, string> = d?.translations && typeof d.translations === 'object' ? d.translations : {}
+      setInfoTranslation({
+        status: 'done',
+        title: typeof got.title === 'string' && got.title.trim() ? got.title : existingTitle,
+        description: typeof got.description === 'string' && got.description.trim() ? got.description : existingDesc,
+      })
+      setShowInfoTranslated(true)
+    } catch {
+      setInfoTranslation({ status: 'error' })
+    }
+  }
+
+  const shownInfoTitle =
+    showInfoTranslated && infoTranslation?.status === 'done' && infoTranslation.title
+      ? infoTranslation.title
+      : (meta?.title ?? '…')
+  const shownInfoDescription =
+    showInfoTranslated && infoTranslation?.status === 'done' && infoTranslation.description
+      ? infoTranslation.description
+      : description
+
+  const infoTranslateButton = offerInfoTranslate ? (
+    <button
+      type="button"
+      onClick={() => void toggleInfoTranslate()}
+      disabled={infoTranslation?.status === 'loading'}
+      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white disabled:cursor-default disabled:opacity-60"
+    >
+      <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
+      </svg>
+      {infoTranslation?.status === 'loading'
+        ? t('Translating…')
+        : infoTranslation?.status === 'error'
+          ? t('Couldn\'t translate — try again')
+          : showInfoTranslated && infoTranslation?.status === 'done' && !infoHasMissing
+            ? t('Show original')
+            : t('Translate')}
+    </button>
+  ) : null
+
   // The caption + volume overlays. Rendered inside the player box, which is also
   // the fullscreen target, so they show in both windowed and fullscreen modes.
   // The panel's edge handle shows while the controls do: with our bar, as it
@@ -2435,7 +2546,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           {panelKeeps('info') && (
             <PanelTab shown={panelTabShown === 'info'}>
               <PanelScroll>
-                <p className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{meta?.title ?? '…'}</p>
+                <p className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{shownInfoTitle}</p>
                 {meta && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-shade-aa">
                     <a
@@ -2451,9 +2562,12 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                     <span>{timeAgo(meta.published_at)}</span>
                   </div>
                 )}
-                {description && (
+                {infoTranslateButton && (
+                  <div className="mt-2">{infoTranslateButton}</div>
+                )}
+                {shownInfoDescription && (
                   <div className="mt-2 whitespace-pre-wrap text-(length:--panel-body) leading-snug text-shade-dd [overflow-wrap:anywhere]">
-                    {linkify(description, seekTo)}
+                    {linkify(shownInfoDescription, seekTo)}
                   </div>
                 )}
               </PanelScroll>
@@ -2505,6 +2619,61 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           )}
           {panelKeeps('transcript') && (
             <PanelTab shown={panelTabShown === 'transcript'}>
+              {(captionLangs.length > 1 || aiTranslateAvailable) && (
+                <div className="shrink-0 px-3 pb-1.5 pt-1">
+                  <div className="relative inline-block" ref={panelTranscriptLangRef}>
+                    <button
+                      type="button"
+                      onClick={() => setShowPanelTranscriptLangMenu((o) => !o)}
+                      aria-label={t('Transcript language')}
+                      aria-expanded={showPanelTranscriptLangMenu}
+                      title={t('Transcript language: {lang}', { lang: transcriptLangLabel })}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
+                    >
+                      <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M3 12h18M12 3c2.5 2.7 2.5 15.3 0 18M12 3c-2.5 2.7-2.5 15.3 0 18" />
+                      </svg>
+                      <span>{transcriptLangLabel}</span>
+                      {transcriptIsAI && (
+                        <span className="text-[10px] uppercase tracking-wide text-shade-aa">AI</span>
+                      )}
+                      <svg className="h-3 w-3 shrink-0 text-shade-aa" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                      </svg>
+                    </button>
+                    {showPanelTranscriptLangMenu && (
+                      <div className="absolute left-0 top-full z-40 mt-1.5 max-h-60 min-w-[9rem] overflow-y-auto rounded-xl bg-shade-28 py-1.5 shadow-2xl ring-1 ring-white/10">
+                        {captionLangs.map((l) => {
+                          const on = l.code === transcriptTrackLang
+                          return (
+                            <button
+                              key={l.code}
+                              type="button"
+                              onClick={() => { setTranscriptLang(l.code); setShowPanelTranscriptLangMenu(false) }}
+                              className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-white/10 ${on ? 'text-white' : 'text-shade-cc'}`}
+                            >
+                              <span className="w-3 text-tint-3ea6ff">{on ? '✓' : ''}</span>
+                              {l.label}
+                            </button>
+                          )
+                        })}
+                        {aiTranslateAvailable && (
+                          <button
+                            type="button"
+                            onClick={() => { setTranscriptLang(AI_ZH); setShowPanelTranscriptLangMenu(false) }}
+                            className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-white/10 ${transcriptIsAI ? 'text-white' : 'text-shade-cc'}`}
+                          >
+                            <span className="w-3 text-tint-3ea6ff">{transcriptIsAI ? '✓' : ''}</span>
+                            {t('Chinese')}
+                            <span className="ml-auto pl-3 text-[10px] uppercase tracking-wide text-shade-99">AI</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
               <PanelRows rows={transcript} activeRow={activeRow} onSeek={seekTo} busy={aiTranscriptBusy} />
             </PanelTab>
           )}
@@ -3281,7 +3450,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // The pieces of the details' header, laid out below.
   const titleEl = (
     <h1 className="text-lg md:text-xl font-semibold leading-snug text-white [overflow-wrap:anywhere]">
-      {meta?.title ?? '…'}
+      {shownInfoTitle}
     </h1>
   )
   const statsEl = (
@@ -3834,7 +4003,10 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         {ended && nextUp && !nextDismissed && (
           <div
             data-testid="up-next"
-            className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 px-4"
+            // Sits above the click catcher and captions (z-10), but below the
+            // side-panel edge trigger and VideoPanel (z-20) so hovering the
+            // video's edge still opens the side panel at the end of a video.
+            className="absolute inset-0 z-[15] flex items-center justify-center bg-black/85 px-4"
             style={panelOpen ? {
               [panelSide]: PANEL_WIDTH,
               [panelSide === 'left' ? 'paddingRight' : 'paddingLeft']:
@@ -3953,9 +4125,16 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
 
         {/* No own scroll here: the left panel (or the details wrapper) owns it, so
             the description flows at full height and scrolls with the rest. */}
-        {description && (
-          <div className="mt-4 whitespace-pre-wrap rounded-xl bg-shade-1a p-4 text-sm leading-relaxed text-shade-cc [overflow-wrap:anywhere]">
-            {linkify(description, seekTo)}
+        {(shownInfoDescription || infoTranslateButton) && (
+          <div className="mt-4 rounded-xl bg-shade-1a p-4">
+            {infoTranslateButton && (
+              <div className={shownInfoDescription ? 'mb-2.5' : ''}>{infoTranslateButton}</div>
+            )}
+            {shownInfoDescription && (
+              <div className="whitespace-pre-wrap text-sm leading-relaxed text-shade-cc [overflow-wrap:anywhere]">
+                {linkify(shownInfoDescription, seekTo)}
+              </div>
+            )}
           </div>
         )}
 

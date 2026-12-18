@@ -62,33 +62,45 @@ const CLAMP_LINES = 4
  * asking again. */
 type Translation = { status: 'loading' } | { status: 'error' } | { status: 'done'; text: string }
 
-function CommentBody({ text, onSeek, videoId, compact }: { text: string; onSeek: (s: number) => void; videoId: string; compact: boolean }) {
+type TranslationCtx = {
+  byId: Record<string, Translation>
+  shown: Record<string, boolean>
+  toggleOne: (id: string, text: string) => void
+}
+
+function collectReplies(list: Comment[], out: Comment[] = []): Comment[] {
+  for (const c of list) {
+    out.push(c)
+    if (c.replies.length) collectReplies(c.replies, out)
+  }
+  return out
+}
+
+function collectVisibleComments(threads: Comment[], openThreads: Record<string, boolean>): Comment[] {
+  const out: Comment[] = []
+  for (const c of threads) {
+    out.push(c)
+    if (openThreads[c.id] && c.replies.length) collectReplies(c.replies, out)
+  }
+  return out
+}
+
+const CLIENT_BATCH_SIZE = 40
+
+function CommentBody({
+  commentId, text, onSeek, compact, translations,
+}: {
+  commentId: string
+  text: string
+  onSeek: (s: number) => void
+  compact: boolean
+  translations: TranslationCtx
+}) {
   const [open, setOpen] = useState(false)
-  const [translation, setTranslation] = useState<Translation | null>(null)
-  const [showTranslated, setShowTranslated] = useState(false)
   const lang = translateTarget()
   const offerTranslate = !looksWrittenIn(text, lang)
-
-  const toggleTranslate = async () => {
-    if (translation?.status === 'done') { setShowTranslated((v) => !v); return }
-    if (translation?.status === 'loading') return
-    setTranslation({ status: 'loading' })
-    try {
-      const res = await apiFetch('/api/feed/comments-translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, target: lang, video_id: videoId }),
-        // Said under the comment, where it was asked for, rather than as a toast.
-        quiet: true,
-      })
-      if (!res.ok) throw new Error()
-      const d = await res.json()
-      setTranslation({ status: 'done', text: String(d.text ?? '') })
-      setShowTranslated(true)
-    } catch {
-      setTranslation({ status: 'error' })
-    }
-  }
+  const translation = translations.byId[commentId] ?? null
+  const showTranslated = Boolean(translations.shown[commentId])
 
   const shown = showTranslated && translation?.status === 'done' ? translation.text : text
   // A cheap proxy for "will this clamp": measuring the real thing needs a
@@ -117,7 +129,7 @@ function CommentBody({ text, onSeek, videoId, compact }: { text: string; onSeek:
           )}
           {offerTranslate && (
             <button
-              onClick={toggleTranslate}
+              onClick={() => translations.toggleOne(commentId, text)}
               disabled={translation?.status === 'loading'}
               className="text-shade-aa hover:text-white disabled:cursor-default disabled:hover:text-shade-aa"
             >
@@ -145,16 +157,17 @@ function replyCount(comment: Comment): number {
 const MAX_INDENT = 3
 
 function Thread({
-  comment, depth, onSeek, onChannelClick, videoId, compact,
+  comment, depth, onSeek, onChannelClick, compact, translations, openReplies = false, onToggleReplies,
 }: {
   comment: Comment
   depth: number
-  videoId: string
   compact: boolean
   onSeek: (s: number) => void
   onChannelClick?: (id: string) => void
+  translations: TranslationCtx
+  openReplies?: boolean
+  onToggleReplies?: (comment: Comment) => void
 }) {
-  const [openReplies, setOpenReplies] = useState(false)
   const avatar = compact ? (depth ? 'h-5 w-5' : 'h-6 w-6') : depth ? 'h-6 w-6' : 'h-9 w-9'
   /* One toggle governs a whole thread, and it counts every reply under it
    * rather than only the direct ones — which is what "12 replies" means to
@@ -209,7 +222,7 @@ function Thread({
         </div>
 
         <div className="mt-1">
-          <CommentBody text={comment.text} onSeek={onSeek} videoId={videoId} compact={compact} />
+          <CommentBody commentId={comment.id} text={comment.text} onSeek={onSeek} compact={compact} translations={translations} />
         </div>
 
         <div className="mt-1.5 flex items-center gap-3 text-xs text-shade-aa">
@@ -230,7 +243,7 @@ function Thread({
           )}
           {total > 0 && (
             <button
-              onClick={() => setOpenReplies((v) => !v)}
+              onClick={() => onToggleReplies?.(comment)}
               className="font-medium text-tint-3ea6ff hover:text-tint-6cbcff"
             >
               {openReplies ? tn(total, 'Hide reply', 'Hide replies') : tn(total, '{n} reply', '{n} replies')}
@@ -249,7 +262,7 @@ function Thread({
           }`}
         >
           {shown.map((r) => (
-            <Thread key={r.id} comment={r} depth={depth + 1} onSeek={onSeek} onChannelClick={onChannelClick} videoId={videoId} compact={compact} />
+            <Thread key={r.id} comment={r} depth={depth + 1} onSeek={onSeek} onChannelClick={onChannelClick} compact={compact} translations={translations} />
           ))}
         </div>
       )}
@@ -391,6 +404,168 @@ export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compa
   const { data, loading, failed, deepening } = feed
   const threads = data?.threads ?? []
   const note = compact ? 'py-3 text-xs' : 'py-4 text-sm'
+  const lang = translateTarget()
+
+  const [byId, setById] = useState<Record<string, Translation>>({})
+  const [shownMap, setShownMap] = useState<Record<string, boolean>>({})
+  const [openThreads, setOpenThreads] = useState<Record<string, boolean>>({})
+  const [translateAllOn, setTranslateAllOn] = useState(false)
+  const [batchState, setBatchState] = useState<'idle' | 'loading' | 'error'>('idle')
+  const byIdRef = useRef(byId)
+  byIdRef.current = byId
+  const batchTurnRef = useRef(0)
+
+  useEffect(() => {
+    batchTurnRef.current += 1
+    setById({})
+    setShownMap({})
+    setOpenThreads({})
+    setTranslateAllOn(false)
+    setBatchState('idle')
+  }, [videoId])
+
+  const toggleOne = useCallback(async (id: string, text: string) => {
+    const existing = byIdRef.current[id]
+    if (existing?.status === 'done') {
+      setShownMap((m) => ({ ...m, [id]: !m[id] }))
+      return
+    }
+    if (existing?.status === 'loading') return
+    setById((m) => ({ ...m, [id]: { status: 'loading' } }))
+    try {
+      const res = await apiFetch('/api/feed/comments-translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, target: lang, video_id: videoId }),
+        // Said under the comment, where it was asked for, rather than as a toast.
+        quiet: true,
+      })
+      if (!res.ok) throw new Error()
+      const d = await res.json()
+      setById((m) => ({ ...m, [id]: { status: 'done', text: String(d.text ?? '') } }))
+      setShownMap((m) => ({ ...m, [id]: true }))
+    } catch {
+      setById((m) => ({ ...m, [id]: { status: 'error' } }))
+    }
+  }, [lang, videoId])
+
+  const translateItems = useCallback(async (targets: Comment[], updateBatchStatus: boolean) => {
+    const missing = targets.filter((c) => {
+      const st = byIdRef.current[c.id]?.status
+      return st !== 'done' && st !== 'loading'
+    })
+    // Show any already-translated targets right away.
+    setShownMap((m) => {
+      const copy = { ...m }
+      for (const c of targets) {
+        if (byIdRef.current[c.id]?.status === 'done') copy[c.id] = true
+      }
+      return copy
+    })
+    if (missing.length === 0) return
+
+    const mine = updateBatchStatus ? ++batchTurnRef.current : batchTurnRef.current
+    if (updateBatchStatus) setBatchState('loading')
+    setById((m) => {
+      const copy = { ...m }
+      for (const c of missing) copy[c.id] = { status: 'loading' }
+      return copy
+    })
+
+    let anyFailed = false
+    for (let i = 0; i < missing.length; i += CLIENT_BATCH_SIZE) {
+      if (batchTurnRef.current !== mine) return
+      const slice = missing.slice(i, i + CLIENT_BATCH_SIZE)
+      try {
+        const res = await apiFetch('/api/feed/comments-translate-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: slice.map((c) => ({ id: c.id, text: c.text })),
+            target: lang,
+            video_id: videoId,
+            kind: 'comments',
+          }),
+          quiet: true,
+        })
+        if (batchTurnRef.current !== mine) return
+        if (!res.ok) throw new Error()
+        const d = await res.json()
+        const got: Record<string, string> = d?.translations && typeof d.translations === 'object' ? d.translations : {}
+        setById((m) => {
+          const copy = { ...m }
+          for (const c of slice) {
+            if (typeof got[c.id] === 'string' && got[c.id].trim()) {
+              copy[c.id] = { status: 'done', text: got[c.id] }
+            } else {
+              copy[c.id] = { status: 'error' }
+              anyFailed = true
+            }
+          }
+          return copy
+        })
+        setShownMap((m) => {
+          const copy = { ...m }
+          for (const c of slice) {
+            if (typeof got[c.id] === 'string' && got[c.id].trim()) copy[c.id] = true
+          }
+          return copy
+        })
+      } catch {
+        if (batchTurnRef.current !== mine) return
+        anyFailed = true
+        setById((m) => {
+          const copy = { ...m }
+          for (const c of slice) {
+            if (copy[c.id]?.status === 'loading') copy[c.id] = { status: 'error' }
+          }
+          return copy
+        })
+      }
+    }
+    if (updateBatchStatus && batchTurnRef.current === mine) {
+      setBatchState(anyFailed ? 'error' : 'idle')
+    }
+  }, [lang, videoId])
+
+  const visibleComments = threads.length > 0 ? collectVisibleComments(threads, openThreads) : []
+  const translatable = visibleComments.filter((c) => !looksWrittenIn(c.text, lang))
+  const allTranslated = translatable.length > 0 && translatable.every((c) => byId[c.id]?.status === 'done')
+  const allShowingTranslated = allTranslated && translatable.every((c) => Boolean(shownMap[c.id]))
+
+  const toggleTranslateAll = async () => {
+    if (batchState === 'loading' || translatable.length === 0) return
+    if (allTranslated && allShowingTranslated) {
+      setTranslateAllOn(false)
+      setShownMap((m) => {
+        const copy = { ...m }
+        for (const c of translatable) copy[c.id] = false
+        return copy
+      })
+      return
+    }
+    setTranslateAllOn(true)
+    if (allTranslated) {
+      setShownMap((m) => {
+        const copy = { ...m }
+        for (const c of translatable) copy[c.id] = true
+        return copy
+      })
+      return
+    }
+    await translateItems(translatable, true)
+  }
+
+  const toggleReplies = (thread: Comment) => {
+    const opening = !openThreads[thread.id]
+    setOpenThreads((m) => ({ ...m, [thread.id]: opening }))
+    if (opening && translateAllOn && thread.replies.length > 0) {
+      const replyTargets = collectReplies(thread.replies).filter((c) => !looksWrittenIn(c.text, lang))
+      if (replyTargets.length > 0) void translateItems(replyTargets, false)
+    }
+  }
+
+  const translations: TranslationCtx = { byId, shown: shownMap, toggleOne }
 
   return (
     <div>
@@ -417,14 +592,47 @@ export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compa
 
       {!loading && !failed && threads.length > 0 && (
         <>
-          {/* Not a button. The replies are already on their way; this
-              only explains why reply counts appear a few seconds after the
-              comments they belong to. */}
-          {deepening && <p className={`${compact ? 'mb-2' : 'mb-3'} px-3 text-xs text-shade-99`}>{t('loading replies…')}</p>}
+          {(translatable.length > 0 || deepening) && (
+            <div className={`${compact ? 'mb-2' : 'mb-3'} flex flex-wrap items-center justify-between gap-2 px-3`}>
+              {translatable.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void toggleTranslateAll()}
+                  disabled={batchState === 'loading'}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white disabled:cursor-default disabled:opacity-60"
+                >
+                  <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
+                  </svg>
+                  {batchState === 'loading'
+                    ? t('Translating…')
+                    : batchState === 'error'
+                      ? t('Couldn\'t translate all — try again')
+                      : allShowingTranslated
+                        ? t('Show all original')
+                        : t('Translate all')}
+                </button>
+              )}
+              {/* Not a button. The replies are already on their way; this
+                  only explains why reply counts appear a few seconds after the
+                  comments they belong to. */}
+              {deepening && <p className="text-xs text-shade-99">{t('loading replies…')}</p>}
+            </div>
+          )}
 
           <div className={`${compact ? 'space-y-3' : 'space-y-5'} px-3`}>
             {threads.map((c) => (
-              <Thread key={c.id} comment={c} depth={0} onSeek={onSeek} onChannelClick={onChannelClick} videoId={videoId} compact={compact} />
+              <Thread
+                key={c.id}
+                comment={c}
+                depth={0}
+                onSeek={onSeek}
+                onChannelClick={onChannelClick}
+                compact={compact}
+                translations={translations}
+                openReplies={Boolean(openThreads[c.id])}
+                onToggleReplies={toggleReplies}
+              />
             ))}
           </div>
 

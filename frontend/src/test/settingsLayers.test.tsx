@@ -34,7 +34,8 @@ describe('settings, in layers', () => {
     await screen.findByText('Appearance')
     const rows = screen.getAllByRole('button').map((b) => b.textContent)
     expect(rows.map((r) => r!.replace(/›$/, ''))).toEqual([
-      'AppearanceTheme', 'LanguageApp language', 'SyncSync server', 'ServicesOpenRouter API key', 'People',
+      'AppearanceTheme', 'LanguageApp language', 'SyncSync server', 'ServicesOpenRouter API key',
+      'API usageYouTube Data API · AI (OpenRouter)', 'People',
     ])
     // Nothing from inside a section is on the list itself.
     expect(screen.queryByRole('combobox')).toBeNull()
@@ -70,6 +71,7 @@ describe('settings, in layers', () => {
     await screen.findByText('Appearance')
     expect(screen.queryByText('Services')).toBeNull()
     expect(screen.queryByText('Sync')).toBeNull()
+    expect(screen.queryByText('API usage')).toBeNull()
     expect(screen.queryByText('People')).toBeNull()
   })
 })

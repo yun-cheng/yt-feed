@@ -381,4 +381,55 @@ describe('translating a comment', () => {
       setTranslateSetting('')
     }
   })
+
+  it('translates visible comments only, then translates replies on demand when expanded', async () => {
+    const batchCalls: { items: { id: string }[] }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === '/api/feed/comments-translate-batch') {
+        const body = JSON.parse(String(init?.body))
+        batchCalls.push(body)
+        const map: Record<string, string> = { c1: 'Great video', c2: 'Love this', r1: 'Hidden reply translated' }
+        const translations: Record<string, string> = {}
+        for (const it of body.items) translations[it.id] = map[it.id] ?? ''
+        return { ok: true, status: 200, json: async () => ({ translations }) } as Response
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => payload({
+          has_replies: true,
+          threads: [
+            comment({ id: 'c1', text: '這部影片很棒', replies: [comment({ id: 'r1', text: '我也覺得很讚' })] }),
+            comment({ id: 'c2', text: 'とても良い' }),
+            comment({ id: 'c3', text: 'already english' }),
+          ],
+        }),
+      } as Response
+    }))
+
+    await open()
+    await screen.findByText('這部影片很棒')
+    fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+    expect(await screen.findByText('Great video')).toBeInTheDocument()
+    expect(screen.getByText('Love this')).toBeInTheDocument()
+    // Collapsed reply r1 was NOT sent for translation.
+    expect(batchCalls).toHaveLength(1)
+    expect(batchCalls[0].items.map((i) => i.id)).toEqual(['c1', 'c2'])
+
+    // Expanding replies while Translate all is on translates r1 on demand.
+    fireEvent.click(screen.getByRole('button', { name: /1 reply/i }))
+    expect(await screen.findByText('Hidden reply translated')).toBeInTheDocument()
+    expect(batchCalls).toHaveLength(2)
+    expect(batchCalls[1].items.map((i) => i.id)).toEqual(['r1'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all original' }))
+    expect(screen.getByText('這部影片很棒')).toBeInTheDocument()
+    expect(screen.getByText('我也覺得很讚')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Translate all' }))
+    expect(screen.getByText('Great video')).toBeInTheDocument()
+    expect(screen.getByText('Hidden reply translated')).toBeInTheDocument()
+    expect(batchCalls).toHaveLength(2)
+  })
 })
