@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('tabStrip', {
   newTab: () => ipcRenderer.send('strip:new'),
   /** Show or hide every tab at a glance. */
   overview: () => ipcRenderer.send('strip:overview'),
+  back: () => ipcRenderer.send('strip:back'),
+  forward: () => ipcRenderer.send('strip:forward'),
+  reload: () => ipcRenderer.send('strip:reload'),
+  home: () => ipcRenderer.send('strip:home'),
   /** Dropped on its own strip, before the tab now at `index`. */
   move: (id, index) => ipcRenderer.send('strip:move', id, index),
   /** Dropped away from its strip, at this point on the screen: onto another

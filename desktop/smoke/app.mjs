@@ -210,11 +210,26 @@ try {
   await page.waitForURL((u) => u.pathname === '/settings', { timeout: 15000 })
   step("the mouse's back and forward buttons go back and forward")
 
+  // Back on a fresh tab opened directly to a non-home page (no prior history)
+  // returns to the homepage in place rather than doing nothing.
+  await openUrl(`ytfeed://watch/${VIDEO}`)
+  const watchTab = await pageWith((u) => u.pathname === `/watch/${VIDEO}`)
+  await watchTab.waitForLoadState('domcontentloaded')
+  await watchTab.evaluate(() => {
+    for (const type of ['mousedown', 'mouseup']) {
+      document.body.dispatchEvent(new MouseEvent(type, { button: 3, bubbles: true }))
+    }
+  })
+  await watchTab.waitForFunction(() => window.location.pathname === '/', null, { timeout: 15000 })
+  now = await tabs()
+  await hook('closeTab', now[0].tabs[1].id)
+  step('Back with no prior history returns a non-home tab to the homepage')
+
   // Tabs and windows. The menu's items, clicked as the menu would.
   const menu = (id) => app.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id)
   await menu('new-tab')
   await untilTabs((ws) => ws[0].tabs.length === 2)
-  await pageWith((u) => u.pathname === '/')
+  const feedTab = await pageWith((u) => u.pathname === '/')
   now = await tabs()
   assert.deepEqual(now.map((w) => w.tabs.map((t) => t.path)), [['/settings', '/']])
   assert.equal(now[0].active, 1)
@@ -229,12 +244,31 @@ try {
   const strip = app.windows().find((p) => p.url().endsWith('/tabstrip.html'))
   assert.ok(strip, 'a tab strip page')
   assert.deepEqual(Object.keys(await strip.evaluate(() => window.tabStrip)).sort(),
-    ['close', 'dragEnd', 'dragMove', 'drop', 'menu', 'move', 'mute', 'newTab', 'onIncoming', 'onState', 'overview', 'select'])
+    ['back', 'close', 'dragEnd', 'dragMove', 'drop', 'forward', 'home', 'menu', 'move', 'mute', 'newTab', 'onIncoming', 'onState', 'overview', 'reload', 'select'])
   assert.equal(await strip.evaluate(() => typeof window.ytfeedApp), 'undefined')
   await untilTabs(() => true)
   for (let i = 0; i < 50 && !(await hook('stripState', 0)).tabs[0].icon; i++) await wait(200)
   assert.match((await hook('stripState', 0)).tabs[0].icon, /\/favicon\.svg$/, "an app page's tab has the app's icon")
   step('each window has a tab strip, with only the strip’s own bridge')
+
+  // Tab strip navigation buttons: Back, Forward, Reload, and Home.
+  await hook('focus', 0)
+  assert.equal(await strip.locator('#back').isDisabled(), true, 'Back is disabled on a fresh homepage tab')
+  assert.equal(await strip.locator('#forward').isDisabled(), true, 'Forward is disabled with no forward history')
+  await feedTab.goto(`${origin}/history`, { waitUntil: 'domcontentloaded' })
+  await strip.waitForFunction(() => !document.getElementById('back')?.disabled)
+  await strip.locator('#home').click()
+  await feedTab.waitForFunction(() => window.location.pathname === '/')
+  await strip.waitForFunction(() => !document.getElementById('back')?.disabled && document.getElementById('forward')?.disabled)
+  await strip.locator('#back').click()
+  await feedTab.waitForFunction(() => window.location.pathname === '/history')
+  await strip.waitForFunction(() => !document.getElementById('forward')?.disabled)
+  await strip.locator('#forward').click()
+  await feedTab.waitForFunction(() => window.location.pathname === '/')
+  await feedTab.evaluate(() => { window.__smokeReloadMarker = true })
+  await strip.locator('#reload').click()
+  await feedTab.waitForFunction(() => !window.__smokeReloadMarker && window.location.pathname === '/')
+  step('tab strip Back, Forward, Reload, and Home buttons navigate the active tab')
 
   // ⌘-click on a card, or window.open: a tab of the app's, behind or not.
   await hook('focus', 0)

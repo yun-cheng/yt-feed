@@ -191,17 +191,47 @@ button {
 #overview {
   flex: none;
   /* Wide, like a small tab: the easiest thing on the strip to hit. */
-  width: 44px;
-  height: 29px;
-  margin: 0 10px 4px 0;
-  border-radius: 8px;
+  width: 36px;
+  height: 28px;
+  margin: 0 8px 4px 0;
+  border-radius: 7px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 #overview:hover { background: var(--tab-hover); color: var(--text-shown); }
 #overview.on { background: var(--tab-shown); color: var(--text-shown); }
-#overview svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+#overview svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+
+#nav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 6px 4px 0;
+  -webkit-app-region: no-drag;
+}
+.nav-btn {
+  flex: none;
+  width: 26px;
+  height: 28px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.1s, color 0.1s, opacity 0.1s;
+}
+.nav-btn:hover:not(:disabled) { background: var(--tab-hover); color: var(--text-shown); }
+.nav-btn:disabled { opacity: 0.32; pointer-events: none; }
+.nav-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 
 #new {
   flex: none;

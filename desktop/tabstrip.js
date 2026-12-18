@@ -32,6 +32,8 @@ function render() {
   document.body.classList.toggle('fullscreen', !!state.fullscreen)
   overviewButton.classList.toggle('on', !!state.overview)
   overviewButton.setAttribute('aria-pressed', String(!!state.overview))
+  backButton.disabled = !state.nav?.canBack
+  forwardButton.disabled = !state.nav?.canForward
   const narrow = tabsEl.clientWidth / Math.max(1, state.tabs.length) < 80
   tabsEl.replaceChildren(...state.tabs.map((t) => {
     const el = document.createElement('div')
@@ -277,6 +279,14 @@ function release(e) {
 newButton.addEventListener('click', () => api.newTab())
 const overviewButton = document.getElementById('overview')
 overviewButton.addEventListener('click', () => api.overview())
+const backButton = document.getElementById('back')
+const forwardButton = document.getElementById('forward')
+const reloadButton = document.getElementById('reload')
+const homeButton = document.getElementById('home')
+backButton.addEventListener('click', () => api.back())
+forwardButton.addEventListener('click', () => api.forward())
+reloadButton.addEventListener('click', () => api.reload())
+homeButton.addEventListener('click', () => api.home())
 window.addEventListener('resize', render)
 api.onIncoming?.((info) => updateHosted(info))
 api.onState((s) => { clearHosted(); state = s; render() })

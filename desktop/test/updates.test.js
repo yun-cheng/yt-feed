@@ -198,3 +198,59 @@ test('a new version\'s first launch is told apart, once', (t) => {
   assert.equal(firstLaunchOf(home, '2026.12.18'), true)
   assert.equal(firstLaunchOf(home, '2026.12.18'), false)
 })
+
+test('a newer release replaces an already-staged update so restarting jumps to latest', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-update-latest-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(tmp, 'Applications'))
+  const installed = makeApp(path.join(tmp, 'Applications'), 'v1')
+
+  const makeRelease = (ver, marker) => {
+    const build = path.join(tmp, `build-${ver}`)
+    fs.mkdirSync(build)
+    makeApp(build, marker)
+    const zip = path.join(tmp, `u-${ver}.zip`)
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', path.join(build, 'YT Feed.app'), zip])
+    const bytes = fs.readFileSync(zip)
+    const url = `https://example.com/yt-feed-${ver}.zip`
+    const manifest = signManifest({
+      name: ver, version: ver, url,
+      size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    }, PRIVATE)
+    return { manifest, url, bytes }
+  }
+
+  const r2 = makeRelease('2026.12.18', 'v2')
+  const r3 = makeRelease('2026.12.18.2', 'v3')
+  const files = {
+    'https://example.com/latest-mac.json': JSON.stringify(r2.manifest),
+    [r2.url]: r2.bytes,
+    [r3.url]: r3.bytes,
+  }
+
+  const u = createUpdater({
+    currentVersion: '2026.12.17',
+    exePath: path.join(installed, 'Contents', 'MacOS', 'YT Feed'),
+    home: path.join(tmp, 'home'),
+    publicKeyPem: PUBLIC,
+    feedUrl: 'https://example.com/latest-mac.json',
+    fetchImpl: feed(files),
+    log: () => {},
+  })
+
+  // First check stages v2.
+  let s = await u.check()
+  assert.equal(s.phase, 'ready')
+  assert.equal(s.version, '2026.12.18')
+
+  // Before restarting, v3 ships: checking again stages v3 directly.
+  files['https://example.com/latest-mac.json'] = JSON.stringify(r3.manifest)
+  s = await u.check()
+  assert.equal(s.phase, 'ready')
+  assert.equal(s.version, '2026.12.18.2')
+
+  const app = spawn('/bin/sleep', ['0.3'])
+  assert.equal(u.installOnQuit({ pid: app.pid }), true)
+  const plist = path.join(installed, 'Contents', 'Info.plist')
+  await waitFor(() => fs.existsSync(plist) && fs.readFileSync(plist, 'utf8').includes('<string>v3</string>'))
+})

@@ -243,6 +243,27 @@ function tabUrl(tab) {
   return at && at !== 'about:blank' ? at : tab.url
 }
 
+function navState(frame) {
+  const wc = frame && frame.active ? frame.active.view.webContents : null
+  if (!wc || wc.isDestroyed()) return { canBack: false, canForward: false, isHome: true }
+  const current = wc.getURL()
+  const onApp = isAppUrl(current)
+  let isHome = true
+  if (onApp) {
+    try { isHome = new URL(current).pathname === '/' } catch { isHome = true }
+  }
+  let hasAppBack = false
+  if (wc.navigationHistory.canGoBack()) {
+    const before = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1)
+    hasAppBack = !!(before && isAppUrl(before.url))
+  }
+  return {
+    canBack: hasAppBack || (onApp && !isHome),
+    canForward: wc.navigationHistory.canGoForward(),
+    isHome,
+  }
+}
+
 function stateOf(frame) {
   return {
     tabs: frame.tabs.map((t) => ({
@@ -252,6 +273,7 @@ function stateOf(frame) {
     })),
     active: frame.active ? frame.active.id : null,
     fullscreen: frame.fullscreen,
+    nav: navState(frame),
   }
 }
 
@@ -316,8 +338,8 @@ function wireTab(frame, tab) {
   wc.on('page-title-updated', (_e, title) => { tab.title = title; sendState(owner()); saveSoon() })
   wc.on('did-start-loading', () => { tab.loading = true; sendState(owner()) })
   wc.on('did-stop-loading', () => { tab.loading = false; sendState(owner()) })
-  wc.on('did-navigate', () => { tab.url = wc.getURL(); saveSoon() })
-  wc.on('did-navigate-in-page', () => { tab.url = wc.getURL(); navLog('page now', tab.url); saveSoon() })
+  wc.on('did-navigate', () => { tab.url = wc.getURL(); sendState(owner()); saveSoon() })
+  wc.on('did-navigate-in-page', () => { tab.url = wc.getURL(); navLog('page now', tab.url); sendState(owner()); saveSoon() })
   wc.on('audio-state-changed', (e) => { tab.audible = !!e.audible; sendState(owner()) })
   // The page's icon: the channel's avatar on a video or channel page, the
   // app's own elsewhere (the frontend's title.ts). Only an image address.
@@ -469,7 +491,7 @@ function moveTab(tab, from, to, index, { activate = true, focus = true, keepEmpt
   saveSoon()
 }
 
-const TAB0_LEFT = 135 // traffic lights (78) + overview button (44+10) + tab margin (3)
+const TAB0_LEFT = 241 // traffic lights (78) + nav (4*26+3*2+6) + overview (36+8) + tab margin (3)
 // Live cross-window drag state: `currentFrame` is whichever window currently
 // holds `tab` — either a detached full window moving with the cursor, or
 // another window's strip that `tab` has directly merged into (`hosted: true`).
@@ -803,22 +825,59 @@ function withActive(fn) {
  *  and the setup step before it are nothing to go back to. */
 function forgetStart(tab) {
   const wc = tab && tab.view.webContents
-  if (wc && !wc.isDestroyed()) wc.navigationHistory.clear()
+  if (wc && !wc.isDestroyed()) {
+    wc.navigationHistory.clear()
+    const at = tabOfContents(wc)
+    if (at) sendState(at.frame)
+  }
 }
 
-/** Back and forward in the tab shown: in `frame`, or the window you're in.
- *  Only to the app's own pages. */
+/** Back, forward, reload, and home in the tab shown: in `frame`, or the window
+ *  you're in. Only to the app's own pages. When there is no earlier page in
+ *  the tab's history and we aren't already on the homepage, Back returns to
+ *  the homepage in place. */
 function goBack(frame) {
   navLog('back', frame ? 'swipe' : 'menu')
-  const wc = shownContents(frame)
-  if (!wc || !wc.navigationHistory.canGoBack()) return
-  const before = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1)
-  if (before && isAppUrl(before.url)) wc.navigationHistory.goBack()
+  const f = frame && frame.win ? frame : currentFrame()
+  const wc = shownContents(f)
+  if (!wc) return
+  if (f && f.overviewShown) hideOverview(f, { focusPage: false })
+  if (wc.navigationHistory.canGoBack()) {
+    const before = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1)
+    if (before && isAppUrl(before.url)) {
+      wc.navigationHistory.goBack()
+      return
+    }
+  }
+  const current = wc.getURL()
+  if (isAppUrl(current)) {
+    try {
+      if (new URL(current).pathname !== '/') wc.send('nav:home', { replace: true })
+    } catch { /* ignore */ }
+  }
 }
 function goForward(frame) {
   navLog('forward', frame ? 'swipe' : 'menu')
-  const wc = shownContents(frame)
-  if (wc && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
+  const f = frame && frame.win ? frame : currentFrame()
+  const wc = shownContents(f)
+  if (!wc) return
+  if (f && f.overviewShown) hideOverview(f, { focusPage: false })
+  if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
+}
+function reloadTab(frame) {
+  const f = frame && frame.win ? frame : currentFrame()
+  const wc = shownContents(f)
+  if (!wc) return
+  if (f && f.overviewShown) hideOverview(f, { focusPage: false })
+  wc.reload()
+}
+function goHome(frame) {
+  const f = frame && frame.win ? frame : currentFrame()
+  const wc = shownContents(f)
+  if (!wc) return
+  if (f && f.overviewShown) hideOverview(f, { focusPage: false })
+  if (isAppUrl(wc.getURL())) wc.send('nav:home', { replace: false })
+  else if (running) void wc.loadURL(running.url)
 }
 function shownContents(frame) {
   const f = frame && frame.win ? frame : currentFrame()
@@ -1074,6 +1133,10 @@ function stripBridge() {
   on('strip:close', (frame, id) => { const t = tabIn(frame, id); if (t) closeTab(frame, t) })
   on('strip:new', (frame) => openTab('/', { frame, atEnd: true }))
   on('strip:overview', (frame) => toggleOverview(frame))
+  on('strip:back', (frame) => goBack(frame))
+  on('strip:forward', (frame) => goForward(frame))
+  on('strip:reload', (frame) => reloadTab(frame))
+  on('strip:home', (frame) => goHome(frame))
   on('strip:move', (frame, id, index) => {
     const t = tabIn(frame, id)
     if (t && Number.isInteger(index)) moveTab(t, frame, frame, index)
@@ -1288,14 +1351,13 @@ function buildAppMenu() {
   ]))
 }
 
-/** The menu-bar menu; its update item follows the updater's state. */
+/** The menu-bar menu. */
 function buildTrayMenu() {
   buildAppMenu()
   if (!tray) return
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open YT Feed', click: showWindow },
     { type: 'separator' },
-    ...updateMenuItems(),
     { label: 'Show Data Folder', click: () => void shell.openPath(HOME) },
     { label: 'Show Logs', click: () => void shell.openPath(services.layout(HOME).logs) },
     { type: 'separator' },
@@ -1487,6 +1549,16 @@ async function start() {
   stripBridge()
   overviewBridge()
   ipcMain.on('nav:log', (_e, what) => navLog(String(what).slice(0, 40)))
+  ipcMain.on('nav:back', (e) => {
+    if (!isAppUrl(e.senderFrame?.url || '')) return
+    const at = tabOfContents(e.sender)
+    if (at) goBack(at.frame)
+  })
+  ipcMain.on('nav:forward', (e) => {
+    if (!isAppUrl(e.senderFrame?.url || '')) return
+    const at = tabOfContents(e.sender)
+    if (at) goForward(at.frame)
+  })
   if (process.env.YTFEED_HIDDEN) testHooks()
   const first = createFrame()
   addTab(first)

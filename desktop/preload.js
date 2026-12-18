@@ -42,14 +42,24 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
 // itself; Electron leaves that to the app, and on a Mac it doesn't even send
 // the app-command it sends elsewhere. The page sees them as buttons 3 and 4.
 // Not in YouTube's player, which is a frame of its own: this runs in the app's
-// page only.
+// page only. Handled through main.js so every back trigger (mouse button,
+// trackpad swipe, ⌘[, View → Back) shares the same fallback to the homepage.
 for (const type of ['mousedown', 'mouseup']) {
   window.addEventListener(type, (e) => {
     if (e.button !== 3 && e.button !== 4) return
     e.preventDefault()
     if (type === 'mouseup') {
       ipcRenderer.send('nav:log', e.button === 3 ? 'mouse button back' : 'mouse button forward')
-      e.button === 3 ? history.back() : history.forward()
+      ipcRenderer.send(e.button === 3 ? 'nav:back' : 'nav:forward')
     }
   }, true)
 }
+
+ipcRenderer.on('nav:home', (_e, { replace = true } = {}) => {
+  const ev = new CustomEvent('ytfeed:go-home', { cancelable: true, detail: { replace } })
+  window.dispatchEvent(ev)
+  if (!ev.defaultPrevented && window.location.pathname !== '/') {
+    if (replace) window.location.replace('/')
+    else window.location.assign('/')
+  }
+})

@@ -146,6 +146,8 @@ function createUpdater({
   const target = installTarget(exePath, { writable })
   let state = { phase: 'idle' }
   let staged = null   // the verified app, waiting in dir
+  let stagedVersion = null
+  let stagedName = null
   let busy = null
   let installed = false
   let timers = []
@@ -153,9 +155,12 @@ function createUpdater({
   const set = (next) => { state = next; onChange(state) }
 
   async function download(m) {
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.mkdirSync(dir, { recursive: true })
-    const zip = path.join(dir, `yt-feed-${m.name}.zip`)
+    // Stage into a version-specific directory so a newer download never
+    // destroys an already-verified staged update if it fails mid-way.
+    const stageRoot = path.join(dir, `stage-${m.version.replace(/[^0-9A-Za-z._-]/g, '_')}`)
+    fs.rmSync(stageRoot, { recursive: true, force: true })
+    fs.mkdirSync(stageRoot, { recursive: true })
+    const zip = path.join(stageRoot, `yt-feed-${m.name}.zip`)
     const res = await fetchImpl(m.url)
     if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status}`)
     const hash = crypto.createHash('sha256')
@@ -164,39 +169,63 @@ function createUpdater({
     counted.on('data', (chunk) => { hash.update(chunk); size += chunk.length })
     await pipeline(counted, fs.createWriteStream(zip))
     if (size !== m.size || hash.digest('hex') !== m.sha256) {
+      fs.rmSync(stageRoot, { recursive: true, force: true })
       throw new Error('the download doesn\'t match the signed manifest')
     }
-    const out = path.join(dir, 'unpacked')
+    const out = path.join(stageRoot, 'unpacked')
     await run('/usr/bin/ditto', ['-x', '-k', zip, out])
     fs.rmSync(zip, { force: true })
     const app = path.join(out, path.basename(target))
-    if (!fs.existsSync(path.join(app, 'Contents', 'Info.plist'))) throw new Error('the update has no app in it')
+    if (!fs.existsSync(path.join(app, 'Contents', 'Info.plist'))) {
+      fs.rmSync(stageRoot, { recursive: true, force: true })
+      throw new Error('the update has no app in it')
+    }
     await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
-    return app
+    return { app, stageRoot }
   }
 
   /** Look for a newer release, and stage it if this copy can replace itself.
+   *  Even when an update is already staged, re-checking picks up any newer
+   *  release that came out since so restarting jumps straight to the latest.
    *  Resolves to the state it ends in; never rejects. */
   function check() {
     if (busy) return busy
-    if (staged) return Promise.resolve(state)
+    const hadStaged = Boolean(staged)
     busy = (async () => {
-      set({ phase: 'checking' })
+      if (!hadStaged) set({ phase: 'checking' })
       try {
         const res = await fetchImpl(feedUrl, { cache: 'no-store' })
         // No manifest yet (a release made without the signing key): nothing to do.
-        if (res.status === 404) { set({ phase: 'idle' }); return state }
+        if (res.status === 404) {
+          if (!hadStaged) set({ phase: 'idle' })
+          return state
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const m = await res.json()
         if (!verifyManifest(m, publicKeyPem)) throw new Error('the update isn\'t signed by this app\'s release key')
-        if (compareVersions(m.version, currentVersion) <= 0) { set({ phase: 'idle' }); return state }
+        const baseline = stagedVersion || currentVersion
+        if (compareVersions(m.version, baseline) <= 0) {
+          if (!hadStaged) set({ phase: 'idle' })
+          return state
+        }
         if (!target) { set({ phase: 'available', name: m.name, version: m.version }); return state }
         set({ phase: 'downloading', name: m.name, version: m.version })
-        staged = await download(m)
+        const prevRoot = staged ? path.dirname(path.dirname(staged)) : null
+        const next = await download(m)
+        staged = next.app
+        stagedVersion = m.version
+        stagedName = m.name
+        if (prevRoot && prevRoot !== next.stageRoot && prevRoot.startsWith(dir + path.sep)) {
+          fs.rmSync(prevRoot, { recursive: true, force: true })
+        }
         set({ phase: 'ready', name: m.name, version: m.version })
       } catch (e) {
         log('update:', e)
-        set({ phase: 'error', error: String(e && e.message ? e.message : e) })
+        if (hadStaged && staged) {
+          set({ phase: 'ready', name: stagedName, version: stagedVersion })
+        } else {
+          set({ phase: 'error', error: String(e && e.message ? e.message : e) })
+        }
       } finally {
         busy = null
       }
