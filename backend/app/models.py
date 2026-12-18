@@ -763,6 +763,32 @@ class Notification(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class YouTubeHomeItem(Base):
+    """A video from the user's signed-in YouTube Home feed, synced by the extension.
+
+    Replaced atomically on each sync, preserving YouTube's homepage order in
+    `position`. Enriched with stats, publish dates, localized titles and channel
+    avatars so YT Feed's sorts and filters apply cleanly.
+    """
+    __tablename__ = "youtube_home_items"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    youtube_id = Column(String, primary_key=True)
+    position = Column(Integer, nullable=False, default=0)
+    title = Column(String, nullable=False, default="")
+    channel_id = Column(String, default="")
+    channel_name = Column(String, default="")
+    channel_thumbnail = Column(String, default="")
+    thumbnail_url = Column(String, default="")
+    duration_seconds = Column(Integer, default=0)
+    published_at = Column(String, default="")  # ISO string
+    view_count = Column(BigInteger, default=0)
+    like_count = Column(BigInteger, default=0)
+    is_short = Column(Boolean, nullable=False, default=False, server_default="0")
+    score = Column(Float, default=0.0)
+    synced_at = Column(DateTime, default=datetime.utcnow)
+
+
 class Video(Base):
     __tablename__ = "videos"
 

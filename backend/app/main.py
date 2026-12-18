@@ -26,6 +26,7 @@ from app.routers import setup as setup_router
 from app.routers import watch_later as watch_later_router
 from app.routers import sync as sync_router
 from app.routers import playlists as playlists_router
+from app.routers import youtube_home as youtube_home_router
 from app.auth_google import router as auth_router
 from app.routers.tags import router as tags_router
 
@@ -281,6 +282,7 @@ app.include_router(downloads.router, prefix="/api")
 app.include_router(search_router.router, prefix="/api")
 app.include_router(watch_later_router.router, prefix="/api")
 app.include_router(playlists_router.router, prefix="/api")
+app.include_router(youtube_home_router.router, prefix="/api")
 app.include_router(subscriptions.router, prefix="/api")
 app.include_router(hidden.router, prefix="/api")
 app.include_router(imported.router, prefix="/api")

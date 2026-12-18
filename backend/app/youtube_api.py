@@ -263,6 +263,8 @@ def batch_fetch_video_stats(video_ids: list[str]) -> dict[str, dict[str, Any]]:
                 )
                 results[vid] = {
                     "title": localized_title,
+                    "channel_id": snippet.get("channelId", ""),
+                    "channel_name": snippet.get("channelTitle", ""),
                     "view_count": int(stats.get("viewCount", 0)),
                     "like_count": int(stats.get("likeCount", 0)),
                     "comment_count": int(stats.get("commentCount", 0)),
