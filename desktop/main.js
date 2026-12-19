@@ -156,8 +156,16 @@ function createFrame({ bounds = null } = {}) {
   win.on('leave-full-screen', () => {
     frame.fullscreen = false
     frame.enteredForVideo = false
+    const vt = frame.videoFull
+    frame.videoFull = null
     sendState(frame)
     layout(frame)
+    // If macOS left fullscreen directly (green traffic light, ⌃⌘F, View menu),
+    // also release Chromium's HTML fullscreen element so the player doesn't
+    // stay stuck at `:fullscreen` covering the whole window.
+    if (vt && !vt.view.webContents.isDestroyed()) {
+      vt.view.webContents.executeJavaScript('if (document.fullscreenElement) document.exitFullscreen().catch(() => {})').catch(() => {})
+    }
   })
   // Back and forward as a Mac sends them: a swipe, from a trackpad set to
   // three-finger swipes, or from a mouse whose own software (Logi Options)
@@ -353,19 +361,33 @@ function wireTab(frame, tab) {
   // page back from the cache keeps its own without telling again.
   wc.on('did-navigate', (_e, to) => { if (!isAppUrl(to) && tab.icon) { tab.icon = ''; sendState(owner()) } })
   // A video's full screen: the window goes full screen if it wasn't, and the
-  // page takes all of it, strip and all.
+  // page takes all of it, strip and all. Deferring `setFullScreen` out of the
+  // HTML fullscreen callbacks is essential on Electron WebContentsView:
+  // calling `win.setFullScreen(false)` synchronously inside
+  // `leave-html-full-screen` interrupts Blink before `document.fullscreenElement`
+  // clears, leaving the player stuck in `:fullscreen` across the whole window.
   wc.on('enter-html-full-screen', () => {
     const f = owner()
     f.videoFull = tab
-    if (!f.win.isFullScreen()) { f.enteredForVideo = true; f.win.setFullScreen(true) }
+    if (!f.win.isFullScreen()) {
+      f.enteredForVideo = true
+      setTimeout(() => {
+        if (!f.win.isDestroyed() && f.videoFull === tab && !f.win.isFullScreen()) f.win.setFullScreen(true)
+      }, 50)
+    }
     layout(f)
   })
   wc.on('leave-html-full-screen', () => {
     const f = owner()
+    const shouldLeaveWin = f.enteredForVideo
     f.videoFull = null
-    if (f.enteredForVideo && f.win.isFullScreen()) f.win.setFullScreen(false)
     f.enteredForVideo = false
     layout(f)
+    if (shouldLeaveWin && f.win.isFullScreen()) {
+      setTimeout(() => {
+        if (!f.win.isDestroyed() && !f.videoFull && f.win.isFullScreen()) f.win.setFullScreen(false)
+      }, 100)
+    }
   })
   // Links off the app open in the browser you use, not in here: YouTube itself,
   // a channel's site, Google's sign-in (which refuses embedded browsers anyway).
