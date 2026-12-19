@@ -105,11 +105,11 @@ describe('AskPanel', () => {
     expect(quick).not.toBe(full)
   })
 
-  it('drops the openers once the thread has something in it', async () => {
+  it('drops the short-summary opener once the thread has something in it', async () => {
     serve({ thread: [{ role: 'user', content: 'earlier question' }] })
     render(panel())
     await screen.findByText('earlier question')
-    expect(screen.queryByText('Long summary')).toBeNull()
+    expect(screen.queryByText('Short summary')).toBeNull()
   })
 
   it('streams the answer in, a piece at a time', async () => {
@@ -153,7 +153,7 @@ describe('AskPanel', () => {
     ask()
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
     expect(JSON.parse(calls.find((c) => c.method === 'POST')!.body!))
-      .toEqual({ question: 'what about pricing?', at: 612.5 })
+      .toMatchObject({ question: 'what about pricing?', at: 612.5, lang: 'en' })
   })
 
   it('an opener sends its question rather than prefilling the box', async () => {
@@ -250,13 +250,127 @@ describe('AskPanel', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
   })
 
-  it('clearing empties the thread and tells the server', async () => {
-    serve({ thread: [{ role: 'user', content: 'earlier question' }] })
+  it('starts a new conversation while keeping the past conversation accessible', async () => {
+    serve({
+      thread: [
+        { role: 'user', content: 'earlier question' },
+        { role: 'assistant', content: 'earlier answer' },
+      ],
+      stream: [frame({ delta: 'fresh answer' }), frame({ done: true })],
+    })
     render(panel())
     await screen.findByText('earlier question')
 
-    fireEvent.click(screen.getByText('Clear conversation'))
-    await waitFor(() => expect(screen.queryByText('earlier question')).toBeNull())
-    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/ask/v1')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    expect(screen.queryByText('earlier question')).toBeNull()
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+
+    // Past conversation stays reachable from the history pill.
+    fireEvent.click(screen.getByRole('button', { name: 'Past conversations' }))
+    expect(screen.getByText('earlier question')).toBeTruthy()
+    fireEvent.click(screen.getByText('earlier question'))
+    expect(await screen.findByText('earlier answer')).toBeTruthy()
+  })
+
+  it('offers Summarise comments and sends source="comments"', async () => {
+    serve({ thread: [], stream: [frame({ delta: 'Viewers liked it.' }), frame({ done: true })] })
+    render(panel())
+
+    fireEvent.click(await screen.findByText('Summarise comments'))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    const body = JSON.parse(calls.find((c) => c.method === 'POST')!.body!)
+    expect(body.source).toBe('comments')
+    expect(body.question).toMatch(/comments/i)
+    await waitFor(() => expect(screen.getByText(/Viewers liked it\./)).toBeTruthy())
+  })
+
+  it('keeps Summarise comments available even without captions', async () => {
+    serve({ thread: [] })
+    render(panel({ hasCaptions: false }))
+
+    expect(await screen.findByText('Summarise comments')).toBeTruthy()
+    expect(screen.queryByText('Short summary')).toBeNull()
+    expect(screen.queryByText('Long summary')).toBeNull()
+  })
+
+  it('auto-triggers Short summary once on an empty thread when enabled, and does not re-trigger after clear', async () => {
+    serve({ thread: [], stream: [frame({ delta: 'Quick summary.' }), frame({ done: true })] })
+    render(panel({ autoShortSummary: true }))
+
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    const post = JSON.parse(calls.find((c) => c.method === 'POST')!.body!)
+    expect(post.question).toMatch(/three sentences/)
+    await waitFor(() => expect(screen.getByText(/Quick summary\./)).toBeTruthy())
+    // Long summary remains one click away after the automatic short summary.
+    expect(screen.getByText('Long summary')).toBeTruthy()
+
+    const postsBeforeNew = calls.filter((c) => c.method === 'POST').length
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    await waitFor(() => expect(screen.getByText('Short summary')).toBeTruthy())
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(postsBeforeNew)
+  })
+
+  it('does not auto-trigger Short summary when a saved thread already exists', async () => {
+    serve({ thread: [{ role: 'user', content: 'earlier question' }, { role: 'assistant', content: 'earlier answer' }] })
+    render(panel({ autoShortSummary: true }))
+
+    await screen.findByText('earlier answer')
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it('shows compact preset badges instead of raw summary prompts and copies answers', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    serve({
+      thread: [
+        { role: 'user', content: 'Summarise this video in about three sentences.' },
+        { role: 'assistant', content: 'Main takeaway.' },
+      ],
+    })
+    render(panel())
+
+    expect(await screen.findByText('Short summary')).toBeTruthy()
+    expect(screen.queryByText('Summarise this video in about three sentences.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(writeText).toHaveBeenCalledWith('Main takeaway.')
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy()
+  })
+
+  it('ignores Enter while an IME is composing', async () => {
+    serve({ thread: [], stream: [frame({ delta: 'ok' }), frame({ done: true })] })
+    render(panel())
+    await screen.findByText('Short summary')
+
+    const box = screen.getByPlaceholderText('Ask about this video')
+    fireEvent.change(box, { target: { value: '測試' } })
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it('requests follow-up suggestions on every reply and shows summaries in the same suggestion list', async () => {
+    serve({
+      thread: [],
+      stream: [
+        frame({ delta: 'Quick recap.\n\n---SUGGESTIONS---\n- How much does it cost?\n- What are the trade-offs?' }),
+        frame({ done: true }),
+      ],
+    })
+    render(panel({ autoShortSummary: true }))
+
+    await screen.findByText('Quick recap.')
+    const firstPost = JSON.parse(calls.find((c) => c.method === 'POST')!.body!)
+    expect(firstPost.suggest_followups).toBe(true)
+
+    const btn = await screen.findByRole('button', { name: 'How much does it cost?' })
+    expect(screen.getByRole('button', { name: 'Long summary' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Summarise comments' })).toBeTruthy()
+    expect(screen.queryByText(/SUGGESTIONS/)).toBeNull()
+
+    fireEvent.click(btn)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2))
+    const secondPost = JSON.parse(calls.filter((c) => c.method === 'POST')[1].body!)
+    expect(secondPost.question).toBe('How much does it cost?')
+    expect(secondPost.suggest_followups).toBe(true)
   })
 })

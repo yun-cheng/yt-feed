@@ -253,6 +253,9 @@ export const zhHant: Record<string, string> = {
   'Save to playlist': '儲存到播放清單',
   'Long summary': '長摘要',
   'Short summary': '短摘要',
+  'Summarise comments': '留言摘要',
+  'Scroll to bottom': '捲動到底部',
+  'There are no comments to summarise on this video.': '這部影片沒有可摘要的留言。',
   'Summarising…': '正在產生摘要…',
   'Remove from playlist': '從播放清單中移除',
   'Remove from history': '從觀看紀錄中移除',
@@ -564,8 +567,6 @@ export const zhHant: Record<string, string> = {
   'Pin the player': '釘選播放器',
   'Volume up': '調高音量',
   'Volume down': '調低音量',
-  'Back 5 seconds': '後退 5 秒',
-  'Forward 5 seconds': '前進 5 秒',
   'Back 10 seconds': '後退 10 秒',
   'Forward 10 seconds': '前進 10 秒',
   'Slower': '放慢',
@@ -593,7 +594,9 @@ export const zhHant: Record<string, string> = {
   'Reading the transcript…': '正在閱讀逐字稿…',
   'Ask about this video': '詢問關於這部影片的問題',
   'Send question': '送出問題',
-  'Clear conversation': '清除對話',
+  'New conversation': '新對話',
+  'Past conversations': '過去的對話',
+  'Delete conversation': '刪除對話',
   // Comments
   'Hide reply': '隱藏回覆',
   'Hide replies': '隱藏回覆',
@@ -650,6 +653,9 @@ export const zhHant: Record<string, string> = {
   'Translate comments into': '留言翻譯語言',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.': '留言的「翻譯」按鈕要翻成的語言。已經是這個語言的留言不會出現按鈕。',
   'Same as the app': '與 App 相同',
+  'AI chat language': 'AI 對話語言',
+  'The language Ask AI and video summaries reply in.': 'Ask AI 與影片摘要回覆時使用的語言。',
+  'Match the question': '與提問相同',
   // Deploying it yourself: the Connections settings, and the key field
   // that shows a key is set without ever showing the key.
   'Could not run the check.': '無法執行檢查。',
@@ -702,6 +708,8 @@ export const zhHant: Record<string, string> = {
   'Remove the field {name}': '移除欄位 {name}',
   'Note': '筆記',
   'Write anything about this video…': '寫下關於這部影片的任何事…',
+  'Insert timestamp': '插入時間戳記',
+  'Jump to {time}': '跳到 {time}',
   'Saving…': '儲存中…',
   // Sync: the settings, and the sync server's accounts
   'Admin': '管理',

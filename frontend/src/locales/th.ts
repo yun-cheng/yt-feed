@@ -252,6 +252,9 @@ export const th: Record<string, string> = {
   'Save to playlist': 'บันทึกลงในเพลย์ลิสต์',
   'Long summary': 'สรุปแบบยาว',
   'Short summary': 'สรุปแบบสั้น',
+  'Summarise comments': 'สรุปความคิดเห็น',
+  'Scroll to bottom': 'เลื่อนไปด้านล่างสุด',
+  'There are no comments to summarise on this video.': 'วิดีโอนี้ไม่มีความคิดเห็นให้สรุป',
   'Summarising…': 'กำลังสรุป…',
   'Remove from playlist': 'นำออกจากเพลย์ลิสต์',
   'Remove from history': 'นำออกจากประวัติ',
@@ -563,8 +566,6 @@ export const th: Record<string, string> = {
   'Pin the player': 'ปักหมุดโปรแกรมเล่น',
   'Volume up': 'เพิ่มเสียง',
   'Volume down': 'ลดเสียง',
-  'Back 5 seconds': 'ถอยหลัง 5 วินาที',
-  'Forward 5 seconds': 'เดินหน้า 5 วินาที',
   'Back 10 seconds': 'ถอยหลัง 10 วินาที',
   'Forward 10 seconds': 'เดินหน้า 10 วินาที',
   'Slower': 'ช้าลง',
@@ -592,7 +593,9 @@ export const th: Record<string, string> = {
   'Reading the transcript…': 'กำลังอ่านคำบรรยาย…',
   'Ask about this video': 'ถามเกี่ยวกับวิดีโอนี้',
   'Send question': 'ส่งคำถาม',
-  'Clear conversation': 'ล้างการสนทนา',
+  'New conversation': 'การสนทนาใหม่',
+  'Past conversations': 'การสนทนาที่ผ่านมา',
+  'Delete conversation': 'ลบการสนทนา',
   // Comments
   'Hide reply': 'ซ่อนการตอบกลับ',
   'Hide replies': 'ซ่อนการตอบกลับ',
@@ -649,6 +652,9 @@ export const th: Record<string, string> = {
   'Translate comments into': 'แปลความคิดเห็นเป็น',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.': 'ภาษาที่ปุ่มแปลของความคิดเห็นจะแปลเป็น ความคิดเห็นที่เป็นภาษานี้อยู่แล้วจะไม่มีปุ่ม',
   'Same as the app': 'เหมือนกับแอป',
+  'AI chat language': 'ภาษาแชท AI',
+  'The language Ask AI and video summaries reply in.': 'ภาษาที่ Ask AI และสรุปวิดีโอใช้ตอบกลับ',
+  'Match the question': 'ตามภาษาของคำถาม',
   // Deploying it yourself: the Connections settings, and the key field
   // that shows a key is set without ever showing the key.
   'Could not run the check.': 'ไม่สามารถตรวจสอบได้',
@@ -701,6 +707,8 @@ export const th: Record<string, string> = {
   'Remove the field {name}': 'นำช่องข้อมูล {name} ออก',
   'Note': 'บันทึก',
   'Write anything about this video…': 'เขียนอะไรก็ได้เกี่ยวกับวิดีโอนี้…',
+  'Insert timestamp': 'แทรกเวลา',
+  'Jump to {time}': 'ข้ามไปที่ {time}',
   'Saving…': 'กำลังบันทึก…',
   // Sync: the settings, and the sync server's accounts
   'Admin': 'ผู้ดูแล',

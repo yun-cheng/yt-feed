@@ -252,6 +252,9 @@ export const ko: Record<string, string> = {
   'Save to playlist': '재생목록에 저장',
   'Long summary': '긴 요약',
   'Short summary': '짧은 요약',
+  'Summarise comments': '댓글 요약',
+  'Scroll to bottom': '맨 아래로 스크롤',
+  'There are no comments to summarise on this video.': '이 동영상에는 요약할 댓글이 없습니다.',
   'Summarising…': '요약 생성 중…',
   'Remove from playlist': '재생목록에서 삭제',
   'Remove from history': '시청 기록에서 삭제',
@@ -563,8 +566,6 @@ export const ko: Record<string, string> = {
   'Pin the player': '플레이어 고정',
   'Volume up': '볼륨 높이기',
   'Volume down': '볼륨 낮추기',
-  'Back 5 seconds': '5초 뒤로',
-  'Forward 5 seconds': '5초 앞으로',
   'Back 10 seconds': '10초 뒤로',
   'Forward 10 seconds': '10초 앞으로',
   'Slower': '느리게',
@@ -592,7 +593,9 @@ export const ko: Record<string, string> = {
   'Reading the transcript…': '스크립트를 읽는 중…',
   'Ask about this video': '이 동영상에 대해 질문하기',
   'Send question': '질문 보내기',
-  'Clear conversation': '대화 지우기',
+  'New conversation': '새 대화',
+  'Past conversations': '이전 대화',
+  'Delete conversation': '대화 삭제',
   // Comments
   'Hide reply': '답글 숨기기',
   'Hide replies': '답글 숨기기',
@@ -649,6 +652,9 @@ export const ko: Record<string, string> = {
   'Translate comments into': '댓글 번역 언어',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.': '댓글의 번역 버튼이 번역할 언어입니다. 이미 해당 언어로 작성된 댓글에는 버튼이 표시되지 않습니다.',
   'Same as the app': '앱과 동일',
+  'AI chat language': 'AI 채팅 언어',
+  'The language Ask AI and video summaries reply in.': 'Ask AI와 동영상 요약이 답변할 언어입니다.',
+  'Match the question': '질문 언어에 맞추기',
   // Deploying it yourself: the Connections settings, and the key field
   // that shows a key is set without ever showing the key.
   'Could not run the check.': '확인을 실행할 수 없습니다.',
@@ -701,6 +707,8 @@ export const ko: Record<string, string> = {
   'Remove the field {name}': '{name} 항목 삭제',
   'Note': '메모',
   'Write anything about this video…': '이 동영상에 대해 자유롭게 적어 보세요…',
+  'Insert timestamp': '타임스탬프 삽입',
+  'Jump to {time}': '{time}(으)로 이동',
   'Saving…': '저장 중…',
   // Sync: the settings, and the sync server's accounts
   'Admin': '관리',

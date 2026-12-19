@@ -144,7 +144,9 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
     })
     const onKeyUp = (e: KeyboardEvent) => {
       const action = actionFor(e.key)
-      if (action === 'holdBack' || action === 'holdForward') hold.up(action === 'holdForward' ? 1 : -1)
+      if (action === 'holdBack' || action === 'holdForward' || action === 'back5' || action === 'forward5') {
+        hold.up(action === 'holdForward' || action === 'forward5' ? 1 : -1)
+      }
     }
     const onBlur = () => hold.cancel()
     const onKey = (e: KeyboardEvent) => {
@@ -175,8 +177,6 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
           break
         case 'mute': el.muted = !el.muted; break
         case 'fullscreen': toggleFullscreen(); break
-        case 'back5': e.preventDefault(); seek(-5); break
-        case 'forward5': e.preventDefault(); seek(5); break
         case 'back10': seek(-10); break
         case 'forward10': seek(10); break
         case 'volumeUp': e.preventDefault(); setAudioVolume(Math.min(100, volumeRef.current + 5)); break
@@ -200,8 +200,12 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
           announce(next)
           break
         }
-        case 'holdBack': e.preventDefault(); if (!e.repeat) hold.down(-1); break
-        case 'holdForward': e.preventDefault(); if (!e.repeat) hold.down(1); break
+        case 'back5':
+        case 'holdBack':
+          e.preventDefault(); if (!e.repeat) hold.down(-1); break
+        case 'forward5':
+        case 'holdForward':
+          e.preventDefault(); if (!e.repeat) hold.down(1); break
         case 'skipLength': e.preventDefault(); if (!e.repeat) nextSkip(); break
         case 'speedBadge': e.preventDefault(); if (!e.repeat) toggleBadge(); break
       }

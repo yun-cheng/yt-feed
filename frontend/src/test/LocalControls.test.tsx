@@ -262,6 +262,35 @@ describe('LocalControls — the speed menu', () => {
     expect(setPlaybackRate).toHaveBeenCalledWith(1)
     expect(screen.getByTestId('speed-button')).toHaveTextContent('1\u00d7')
   })
+
+  it('steps speed up and down with the +/- buttons inside the speed menu', () => {
+    const setPlaybackRate = vi.fn()
+    renderOverEmbed({}, { getPlaybackRate: () => 1, setPlaybackRate })
+    fireEvent.click(screen.getByTestId('speed-button'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Faster by a step' }))
+    expect(setPlaybackRate).toHaveBeenLastCalledWith(1.1)
+    expect(screen.getByTestId('speed-button')).toHaveTextContent('1.1\u00d7')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Slower by a step' }))
+    expect(setPlaybackRate).toHaveBeenLastCalledWith(1)
+    expect(screen.getByTestId('speed-button')).toHaveTextContent('1\u00d7')
+  })
+
+  it('cycles to the next speed or skip length when clicked while hovered', () => {
+    const setPlaybackRate = vi.fn()
+    renderOverEmbed({}, { getPlaybackRate: () => 1, setPlaybackRate })
+    const group = screen.getByTestId('speed-button').parentElement!
+    fireEvent.pointerEnter(group, { pointerType: 'mouse' })
+
+    fireEvent.click(screen.getByTestId('speed-button'))
+    expect(setPlaybackRate).toHaveBeenLastCalledWith(1.25)
+    expect(screen.getByTestId('speed-button')).toHaveTextContent('1.25\u00d7')
+
+    const beforeSkip = screen.getByTestId('skip-button').textContent
+    fireEvent.click(screen.getByTestId('skip-button'))
+    expect(screen.getByTestId('skip-button').textContent).not.toBe(beforeSkip)
+  })
 })
 
 // ── The control bar ──────────────────────────────────────────────────

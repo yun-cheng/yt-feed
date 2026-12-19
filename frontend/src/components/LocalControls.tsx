@@ -25,7 +25,9 @@ import { t } from '../lib/i18n'
 import { playbackSpeeds } from '../lib/playbackSpeeds'
 import { trueClock } from '../lib/trueClock'
 import { shortcutLabel } from '../lib/shortcuts'
-import { BadgeWhen, MenuColumn, SkipColumn, SkipLabel } from './SpeedMenu'
+import { announce, EMBED_RANGE, FILE_RANGE, nextSkip, rememberSpeed } from '../lib/speedKeys'
+import type { Range } from '../lib/speedKeys'
+import { BadgeWhen, MenuColumn, SkipColumn, SkipLabel, SpeedStepper } from './SpeedMenu'
 
 /**
  * One control-bar button, sized the way YouTube sizes its own.
@@ -763,14 +765,14 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
                 something: at 1× it would be a number that never moves. */}
             <span
               data-testid="volume-readout"
-              className="ml-1.5 hidden w-9 text-right text-xs tabular-nums text-white/90 hoverable:inline"
+              className="-ml-2 mr-1 hidden min-w-[2.1rem] text-left text-xs tabular-nums text-white/90 hoverable:inline"
             >
               {muted ? 0 : volume}%
             </span>
             {canBoost && boost > 1 && (
               <span
                 data-testid="boost-readout"
-                className="ml-1.5 hidden text-xs tabular-nums text-white/90 hoverable:inline"
+                className="mr-1 hidden text-xs tabular-nums text-white/90 hoverable:inline"
               >
                 {boostLabel(boost)}
               </span>
@@ -797,60 +799,91 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
             onPointerEnter={(e) => { if (e.pointerType !== 'touch') { rateHoverRef.current = true; setRateMenu(true) } }}
             onPointerLeave={(e) => { if (e.pointerType !== 'touch') { rateHoverRef.current = false; setRateMenu(false) } }}
           >
-            <button
-              onClick={() => setRateMenu((v) => rateHoverRef.current || !v)}
-              className={`${BAR_BUTTON} text-sm tabular-nums`}
-              aria-haspopup="menu"
-              aria-expanded={rateMenu}
-              aria-label={t('Playback speed')}
-              title={t('Playback speed ({slower} and {faster})', { slower: shortcutLabel('speedDown'), faster: shortcutLabel('speedUp') })}
-              data-testid="speed-button"
-            >
-              {rate}×
-            </button>
-            {/* How far Z and X skip, which E steps through (lib/speedKeys). A
-                broadcast's edge has nothing to skip into. */}
-            {!live && (
-              <button
-                onClick={() => setRateMenu((v) => rateHoverRef.current || !v)}
-                className={`${BAR_BUTTON} text-sm tabular-nums`}
-                aria-haspopup="menu"
-                aria-expanded={rateMenu}
-                aria-label={t('How far Z and X skip')}
-                title={t('How far {back} and {forward} skip ({next})', {
-                  back: shortcutLabel('holdBack'), forward: shortcutLabel('holdForward'), next: shortcutLabel('skipLength'),
-                })}
-                data-testid="skip-button"
-              >
-                <SkipLabel />
-              </button>
-            )}
-            {rateMenu && (
-              // Same sheet as the caption menu — check in a fixed gutter so
-              // the numbers line up whichever row is ticked. Speeds and skip
-              // lengths side by side; under them, when the badge shows.
-              <div
-                role="menu"
-                className="absolute bottom-full left-0 z-10 overflow-hidden rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10"
-              >
-                <div className="flex">
-                  {/* Fastest at the top, so up means more here as it does on
-                      the volume slider beside it. */}
-                  <MenuColumn
-                    heading={t('Speed')}
-                    items={[...playbackSpeeds()].reverse()}
-                    current={rate}
-                    label={(r) => `${r}×`}
-                    onPick={(r) => {
-                      api()?.setPlaybackRate?.(r)
-                      setRate(r)  // the poll would catch up, a quarter-second late
+            {(() => {
+              const speedRange: Range = videoRef ? FILE_RANGE : EMBED_RANGE
+              const applyRate = (r: number) => {
+                api()?.setPlaybackRate?.(r)
+                setRate(r)  // the poll would catch up, a quarter-second late
+                rememberSpeed(r)
+                announce(r)
+              }
+              const cycleSpeed = () => {
+                const list = playbackSpeeds().filter((s) => s >= speedRange.min && s <= speedRange.max)
+                if (!list.length) return rate
+                return list.find((s) => s > rate + 0.001) ?? list[0]
+              }
+              return (
+                <>
+                  <button
+                    onClick={() => {
+                      if (rateHoverRef.current) {
+                        applyRate(cycleSpeed())
+                        setRateMenu(true)
+                      } else {
+                        setRateMenu((v) => !v)
+                      }
                     }}
-                  />
-                  {!live && <SkipColumn />}
-                </div>
-                <BadgeWhen />
-              </div>
-            )}
+                    className={`${BAR_BUTTON} text-sm tabular-nums`}
+                    aria-haspopup="menu"
+                    aria-expanded={rateMenu}
+                    aria-label={t('Playback speed')}
+                    title={t('Playback speed ({slower} and {faster})', { slower: shortcutLabel('speedDown'), faster: shortcutLabel('speedUp') })}
+                    data-testid="speed-button"
+                  >
+                    {rate}×
+                  </button>
+                  {/* How far Z and X skip, which E steps through (lib/speedKeys). A
+                      broadcast's edge has nothing to skip into. */}
+                  {!live && (
+                    <button
+                      onClick={() => {
+                        if (rateHoverRef.current) {
+                          nextSkip()
+                          setRateMenu(true)
+                        } else {
+                          setRateMenu((v) => !v)
+                        }
+                      }}
+                      className={`${BAR_BUTTON} text-sm tabular-nums`}
+                      aria-haspopup="menu"
+                      aria-expanded={rateMenu}
+                      aria-label={t('How far Z and X skip')}
+                      title={t('How far {back} and {forward} skip ({next})', {
+                        back: shortcutLabel('holdBack'), forward: shortcutLabel('holdForward'), next: shortcutLabel('skipLength'),
+                      })}
+                      data-testid="skip-button"
+                    >
+                      <SkipLabel />
+                    </button>
+                  )}
+                  {rateMenu && (
+                    // Same sheet as the caption menu — check in a fixed gutter so
+                    // the numbers line up whichever row is ticked. Speeds and skip
+                    // lengths side by side, badge toggle below, and quick +/- stepper
+                    // at the bottom closest to the pointer entering from the bar.
+                    <div
+                      role="menu"
+                      className="absolute bottom-full left-0 z-10 overflow-hidden rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10"
+                    >
+                      <div className="flex">
+                        {/* Fastest at the top, so up means more here as it does on
+                            the volume slider beside it. */}
+                        <MenuColumn
+                          heading={t('Speed')}
+                          items={[...playbackSpeeds()].reverse()}
+                          current={rate}
+                          label={(r) => `${r}×`}
+                          onPick={applyRate}
+                        />
+                        {!live && <SkipColumn />}
+                      </div>
+                      <BadgeWhen />
+                      <SpeedStepper rate={rate} range={speedRange} onChange={applyRate} />
+                    </div>
+                  )}
+                </>
+              )
+            })()}
           </div>
           {/* Where you are. On a recording that's a position out of a total; on a
               broadcast there is no total — only the edge, which moves — so the

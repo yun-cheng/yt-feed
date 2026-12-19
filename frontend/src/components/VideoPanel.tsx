@@ -57,7 +57,7 @@ type Props = {
  *  container, and the nearest one to every use below. */
 export const PANEL_UNIT = 'max(12px, 1.375cqw)'
 
-const HEADER_BUTTON = 'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-shade-cc transition-colors hover:bg-white/10 hover:text-white'
+const HEADER_BUTTON = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-shade-cc transition-colors hover:bg-white/10 hover:text-white'
 
 export default function VideoPanel({ open, tabs, tab, onTab, side, onSwapSide, onClose, width, bottom, onPointerLeave, boxRef, children }: Props) {
   const other = side === 'right' ? t('Move to the left') : t('Move to the right')
@@ -79,7 +79,7 @@ export default function VideoPanel({ open, tabs, tab, onTab, side, onSwapSide, o
       {/* Wraps rather than squeezes: at its narrowest the tabs drop to a line
           of their own. */}
       <div className="flex shrink-0 flex-wrap items-center gap-1 py-1.5 pl-2 pr-1">
-        <div role="tablist" className="mr-auto flex rounded-full bg-white/10 p-0.5">
+        <div role="tablist" className="mr-auto flex items-center gap-1 rounded-full bg-white/10 p-0.5">
           {tabs.map(({ key, label, icon }) => (
             <button
               key={key}
@@ -88,7 +88,7 @@ export default function VideoPanel({ open, tabs, tab, onTab, side, onSwapSide, o
               aria-label={label}
               title={label}
               onClick={() => onTab(key)}
-              className={`flex h-7 w-8 items-center justify-center rounded-full transition-colors ${
+              className={`flex h-8 w-10 items-center justify-center rounded-full transition-colors ${
                 tab === key ? 'bg-white text-black' : 'text-shade-cc hover:text-white'
               }`}
             >

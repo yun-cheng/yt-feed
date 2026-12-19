@@ -174,4 +174,37 @@ describe('NotesPanel', () => {
     expect(box).not.toHaveFocus()
     expect(outer).not.toHaveBeenCalled()
   })
+
+  it('adds suggested labels, fields, and field values in one click', async () => {
+    const calls = serve(
+      { labels: [], fields: [], note: '' },
+      { labels: ['rewatch'], fields: { Place: ['Oslo'] } },
+    )
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: 'rewatch' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Place' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Oslo' }))
+    await settle()
+    expect(puts(calls).at(-1)!.body).toEqual({
+      labels: ['rewatch'],
+      fields: [{ name: 'Place', values: ['Oslo'] }],
+      note: '',
+    })
+  })
+
+  it('inserts the current timestamp and lets timestamps in the note seek', async () => {
+    const calls = serve({ labels: [], fields: [], note: 'Intro' })
+    const onSeek = vi.fn()
+    render(<NotesPanel videoId="vid1" currentTime={125} onSeek={onSeek} />)
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Insert timestamp' }))
+    expect(screen.getByLabelText('Note')).toHaveValue('Intro\n2:05 ')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to 2:05' }))
+    expect(onSeek).toHaveBeenCalledWith(125)
+
+    await settle()
+    expect(puts(calls).at(-1)!.body!.note).toBe('Intro\n2:05 ')
+  })
 })

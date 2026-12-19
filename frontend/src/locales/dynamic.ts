@@ -67,8 +67,6 @@ export const DYNAMIC_MESSAGES: string[] = [
   'Pin the player',
   'Volume up',
   'Volume down',
-  'Back 5 seconds',
-  'Forward 5 seconds',
   'Back 10 seconds',
   'Forward 10 seconds',
   'Slower',
@@ -139,6 +137,9 @@ export const DYNAMIC_MESSAGES: string[] = [
   'Translate comments into',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.',
   'Same as the app',
+  'AI chat language',
+  'The language Ask AI and video summaries reply in.',
+  'Match the question',
   // Services and Sync — the keys and credentials a deployment needs.
   'Services',
   'Sync',

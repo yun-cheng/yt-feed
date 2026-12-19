@@ -252,6 +252,9 @@ export const ja: Record<string, string> = {
   'Save to playlist': '再生リストに保存',
   'Long summary': '長い要約',
   'Short summary': '短い要約',
+  'Summarise comments': 'コメントを要約',
+  'Scroll to bottom': '一番下へスクロール',
+  'There are no comments to summarise on this video.': 'この動画には要約できるコメントがありません。',
   'Summarising…': '要約を生成中…',
   'Remove from playlist': '再生リストから削除',
   'Remove from history': '履歴から削除',
@@ -563,8 +566,6 @@ export const ja: Record<string, string> = {
   'Pin the player': 'プレーヤーをピン留め',
   'Volume up': '音量を上げる',
   'Volume down': '音量を下げる',
-  'Back 5 seconds': '5 秒戻る',
-  'Forward 5 seconds': '5 秒進む',
   'Back 10 seconds': '10 秒戻る',
   'Forward 10 seconds': '10 秒進む',
   'Slower': '遅く',
@@ -592,7 +593,9 @@ export const ja: Record<string, string> = {
   'Reading the transcript…': '文字起こしを読み込んでいます…',
   'Ask about this video': 'この動画について質問する',
   'Send question': '質問を送信',
-  'Clear conversation': '会話をクリア',
+  'New conversation': '新しい会話',
+  'Past conversations': '過去の会話',
+  'Delete conversation': '会話を削除',
   // Comments
   'Hide reply': '返信を非表示',
   'Hide replies': '返信を非表示',
@@ -649,6 +652,9 @@ export const ja: Record<string, string> = {
   'Translate comments into': 'コメントの翻訳先言語',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.': 'コメントの「翻訳」ボタンで翻訳する言語。すでにこの言語のコメントにはボタンが表示されません。',
   'Same as the app': 'アプリと同じ',
+  'AI chat language': 'AI チャットの言語',
+  'The language Ask AI and video summaries reply in.': 'Ask AI や動画の要約が返答する言語。',
+  'Match the question': '質問の言語に合わせる',
   // Deploying it yourself: the Connections settings, and the key field
   // that shows a key is set without ever showing the key.
   'Could not run the check.': 'チェックを実行できませんでした。',
@@ -701,6 +707,8 @@ export const ja: Record<string, string> = {
   'Remove the field {name}': '項目 {name} を削除',
   'Note': 'メモ',
   'Write anything about this video…': 'この動画について自由に書く…',
+  'Insert timestamp': 'タイムスタンプを挿入',
+  'Jump to {time}': '{time} に移動',
   'Saving…': '保存中…',
   // Sync: the settings, and the sync server's accounts
   'Admin': '管理',

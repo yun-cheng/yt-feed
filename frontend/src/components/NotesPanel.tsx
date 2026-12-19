@@ -1,6 +1,7 @@
 /**
- * The panel's Notes tab: what you write about a video — labels, fields that
- * each hold several values (Actors: Ann, Bo), and a note.
+ * The panel's Notes tab: what you write about a video — a freeform note (with
+ * one-click timestamp insertion and jump chips), labels, and structured fields
+ * that each hold several values (Actors: Ann, Bo).
  *
  * Saved as you go, whole (routers/notes.py): every change schedules one PUT of
  * everything the tab holds, a moment after the last keystroke, and leaving the
@@ -10,10 +11,12 @@
  * Typing here never reaches the player: its shortcuts ignore keys from inputs
  * and textareas. Escape hands the keyboard back, as it does in Ask.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { apiFetch } from '../lib/api'
 import { t } from '../lib/i18n'
+import { TIMESTAMP_RE } from '../lib/richText'
+import { formatTime } from '../lib/time'
 import { PanelScroll } from './VideoPanel'
 import { rememberNotes } from '../hooks/notesStore'
 
@@ -25,6 +28,7 @@ const EMPTY: VideoNotes = { labels: [], fields: [], note: '' }
 // Long enough that a word typed is one save, short enough that closing the tab
 // straight after rarely has anything left to send.
 const SAVE_DELAY_MS = 700
+const MAX_QUICK_PICKS = 6
 
 const same = (a: string, b: string) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase()
 const has = (list: string[], item: string) => list.some((x) => same(x, item))
@@ -35,17 +39,41 @@ function valuesFor(s: Suggestions, name: string): string[] {
   return key ? s.fields[key] : []
 }
 
+/** Unique timestamps mentioned in the note, in order of appearance. */
+function noteTimestamps(text: string): { label: string; seconds: number }[] {
+  const found: { label: string; seconds: number }[] = []
+  const seen = new Set<number>()
+  TIMESTAMP_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = TIMESTAMP_RE.exec(text)) !== null) {
+    const [full, hh, mm, ss] = m
+    const seconds = (hh ? Number(hh) * 3600 : 0) + Number(mm) * 60 + Number(ss)
+    if (!seen.has(seconds)) {
+      seen.add(seconds)
+      found.push({ label: full, seconds })
+    }
+  }
+  return found
+}
+
 const X_ICON = (
   <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
     <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
   </svg>
 )
 
+const PLUS_ICON = (
+  <svg className="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
+    <path strokeLinecap="round" d="M12 5v14M5 12h14" />
+  </svg>
+)
+
 function Chip({ children, onRemove }: { children: string; onRemove: () => void }) {
   return (
-    <span className="flex max-w-full items-center gap-1 rounded-full bg-white/15 py-0.5 pl-2.5 pr-1 text-xs text-white">
+    <span className="flex max-w-full items-center gap-1 rounded-full bg-white/15 py-0.5 pl-2.5 pr-1 text-xs font-medium text-white ring-1 ring-white/10">
       <span className="truncate">{children}</span>
       <button
+        type="button"
         onClick={onRemove}
         className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-shade-cc transition-colors hover:bg-white/20 hover:text-white"
         title={t('Remove {name}', { name: children })}
@@ -57,16 +85,43 @@ function Chip({ children, onRemove }: { children: string; onRemove: () => void }
   )
 }
 
+/** One-click pills for previously used labels, fields, or values. */
+function QuickPicks({ items, onPick, className = 'mt-1.5' }: {
+  items: string[]
+  onPick: (value: string) => void
+  className?: string
+}) {
+  if (!items.length) return null
+  return (
+    <div className={`flex flex-wrap gap-1 ${className}`}>
+      {items.slice(0, MAX_QUICK_PICKS).map((item) => (
+        <button
+          key={item}
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onPick(item)}
+          className="inline-flex max-w-full items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-shade-aa ring-1 ring-white/10 transition-colors hover:bg-white/15 hover:text-white"
+        >
+          {PLUS_ICON}
+          <span className="truncate">{item}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /**
  * A line of an entry box: Enter (or a comma) adds what's typed, Backspace on
  * an empty box takes back the last one. Offers `suggestions` through the
  * browser's own list, minus what's already there.
  */
-function AddBox({ placeholder, suggestions, onAdd, onBackspace, label, inputRef }: {
+function AddBox({ placeholder, suggestions, onAdd, onBackspace, onFocus, onBlur, label, inputRef }: {
   placeholder: string
   suggestions: string[]
   onAdd: (value: string) => void
   onBackspace?: () => void
+  onFocus?: () => void
+  onBlur?: () => void
   label: string
   inputRef?: (el: HTMLInputElement | null) => void
 }) {
@@ -78,8 +133,9 @@ function AddBox({ placeholder, suggestions, onAdd, onBackspace, label, inputRef 
   }
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' || e.key === ',') {
-      // Not while an IME is composing: Enter there picks the characters.
-      if (e.nativeEvent.isComposing) return
+      // Not while an IME is composing: Enter there picks the characters
+      // (keyCode 229 covers Safari's inverted compositionend/keydown order).
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       e.preventDefault()
       add()
     } else if (e.key === 'Backspace' && !draft && onBackspace) {
@@ -103,7 +159,8 @@ function AddBox({ placeholder, suggestions, onAdd, onBackspace, label, inputRef 
           setDraft(v)
         }}
         onKeyDown={onKeyDown}
-        onBlur={add}
+        onFocus={onFocus}
+        onBlur={() => { add(); onBlur?.() }}
         list={suggestions.length ? listId : undefined}
         placeholder={placeholder}
         aria-label={label}
@@ -118,26 +175,48 @@ function AddBox({ placeholder, suggestions, onAdd, onBackspace, label, inputRef 
   )
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function SectionHeader({ icon, title, count, trailing }: {
+  icon: ReactNode
+  title: string
+  count?: number
+  trailing?: ReactNode
+}) {
   return (
-    <section className="mb-4">
-      <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-shade-99">{title}</h3>
-      {children}
-    </section>
+    <div className="mb-1.5 flex items-center gap-1.5">
+      <span className="text-shade-99" aria-hidden>{icon}</span>
+      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-shade-aa">{title}</h3>
+      {count !== undefined && count > 0 && (
+        <span className="rounded-full bg-white/10 px-1.5 py-px text-[10px] font-medium tabular-nums text-shade-cc">
+          {count}
+        </span>
+      )}
+      {trailing && <div className="ml-auto flex items-center gap-1.5">{trailing}</div>}
+    </div>
   )
 }
 
-const BOX = 'flex flex-wrap items-center gap-1.5 rounded-xl bg-shade-12 px-2 py-1.5 ring-1 ring-white/10 focus-within:ring-white/25'
+const SURFACE = 'rounded-xl bg-white/[0.06] ring-1 ring-white/10 transition-colors focus-within:bg-white/[0.09] focus-within:ring-white/25'
 
-export default function NotesPanel({ videoId }: { videoId: string }) {
+type Props = {
+  videoId: string
+  /** Current player time in seconds, for one-click timestamp insertion. */
+  currentTime?: number
+  /** Seek callback so timestamps written in the note become jump chips. */
+  onSeek?: (seconds: number) => void
+}
+
+export default function NotesPanel({ videoId, currentTime, onSeek }: Props) {
   const [notes, setNotes] = useState<VideoNotes | null>(null)
   const [suggestions, setSuggestions] = useState<Suggestions>({ labels: [], fields: {} })
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
   // What's waiting to be sent, and its timer — refs so leaving can send it.
   const pending = useRef<VideoNotes | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const noteRef = useRef<HTMLTextAreaElement | null>(null)
+  const labelBoxRef = useRef<HTMLInputElement | null>(null)
   const valueBoxes = useRef(new Map<string, HTMLInputElement>())
   const [focusField, setFocusField] = useState<string | null>(null)
+  const [activeField, setActiveField] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -194,8 +273,21 @@ export default function NotesPanel({ videoId }: { videoId: string }) {
     setFocusField(null)
   }, [focusField, notes])
 
+  const jumps = useMemo(
+    () => (onSeek && notes?.note ? noteTimestamps(notes.note) : []),
+    [onSeek, notes?.note],
+  )
+
   if (!notes) {
-    return <PanelScroll><p className="text-xs text-shade-99">{t('Loading…')}</p></PanelScroll>
+    return (
+      <PanelScroll>
+        <div role="status" aria-label={t('Loading…')} className="space-y-4 py-1">
+          <div className="h-28 animate-pulse rounded-xl bg-white/[0.06]" />
+          <div className="h-11 animate-pulse rounded-xl bg-white/[0.06]" />
+          <div className="h-16 animate-pulse rounded-xl bg-white/[0.06]" />
+        </div>
+      </PanelScroll>
+    )
   }
 
   const addLabel = (label: string) => {
@@ -211,85 +303,219 @@ export default function NotesPanel({ videoId }: { videoId: string }) {
     setFocusField(name)
   }
 
+  const insertTimestamp = () => {
+    if (currentTime === undefined) return
+    const stamp = formatTime(currentTime)
+    const el = noteRef.current
+    const text = notes.note
+    const focused = Boolean(el && document.activeElement === el)
+    const start = focused && el ? el.selectionStart : text.length
+    const end = focused && el ? el.selectionEnd : text.length
+    const before = text.slice(0, start)
+    const after = text.slice(end)
+    const lead = !before.length
+      ? ''
+      : !focused
+        ? (before.endsWith('\n') ? '' : '\n')
+        : (/[\s([{-]$/.test(before) ? '' : ' ')
+    const trail = after.length === 0 || !/^\s/.test(after) ? ' ' : ''
+    const inserted = `${lead}${stamp}${trail}`
+    const nextNote = `${before}${inserted}${after}`
+    const caret = before.length + inserted.length
+    change({ ...notes, note: nextNote })
+    requestAnimationFrame(() => {
+      if (!noteRef.current) return
+      noteRef.current.focus()
+      noteRef.current.setSelectionRange(caret, caret)
+    })
+  }
+
+  const unusedLabels = suggestions.labels.filter((s) => !has(notes.labels, s))
+  const unusedFields = Object.keys(suggestions.fields).filter((s) => !has(notes.fields.map((f) => f.name), s))
+
   return (
     <PanelScroll>
-      <Section title={t('Labels')}>
-        <div className={BOX}>
-          {notes.labels.map((l) => (
-            <Chip key={l} onRemove={() => change({ ...notes, labels: notes.labels.filter((x) => x !== l) })}>{l}</Chip>
-          ))}
-          <AddBox
-            label={t('Add a label')}
-            placeholder={t('Add a label')}
-            suggestions={suggestions.labels.filter((s) => !has(notes.labels, s))}
-            onAdd={addLabel}
-            onBackspace={() => notes.labels.length && change({ ...notes, labels: notes.labels.slice(0, -1) })}
+      <div className="space-y-4">
+        <section>
+          <SectionHeader
+            icon={(
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+              </svg>
+            )}
+            title={t('Note')}
+            trailing={(
+              <>
+                <span className="inline-flex items-center gap-1 text-[11px] text-shade-99" aria-live="polite">
+                  {status === 'saving' && (
+                    <>
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-tint-3ea6ff" aria-hidden />
+                      {t('Saving…')}
+                    </>
+                  )}
+                  {status === 'saved' && (
+                    <>
+                      <svg className="h-3 w-3 text-tint-7ac77a" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                      </svg>
+                      {t('Saved')}
+                    </>
+                  )}
+                </span>
+                {currentTime !== undefined && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={insertTimestamp}
+                    title={t('Insert timestamp')}
+                    aria-label={t('Insert timestamp')}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
+                  >
+                    <svg className="h-3 w-3 text-tint-3ea6ff" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                      <circle cx="12" cy="12" r="9" />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 7v5l3 2" />
+                    </svg>
+                    {formatTime(currentTime)}
+                  </button>
+                )}
+              </>
+            )}
           />
-        </div>
-      </Section>
-
-      <Section title={t('Fields')}>
-        <div className="flex flex-col gap-2">
-          {notes.fields.map((f, i) => (
-            <div key={f.name} data-testid="note-field">
-              <div className="mb-1 flex items-center gap-1">
-                <span className="min-w-0 flex-1 truncate text-xs font-medium text-shade-dd">{f.name}</span>
-                <button
-                  onClick={() => change({ ...notes, fields: notes.fields.filter((_, j) => j !== i) })}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-shade-aa transition-colors hover:bg-white/10 hover:text-white"
-                  title={t('Remove the field {name}', { name: f.name })}
-                  aria-label={t('Remove the field {name}', { name: f.name })}
-                >
-                  {X_ICON}
-                </button>
-              </div>
-              <div className={BOX}>
-                {f.values.map((v) => (
-                  <Chip key={v} onRemove={() => setField(i, f.values.filter((x) => x !== v))}>{v}</Chip>
+          <div className={SURFACE}>
+            <textarea
+              ref={noteRef}
+              value={notes.note}
+              onChange={(e) => change({ ...notes, note: e.target.value })}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); e.currentTarget.blur() } }}
+              rows={4}
+              placeholder={t('Write anything about this video…')}
+              aria-label={t('Note')}
+              className="block max-h-[45vh] min-h-[6.5rem] w-full resize-y bg-transparent px-3 py-2.5 text-(length:--panel-body) leading-relaxed text-white placeholder:text-shade-88 focus:outline-none [field-sizing:content]"
+            />
+            {jumps.length > 0 && onSeek && (
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.08] px-2.5 py-1.5">
+                {jumps.map((j) => (
+                  <button
+                    key={j.seconds}
+                    type="button"
+                    onClick={() => onSeek(j.seconds)}
+                    title={t('Jump to {time}', { time: j.label })}
+                    aria-label={t('Jump to {time}', { time: j.label })}
+                    className="rounded-md bg-tint-3ea6ff/15 px-1.5 py-0.5 font-mono text-[11px] text-tint-3ea6ff transition-colors hover:bg-tint-3ea6ff/25"
+                  >
+                    {j.label}
+                  </button>
                 ))}
-                <AddBox
-                  inputRef={(el) => {
-                    const key = f.name.toLocaleLowerCase()
-                    if (el) valueBoxes.current.set(key, el); else valueBoxes.current.delete(key)
-                  }}
-                  label={t('Add to {name}', { name: f.name })}
-                  placeholder={t('Add to {name}', { name: f.name })}
-                  suggestions={valuesFor(suggestions, f.name).filter((s) => !has(f.values, s))}
-                  onAdd={(v) => { if (!has(f.values, v)) setField(i, [...f.values, v]) }}
-                  onBackspace={() => f.values.length && setField(i, f.values.slice(0, -1))}
-                />
               </div>
-            </div>
-          ))}
-          <div className={BOX}>
-            <svg className="h-3.5 w-3.5 shrink-0 text-shade-99" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
-              <path strokeLinecap="round" d="M12 5v14M5 12h14" />
-            </svg>
+            )}
+          </div>
+        </section>
+
+        <section>
+          <SectionHeader
+            icon={(
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                <circle cx="7" cy="7" r="1.2" fill="currentColor" stroke="none" />
+              </svg>
+            )}
+            title={t('Labels')}
+            count={notes.labels.length}
+          />
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) labelBoxRef.current?.focus() }}
+            className={`flex flex-wrap items-center gap-1.5 px-2.5 py-2 ${SURFACE}`}
+          >
+            {notes.labels.map((l) => (
+              <Chip key={l} onRemove={() => change({ ...notes, labels: notes.labels.filter((x) => x !== l) })}>{l}</Chip>
+            ))}
             <AddBox
-              label={t('Add a field')}
-              placeholder={t('Add a field, like Actors')}
-              suggestions={Object.keys(suggestions.fields).filter((s) => !has(notes.fields.map((f) => f.name), s))}
-              onAdd={addField}
+              inputRef={(el) => { labelBoxRef.current = el }}
+              label={t('Add a label')}
+              placeholder={t('Add a label')}
+              suggestions={unusedLabels}
+              onAdd={addLabel}
+              onBackspace={() => notes.labels.length && change({ ...notes, labels: notes.labels.slice(0, -1) })}
             />
           </div>
-        </div>
-      </Section>
+          <QuickPicks items={unusedLabels} onPick={addLabel} />
+        </section>
 
-      <Section title={t('Note')}>
-        <textarea
-          value={notes.note}
-          onChange={(e) => change({ ...notes, note: e.target.value })}
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); e.currentTarget.blur() } }}
-          rows={6}
-          placeholder={t('Write anything about this video…')}
-          aria-label={t('Note')}
-          className="w-full resize-y rounded-xl bg-shade-12 px-2.5 py-2 text-(length:--panel-body) leading-snug text-white ring-1 ring-white/10 placeholder:text-shade-88 focus:outline-none focus:ring-white/25"
-        />
-      </Section>
-
-      <p className="h-4 text-right text-xs text-shade-99" aria-live="polite">
-        {status === 'saving' ? t('Saving…') : status === 'saved' ? t('Saved') : ''}
-      </p>
+        <section>
+          <SectionHeader
+            icon={(
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path strokeLinecap="round" d="M9 4v16M3 10h18" />
+              </svg>
+            )}
+            title={t('Fields')}
+            count={notes.fields.length}
+          />
+          <div className="divide-y divide-white/[0.08] overflow-hidden rounded-xl bg-white/[0.06] ring-1 ring-white/10">
+            {notes.fields.map((f, i) => {
+              const unusedValues = valuesFor(suggestions, f.name).filter((s) => !has(f.values, s))
+              const showValuePicks = activeField === f.name || f.values.length === 0
+              return (
+                <div
+                  key={f.name}
+                  data-testid="note-field"
+                  className="group px-2.5 py-2 transition-colors focus-within:bg-white/[0.04]"
+                >
+                  <div className="mb-1 flex items-center gap-1">
+                    <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-shade-cc">{f.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => change({ ...notes, fields: notes.fields.filter((_, j) => j !== i) })}
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-shade-aa transition-opacity hover:bg-white/15 hover:text-white hoverable:opacity-0 hoverable:group-hover:opacity-100 hoverable:focus-visible:opacity-100"
+                      title={t('Remove the field {name}', { name: f.name })}
+                      aria-label={t('Remove the field {name}', { name: f.name })}
+                    >
+                      {X_ICON}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {f.values.map((v) => (
+                      <Chip key={v} onRemove={() => setField(i, f.values.filter((x) => x !== v))}>{v}</Chip>
+                    ))}
+                    <AddBox
+                      inputRef={(el) => {
+                        const key = f.name.toLocaleLowerCase()
+                        if (el) valueBoxes.current.set(key, el); else valueBoxes.current.delete(key)
+                      }}
+                      label={t('Add to {name}', { name: f.name })}
+                      placeholder={t('Add to {name}', { name: f.name })}
+                      suggestions={unusedValues}
+                      onFocus={() => setActiveField(f.name)}
+                      onBlur={() => setActiveField((cur) => (cur === f.name ? null : cur))}
+                      onAdd={(v) => { if (!has(f.values, v)) setField(i, [...f.values, v]) }}
+                      onBackspace={() => f.values.length && setField(i, f.values.slice(0, -1))}
+                    />
+                  </div>
+                  {showValuePicks && (
+                    <QuickPicks
+                      items={unusedValues}
+                      onPick={(v) => { if (!has(f.values, v)) setField(i, [...f.values, v]) }}
+                    />
+                  )}
+                </div>
+              )
+            })}
+            <div className="flex items-center gap-1.5 px-2.5 py-2 text-shade-99 transition-colors focus-within:bg-white/[0.04] focus-within:text-white">
+              <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
+                <path strokeLinecap="round" d="M12 5v14M5 12h14" />
+              </svg>
+              <AddBox
+                label={t('Add a field')}
+                placeholder={t('Add a field, like Actors')}
+                suggestions={unusedFields}
+                onAdd={addField}
+              />
+            </div>
+          </div>
+          <QuickPicks items={unusedFields} onPick={addField} />
+        </section>
+      </div>
     </PanelScroll>
   )
 }

@@ -980,7 +980,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     marksSubTab === 'chapters' ? (chapters.length ? 'chapters' : 'bookmarks')
       : marksSubTab ?? (chapters.length ? 'chapters' : 'bookmarks')
   const panelTabShown: PanelTabKey =
-    ((panelTab === 'transcript' || panelTab === 'ask') && captions !== null && !hasCaptions)
+    (panelTab === 'transcript' && captions !== null && !hasCaptions)
       || (panelTab === 'chat' && !hasChat)
       ? 'info' : panelTab
   const panelShows = (tab: PanelTabKey) => panelOpen && panelTabShown === tab
@@ -1007,8 +1007,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     ...(hasChat ? [{ key: 'chat' as const, label: t('Chat'), icon: TAB_ICONS.chat }] : []),
     ...(captions === null || hasCaptions ? [
       { key: 'transcript' as const, label: t('Transcript'), icon: TAB_ICONS.transcript },
-      { key: 'ask' as const, label: t('Ask AI'), icon: TAB_ICONS.ask },
     ] : []),
+    { key: 'ask', label: t('Ask AI'), icon: TAB_ICONS.ask },
   ]
   // One fetch for both places the comments show: quietly prefetches the fast
   // top-40 pass once the tab is visible and metadata + captions have settled,
@@ -1029,6 +1029,37 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     || chatFloats
   // One fetch of the chat replay for every place it shows.
   const chatFeed = useChatReplay(videoId, hasChat && (panelShows('chat') || chatFloats || danmakuFlies))
+  const desktopPanelActions: Action[] = !meta ? [] : [
+    {
+      key: 'ask',
+      label: t('Ask AI'),
+      icon: (
+        <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+          <path d="M12 2l1.9 5.2L19 9l-5.1 1.8L12 16l-1.9-5.2L5 9l5.1-1.8L12 2z" />
+          <path d="M18.5 14l.85 2.3 2.15.7-2.15.7-.85 2.3-.85-2.3-2.15-.7 2.15-.7.85-2.3z" />
+        </svg>
+      ),
+      active: panelShows('ask'),
+      onClick: () => {
+        if (panelShows('ask')) { setPanelOnVideo(false); setPanelPeek(false) }
+        else { setPanelTab('ask'); setPanelOnVideo(true) }
+      },
+    },
+    {
+      key: 'notes',
+      label: t('Notes'),
+      icon: (
+        <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 8.5-8.5z" />
+        </svg>
+      ),
+      active: panelShows('notes'),
+      onClick: () => {
+        if (panelShows('notes')) { setPanelOnVideo(false); setPanelPeek(false) }
+        else { setPanelTab('notes'); setPanelOnVideo(true) }
+      },
+    },
+  ]
   const videoActions: Action[] = !meta ? [] : [
     // Share copies the video's own link, from its start: the moment you're at
     // is what "Open on YouTube" carries, and a link to send isn't about that.
@@ -2347,11 +2378,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         // it, so it shows the new speed without this knowing the bar exists.
         e.preventDefault()
         p.setPlaybackRate?.(nextSpeed(p.getPlaybackRate?.() ?? 1, action === 'speedUp' ? 1 : -1))
-      } else if (action === 'back5' || action === 'forward5' || action === 'back10' || action === 'forward10') {
+      } else if (action === 'back10' || action === 'forward10') {
         e.preventDefault()
-        const ten = action === 'back10' || action === 'forward10'
-        const back = action === 'back5' || action === 'back10'
-        p.seekTo(Math.max(0, p.getCurrentTime() + (ten ? 10 : 5) * (back ? -1 : 1)), true)
+        p.seekTo(Math.max(0, p.getCurrentTime() + (action === 'back10' ? -10 : 10)), true)
       } else if (action === 'speedToggle' || action === 'speedStepDown' || action === 'speedStepUp') {
         // The speed keys (lib/speedKeys.ts): A between normal speed and yours,
         // S/D a step. A key held down doesn't repeat them.
@@ -2365,10 +2394,10 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         p.setPlaybackRate?.(next)
         rememberSpeed(next)
         announce(next)
-      } else if (action === 'holdBack' || action === 'holdForward') {
-        // A tap skips (on release); held, slow motion or fast-forward.
+      } else if (action === 'holdBack' || action === 'holdForward' || action === 'back5' || action === 'forward5') {
+        // A tap skips by the configured skip length (on release); held, slow motion or fast-forward.
         e.preventDefault()
-        if (!e.repeat) hold.down(action === 'holdForward' ? 1 : -1)
+        if (!e.repeat) hold.down(action === 'holdForward' || action === 'forward5' ? 1 : -1)
       } else if (action === 'skipLength') {
         e.preventDefault()
         if (!e.repeat) nextSkip()
@@ -2379,7 +2408,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     }
     const onKeyUp = (e: KeyboardEvent) => {
       const action = actionFor(e.key)
-      if (action === 'holdBack' || action === 'holdForward') hold.up(action === 'holdForward' ? 1 : -1)
+      if (action === 'holdBack' || action === 'holdForward' || action === 'back5' || action === 'forward5') {
+        hold.up(action === 'holdForward' || action === 'forward5' ? 1 : -1)
+      }
     }
     // Let go of a held key the page will never hear released.
     const onBlur = () => hold.cancel()
@@ -2970,12 +3001,20 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           )}
           {panelKeeps('notes') && (
             <PanelTab shown={panelTabShown === 'notes'}>
-              <NotesPanel key={videoId} videoId={videoId} />
+              <NotesPanel key={videoId} videoId={videoId} currentTime={curTime} onSeek={seekTo} />
             </PanelTab>
           )}
           {panelKeeps('ask') && (
             <PanelTab shown={panelTabShown === 'ask'}>
-              <AskPanel videoId={videoId} currentTime={curTime} onSeek={seekTo} fillsPane={false} inPanel />
+              <AskPanel
+                videoId={videoId}
+                currentTime={curTime}
+                onSeek={seekTo}
+                fillsPane={false}
+                inPanel
+                hasCaptions={captions === null || hasCaptions}
+                autoShortSummary={panelOpen && panelTabShown === 'ask' && captions !== null && hasCaptions}
+              />
             </PanelTab>
           )}
         </VideoPanel>
@@ -3859,6 +3898,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           currentTime={curTime}
           onSeek={seekTo}
           fillsPane={fillsPane}
+          autoShortSummary={captions !== null && hasCaptions}
         />
       )}
     </>
@@ -4331,47 +4371,67 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
               )}
             </div>
             {meta && (
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                {likeDislikePill}
-                <div className="relative" ref={saveRef}>
-                  <button
-                    ref={saveMenu.anchorRef}
-                    onClick={() => setShowSavePanel((o) => !o)}
-                    aria-label={saved ? t('Saved') : t('Save')}
-                    title={saved ? t('Saved') : t('Save')}
-                    className="flex h-9 items-center justify-center gap-2 rounded-full bg-shade-27 px-3.5 text-sm font-medium text-white transition-colors hover:bg-shade-3f"
-                  >
-                    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill={saved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={2} aria-hidden>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z" />
-                    </svg>
-                    <span>{saved ? t('Saved') : t('Save')}</span>
-                  </button>
-                  {showSavePanel && inPortal(
-                    <div
-                      ref={saveMenu.menuRef}
-                      style={saveMenu.menuStyle}
-                      className={`${MENU_LAYER} flex flex-col overflow-y-auto overscroll-contain rounded-xl bg-shade-28 py-2 shadow-2xl ring-1 ring-white/10`}
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {likeDislikePill}
+                  {desktopPanelActions.map(({ key, label, icon, active, disabled, onClick }) => (
+                    <button
+                      key={key}
+                      onClick={onClick}
+                      disabled={disabled}
+                      aria-pressed={active}
+                      aria-label={label}
+                      title={label}
+                      className={`flex h-9 items-center justify-center gap-2 rounded-full px-3.5 text-sm font-medium transition-colors disabled:cursor-default disabled:text-shade-aa disabled:hover:bg-shade-27 ${
+                        active ? 'bg-white text-black' : 'bg-shade-27 text-white hover:bg-shade-3f'
+                      }`}
                     >
-                      <SaveToPlaylist video={meta} onBack={() => setShowSavePanel(false)} />
-                    </div>,
-                  )}
+                      {icon}
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
-                {videoActions.map(({ key, label, icon, active, disabled, onClick }) => (
-                  <button
-                    key={key}
-                    onClick={onClick}
-                    disabled={disabled}
-                    aria-pressed={active}
-                    aria-label={label}
-                    title={label}
-                    className={`flex h-9 items-center justify-center gap-2 rounded-full px-3.5 text-sm font-medium transition-colors disabled:cursor-default disabled:text-shade-aa disabled:hover:bg-shade-27 ${
-                      active ? 'bg-white text-black' : 'bg-shade-27 text-white hover:bg-shade-3f'
-                    }`}
-                  >
-                    {icon}
-                    <span>{label}</span>
-                  </button>
-                ))}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <div className="relative" ref={saveRef}>
+                    <button
+                      ref={saveMenu.anchorRef}
+                      onClick={() => setShowSavePanel((o) => !o)}
+                      aria-label={saved ? t('Saved') : t('Save')}
+                      title={saved ? t('Saved') : t('Save')}
+                      className="flex h-9 items-center justify-center gap-2 rounded-full bg-shade-27 px-3.5 text-sm font-medium text-white transition-colors hover:bg-shade-3f"
+                    >
+                      <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill={saved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={2} aria-hidden>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z" />
+                      </svg>
+                      <span>{saved ? t('Saved') : t('Save')}</span>
+                    </button>
+                    {showSavePanel && inPortal(
+                      <div
+                        ref={saveMenu.menuRef}
+                        style={saveMenu.menuStyle}
+                        className={`${MENU_LAYER} flex flex-col overflow-y-auto overscroll-contain rounded-xl bg-shade-28 py-2 shadow-2xl ring-1 ring-white/10`}
+                      >
+                        <SaveToPlaylist video={meta} onBack={() => setShowSavePanel(false)} />
+                      </div>,
+                    )}
+                  </div>
+                  {videoActions.map(({ key, label, icon, active, disabled, onClick }) => (
+                    <button
+                      key={key}
+                      onClick={onClick}
+                      disabled={disabled}
+                      aria-pressed={active}
+                      aria-label={label}
+                      title={label}
+                      className={`flex h-9 items-center justify-center gap-2 rounded-full px-3.5 text-sm font-medium transition-colors disabled:cursor-default disabled:text-shade-aa disabled:hover:bg-shade-27 ${
+                        active ? 'bg-white text-black' : 'bg-shade-27 text-white hover:bg-shade-3f'
+                      }`}
+                    >
+                      {icon}
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>

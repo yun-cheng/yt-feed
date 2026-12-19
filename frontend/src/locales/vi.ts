@@ -252,6 +252,9 @@ export const vi: Record<string, string> = {
   'Save to playlist': 'Lưu vào danh sách phát',
   'Long summary': 'Tóm tắt dài',
   'Short summary': 'Tóm tắt ngắn',
+  'Summarise comments': 'Tóm tắt bình luận',
+  'Scroll to bottom': 'Cuộn xuống cuối',
+  'There are no comments to summarise on this video.': 'Video này không có bình luận để tóm tắt.',
   'Summarising…': 'Đang tóm tắt…',
   'Remove from playlist': 'Xóa khỏi danh sách phát',
   'Remove from history': 'Xóa khỏi nhật ký',
@@ -563,8 +566,6 @@ export const vi: Record<string, string> = {
   'Pin the player': 'Ghim trình phát',
   'Volume up': 'Tăng âm lượng',
   'Volume down': 'Giảm âm lượng',
-  'Back 5 seconds': 'Lùi 5 giây',
-  'Forward 5 seconds': 'Tiến 5 giây',
   'Back 10 seconds': 'Lùi 10 giây',
   'Forward 10 seconds': 'Tiến 10 giây',
   'Slower': 'Chậm hơn',
@@ -592,7 +593,9 @@ export const vi: Record<string, string> = {
   'Reading the transcript…': 'Đang đọc phụ đề…',
   'Ask about this video': 'Hỏi về video này',
   'Send question': 'Gửi câu hỏi',
-  'Clear conversation': 'Xóa cuộc trò chuyện',
+  'New conversation': 'Cuộc trò chuyện mới',
+  'Past conversations': 'Cuộc trò chuyện trước đây',
+  'Delete conversation': 'Xóa cuộc trò chuyện',
   // Comments
   'Hide reply': 'Ẩn phản hồi',
   'Hide replies': 'Ẩn phản hồi',
@@ -649,6 +652,9 @@ export const vi: Record<string, string> = {
   'Translate comments into': 'Dịch bình luận sang',
   'The language a comment\'s Translate button translates into. A comment already in it offers no button.': 'Ngôn ngữ mà nút Dịch của bình luận sẽ dịch sang. Bình luận đã ở ngôn ngữ này sẽ không hiện nút.',
   'Same as the app': 'Giống như ứng dụng',
+  'AI chat language': 'Ngôn ngữ trò chuyện AI',
+  'The language Ask AI and video summaries reply in.': 'Ngôn ngữ mà Ask AI và tóm tắt video dùng để trả lời.',
+  'Match the question': 'Theo ngôn ngữ câu hỏi',
   // Deploying it yourself: the Connections settings, and the key field
   // that shows a key is set without ever showing the key.
   'Could not run the check.': 'Không thể chạy kiểm tra.',
@@ -701,6 +707,8 @@ export const vi: Record<string, string> = {
   'Remove the field {name}': 'Xóa trường {name}',
   'Note': 'Ghi chú',
   'Write anything about this video…': 'Viết bất cứ điều gì về video này…',
+  'Insert timestamp': 'Chèn mốc thời gian',
+  'Jump to {time}': 'Chuyển đến {time}',
   'Saving…': 'Đang lưu…',
   // Sync: the settings, and the sync server's accounts
   'Admin': 'Quản trị',
