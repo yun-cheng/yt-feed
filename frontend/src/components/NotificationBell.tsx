@@ -67,10 +67,16 @@ export default function NotificationBell() {
   function activate(n: Notification) {
     setOpen(false)
     if (!n.video_id) return
-    // The summary IS an Ask answer, so this opens the panel holding it rather
-    // than the video's page with the reader left to find it.
+    if (n.kind === 'summary') {
+      // Finished summaries gather on the Summaries page; open that video's
+      // summary card directly there.
+      window.dispatchEvent(new CustomEvent('app:open-summary', {
+        detail: { videoId: n.video_id },
+      }))
+      return
+    }
     window.dispatchEvent(new CustomEvent('app:open-video', {
-      detail: { videoId: n.video_id, panel: n.kind === 'summary' ? 'ask' : undefined },
+      detail: { videoId: n.video_id },
     }))
   }
 

@@ -25,6 +25,8 @@ import type { SearchMode, TopBarVariant } from './components/TopBar'
 import ImportedPage from './components/ImportedPage'
 import YouTubeHomePage from './components/YouTubeHomePage'
 import LikedPage from './components/LikedPage'
+import SummariesPage from './components/SummariesPage'
+import type { SummaryFeedItem } from './components/SummariesPage'
 import HistoryPage from './components/HistoryPage'
 import ImportDialog from './components/ImportDialog'
 import type { ImportResult } from './components/ImportDialog'
@@ -225,7 +227,7 @@ export function filterByLength<T extends VideoItem>(videos: T[], lengths: string
 // mounted underneath with its scroll and loaded videos intact.
 // 'local' is the list of local folders; 'localfolder' is one folder's videos.
 // /local/:folderId/:videoId is likewise an OVERLAY over the folder page.
-type Page = 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
+type Page = 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'summaries' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
 
 type PathState = {
   page: Page
@@ -271,6 +273,7 @@ function parsePath(): PathState {
   if (path === '/channels') return { page: 'channels', ...base }
   if (path === '/watchlater') return { page: 'watchlater', ...base }
   if (path === '/liked') return { page: 'liked', ...base }
+  if (path === '/summaries') return { page: 'summaries', ...base }
   if (path === '/downloads') return { page: 'downloads', ...base }
   if (path === '/imported') return { page: 'imported', ...base }
   if (path === '/history') return { page: 'history', ...base }
@@ -341,6 +344,7 @@ export const SEARCHABLE_PAGES: Partial<Record<Page, string>> = {
   history: 'In history',
   watchlater: 'In Watch Later',
   liked: 'In Liked',
+  summaries: 'In summaries',
   downloads: 'In downloads',
   imported: 'In imported',
   playlist: 'In this playlist',
@@ -741,6 +745,7 @@ const PAGE_TITLES: Partial<Record<Page, string>> = {
   channels: 'Channels',
   watchlater: 'Watch Later',
   liked: 'Liked',
+  summaries: 'Summaries',
   downloads: 'Downloads',
   playlists: 'Playlists',
   imported: 'Imported',
@@ -1028,6 +1033,37 @@ export default function App() {
   // read for their badge.
   const [summarisedOnly, setSummarisedOnly] = useState(init.summarised)
   const summarisedIds = useSummarisedIds()
+  const [summaryFeed, setSummaryFeed] = useState<SummaryFeedItem[]>([])
+  const [summaryFeedLoading, setSummaryFeedLoading] = useState(false)
+  const [focusSummary, setFocusSummary] = useState<{ videoId: string; seq: number } | null>(null)
+  const fetchSummaryFeed = useCallback(async () => {
+    setSummaryFeedLoading(true)
+    try {
+      const res = await apiFetch('/api/summaries/feed')
+      if (res.ok) {
+        const body = await res.json()
+        setSummaryFeed(Array.isArray(body?.items) ? body.items : [])
+      }
+    } catch { /* ignore transient fetch errors */ } finally {
+      setSummaryFeedLoading(false)
+    }
+  }, [])
+  useEffect(() => { void fetchSummaryFeed() }, [fetchSummaryFeed])
+  useEffect(() => {
+    if (page === 'summaries') void fetchSummaryFeed()
+  }, [page, fetchSummaryFeed])
+  // Refresh when a background summary finishes or after closing the watch overlay
+  // (where an Ask AI summary may have been written).
+  useEffect(() => {
+    if (summarisedIds.size > 0) void fetchSummaryFeed()
+  }, [summarisedIds.size, fetchSummaryFeed])
+  const prevWatchIdRef = useRef<string | null>(selectedVideoId)
+  useEffect(() => {
+    if (prevWatchIdRef.current && !selectedVideoId) {
+      void fetchSummaryFeed()
+    }
+    prevWatchIdRef.current = selectedVideoId
+  }, [selectedVideoId, fetchSummaryFeed])
   // The length buckets, split the same way: a query param on the two paged
   // lists, filtered here on the rest. One selection for every page, unlike the
   // watch statuses — "I have twenty minutes" is about you, not about the list
@@ -1581,9 +1617,26 @@ export default function App() {
       setWatchPanel(panel ?? null)
       overlayOpenRef.current = true
     }
+    const onOpenSummary = (e: Event) => {
+      const { videoId } = (e as CustomEvent<{ videoId: string }>).detail
+      overlayOpenRef.current = false
+      setSelectedVideoId(null)
+      setSelectedVideo(null)
+      setSelectedLocalVideoId(null)
+      setSearchPage(null)
+      setSearchChannel(null)
+      history.pushState(null, '', '/summaries')
+      setPageRaw('summaries')
+      setFocusSummary({ videoId, seq: Date.now() })
+      void fetchSummaryFeed()
+    }
     window.addEventListener('app:open-video', onOpen)
-    return () => window.removeEventListener('app:open-video', onOpen)
-  }, [])
+    window.addEventListener('app:open-summary', onOpenSummary)
+    return () => {
+      window.removeEventListener('app:open-video', onOpen)
+      window.removeEventListener('app:open-summary', onOpenSummary)
+    }
+  }, [fetchSummaryFeed])
 
   // The bell and the cards' summary labels are both server state that changes
   // without us asking, so both start their own polling once, here.
@@ -1975,7 +2028,7 @@ export default function App() {
 
   // ── Actions ───────────────────────────────────────────
   // pushState for explicit navigations (page/channel changes create a history entry)
-  const setPage = useCallback((p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
+  const setPage = useCallback((p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'summaries' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
     if (p !== page) leavePresetRef.current()
     // Push the bare page path; the URL-sync effect appends that page's filters
     // (replaceState) once the state below has settled.
@@ -2284,14 +2337,19 @@ export default function App() {
   // 'app:watch' event). We DON'T touch the underlying page or its scroll — it
   // stays mounted behind the overlay, so closing returns you exactly where you
   // were. We carry the VideoItem so the overlay renders instantly.
-  function openWatch(video: VideoItem) {
-    history.pushState(null, '', `/watch/${video.youtube_id}`)
+  function openWatch(
+    video: VideoItem,
+    opts?: { startAt?: number | null; panel?: 'transcript' | 'ask' | null },
+  ) {
+    const startSec = opts?.startAt != null && Number.isFinite(opts.startAt) && opts.startAt >= 0
+      ? Math.floor(opts.startAt)
+      : null
+    const url = startSec != null ? `/watch/${video.youtube_id}?t=${startSec}` : `/watch/${video.youtube_id}`
+    history.pushState(null, '', url)
     setSelectedVideo(video)
     setSelectedVideoId(video.youtube_id)
-    // Opened from inside the app, so there's no handoff position to honour —
-    // this one resumes from history like every other click on a card.
-    setStartAt(null)
-    setWatchPanel(null)
+    setStartAt(startSec)
+    setWatchPanel(opts?.panel ?? null)
     overlayOpenRef.current = true
   }
 
@@ -2549,6 +2607,7 @@ export default function App() {
           collapsed={sidebarCollapsed}
           watchLaterCount={watchLater.length}
           likedCount={likedVideos.length}
+          summariesCount={summaryFeed.length}
           tagFilteredCounts={tagFilteredCounts}
           hiddenCount={hiddenChannels.size}
           showHidden={showHidden}
@@ -2825,6 +2884,17 @@ export default function App() {
               )
             })()}
           </div>
+        ) : page === 'summaries' ? (
+          <SummariesPage
+            items={summaryFeed}
+            loading={summaryFeedLoading}
+            query={searchPage === 'summaries' ? searchInput.trim() : ''}
+            topbarHeight={topbarHeight}
+            focusVideo={focusSummary}
+            onRefresh={() => { void fetchSummaryFeed() }}
+            onOpenVideo={openWatch}
+            onChannelClick={selectChannel}
+          />
         ) : page === 'liked' ? (() => {
           let result = filterByTime(likedVideos, view.age, v => v.created_at)
           result = filterByTags(result, selectedTags, tags, tagChannels)

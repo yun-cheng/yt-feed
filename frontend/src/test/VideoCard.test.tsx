@@ -320,6 +320,26 @@ describe('VideoCard summaries', () => {
     expect(screen.queryByText('Summarised')).not.toBeInTheDocument()
     expect(screen.queryByText('Summarising')).not.toBeInTheDocument()
   })
+
+  it('shows a quick Short summary button on the top left when hovered', async () => {
+    const fn = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => ({
+      ok: true, status: 200, json: async () => ({ status: 'running', length: 'short' }),
+      clone: () => ({ text: async () => '' }),
+    }))
+    globalThis.fetch = fn as unknown as typeof fetch
+    const onOpen = vi.fn()
+    render(<VideoCard video={mockVideo} isHovered={true} onHover={vi.fn()} onChannelClick={vi.fn()} onOpen={onOpen} />)
+
+    const btn = screen.getByRole('button', { name: 'Short summary' })
+    expect(btn).toBeInTheDocument()
+    await act(async () => { fireEvent.click(btn) })
+
+    const summaryCall = fn.mock.calls.find(([url]) => String(url).includes('/api/summaries/abc123'))
+    expect(summaryCall).toBeTruthy()
+    expect(JSON.parse(String((summaryCall![1] as RequestInit).body))).toEqual({ length: 'short' })
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Summarising…' })).toBeDisabled()
+  })
 })
 
 function serveMemberships(map: Record<string, { id: number; name: string }[]>) {

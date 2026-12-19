@@ -180,4 +180,5 @@ export const DYNAMIC_MESSAGES: string[] = [
   // YouTube likes & dislikes sync (backend/app/app_settings.py)
   'Sync likes & dislikes with YouTube',
   'With the Chrome extension installed and signed in to YouTube, likes and dislikes you make in YT Feed sync back to YouTube, and videos you like on YouTube stay in sync with your Liked list here.',
+  'In summaries',
 ]

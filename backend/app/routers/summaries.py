@@ -33,8 +33,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import auth, llm
 from app.config import settings
 from app.database import async_session
-from app.models import ChatMessage, Notification, SummaryJob, User, Video
-from app.routers.ask import MAX_ANSWER_TOKENS, NoTranscript, build_context, resolve_reply_lang
+from app.models import (
+    Channel,
+    ChatMessage,
+    Download,
+    ImportedVideo,
+    Notification,
+    SummaryJob,
+    User,
+    Video,
+    VideoRating,
+    WatchHistory,
+    WatchLater,
+    YouTubeHomeItem,
+)
+from app.routers.ask import (
+    MAX_ANSWER_TOKENS,
+    NoTranscript,
+    _strip_suggestions,
+    build_context,
+    resolve_reply_lang,
+)
 
 router = APIRouter(prefix="/summaries")
 
@@ -82,6 +101,13 @@ SUMMARY_QUESTIONS = {
         "Summarise this video in full: walk through it in order and account for "
         "every section and every item it covers, naming each one."
     ),
+}
+COMMENTS_SUMMARY_QUESTION = "Summarise the top comments on this video."
+SUMMARY_KIND_ORDER = ("short", "long", "comments")
+SUMMARY_PROMPT_TO_KIND = {
+    SUMMARY_QUESTIONS["short"]: "short",
+    SUMMARY_QUESTIONS["long"]: "long",
+    COMMENTS_SUMMARY_QUESTION: "comments",
 }
 DEFAULT_LENGTH = "long"
 
@@ -222,6 +248,240 @@ async def list_jobs(
         .order_by(SummaryJob.id.desc())
     )).scalars().all()
     return {"jobs": [_serialize(j) for j in rows]}
+
+
+async def _video_metadata_map(
+    db: AsyncSession, user_id: int, video_ids: list[str],
+) -> dict[str, dict]:
+    """Enrich summarised video ids with title, channel and thumbnail metadata.
+
+    A summary can belong to a subscribed video, an imported video, or a video
+    opened from YouTube Search/Home — fall through each metadata snapshot in
+    priority order so every summarised video renders cleanly.
+    """
+    if not video_ids:
+        return {}
+
+    meta: dict[str, dict] = {}
+
+    def _put(vid: str, **fields) -> None:
+        cur = meta.setdefault(vid, {
+            "youtube_id": vid,
+            "title": "",
+            "channel_id": "",
+            "channel_name": "",
+            "channel_thumbnail": "",
+            "thumbnail_url": "",
+            "duration_seconds": 0,
+            "published_at": "",
+            "view_count": 0,
+            "like_count": 0,
+            "is_short": False,
+            "score": 0.0,
+        })
+        for k, v in fields.items():
+            if not cur.get(k) and v:
+                cur[k] = v
+
+    # 1. Subscribed feed videos + channels
+    rows = (await db.execute(
+        select(Video, Channel)
+        .outerjoin(Channel, Video.channel_id == Channel.youtube_id)
+        .where(Video.youtube_id.in_(video_ids))
+    )).all()
+    for v, ch in rows:
+        _put(
+            v.youtube_id,
+            title=v.title or "",
+            channel_id=v.channel_id or "",
+            channel_name=(ch.title if ch else "") or "",
+            channel_thumbnail=(ch.thumbnail_url if ch else "") or "",
+            thumbnail_url=v.thumbnail_url or "",
+            duration_seconds=v.duration_seconds or 0,
+            published_at=v.published_at.isoformat() if v.published_at else "",
+            view_count=v.view_count or 0,
+            like_count=v.like_count or 0,
+            is_short=bool(v.is_short),
+        )
+
+    def _missing() -> list[str]:
+        return [vid for vid in video_ids if not meta.get(vid, {}).get("title")]
+
+    # 2. Imported / extension-opened metadata snapshots
+    rem = _missing()
+    if rem:
+        imp_rows = (await db.execute(
+            select(ImportedVideo).where(ImportedVideo.youtube_id.in_(rem))
+        )).scalars().all()
+        for r in imp_rows:
+            _put(
+                r.youtube_id,
+                title=r.title or "",
+                channel_id=r.channel_id or "",
+                channel_name=r.channel_name or "",
+                channel_thumbnail=r.channel_thumbnail or "",
+                thumbnail_url=r.thumbnail_url or "",
+                duration_seconds=r.duration_seconds or 0,
+                published_at=r.published_at or "",
+                view_count=r.view_count or 0,
+                like_count=r.like_count or 0,
+                is_short=bool(r.is_short),
+                score=r.score or 0.0,
+            )
+
+    # 3. User-scoped snapshots: watch history, liked/rated, watch later, YouTube Home
+    for model, has_short in (
+        (WatchHistory, True),
+        (VideoRating, True),
+        (WatchLater, False),
+        (YouTubeHomeItem, True),
+    ):
+        rem = _missing()
+        if not rem:
+            break
+        snap_rows = (await db.execute(
+            select(model).where(model.user_id == user_id, model.youtube_id.in_(rem))
+        )).scalars().all()
+        for r in snap_rows:
+            _put(
+                r.youtube_id,
+                title=r.title or "",
+                channel_id=r.channel_id or "",
+                channel_name=r.channel_name or "",
+                channel_thumbnail=r.channel_thumbnail or "",
+                thumbnail_url=r.thumbnail_url or "",
+                duration_seconds=r.duration_seconds or 0,
+                published_at=r.published_at or "",
+                view_count=r.view_count or 0,
+                like_count=r.like_count or 0,
+                is_short=bool(r.is_short) if has_short else False,
+                score=r.score or 0.0,
+            )
+
+    # 4. Downloads snapshot
+    rem = _missing()
+    if rem:
+        dl_rows = (await db.execute(
+            select(Download).where(Download.youtube_id.in_(rem))
+        )).scalars().all()
+        for r in dl_rows:
+            _put(
+                r.youtube_id,
+                title=r.title or "",
+                channel_id=r.channel_id or "",
+                channel_name=r.channel_name or "",
+                channel_thumbnail=r.channel_thumbnail or "",
+                thumbnail_url=r.thumbnail_url or "",
+                duration_seconds=r.duration_seconds or 0,
+                published_at=r.published_at or "",
+                view_count=r.view_count or 0,
+                like_count=r.like_count or 0,
+                score=r.score or 0.0,
+            )
+
+    # Final fallback for every requested id
+    for vid in video_ids:
+        entry = meta.setdefault(vid, {
+            "youtube_id": vid,
+            "title": vid,
+            "channel_id": "",
+            "channel_name": "",
+            "channel_thumbnail": "",
+            "thumbnail_url": "",
+            "duration_seconds": 0,
+            "published_at": "",
+            "view_count": 0,
+            "like_count": 0,
+            "is_short": False,
+            "score": 0.0,
+        })
+        if not entry["title"]:
+            entry["title"] = vid
+        if not entry["thumbnail_url"]:
+            entry["thumbnail_url"] = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+
+    return meta
+
+
+@router.get("/feed")
+async def summary_feed(
+    user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
+    """All finished AI summaries across videos for this user, newest first.
+
+    Pulls short, long, and comments summaries straight from `chat_messages` so
+    both background card summaries and Ask AI side-panel summaries appear in
+    one unified reading view.
+    """
+    rows = (await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.user_id == user.id)
+        .order_by(ChatMessage.id.asc())
+    )).scalars().all()
+
+    pending: dict[tuple[str, str], str | None] = {}
+    by_video: dict[str, dict[str, dict]] = {}
+
+    for row in rows:
+        key = (row.video_id, row.thread_id or "")
+        if row.role == "user":
+            pending[key] = SUMMARY_PROMPT_TO_KIND.get((row.content or "").strip())
+        elif row.role == "assistant":
+            kind = pending.pop(key, None)
+            if not kind:
+                continue
+            clean = _strip_suggestions(row.content or "").strip()
+            if not clean:
+                continue
+            by_video.setdefault(row.video_id, {})[kind] = {
+                "kind": kind,
+                "content": clean,
+                "created_at": row.created_at,
+            }
+
+    if not by_video:
+        return {"items": []}
+
+    job_rows = (await db.execute(
+        select(SummaryJob).where(SummaryJob.user_id == user.id)
+    )).scalars().all()
+    running_by_vid: dict[str, str] = {}
+    for j in job_rows:
+        ser = _serialize(j)
+        if ser["status"] == "running":
+            running_by_vid[j.video_id] = ser["length"]
+
+    meta_map = await _video_metadata_map(db, user.id, list(by_video.keys()))
+
+    items: list[tuple[datetime, dict]] = []
+    for vid, kinds in by_video.items():
+        ordered = []
+        latest_dt: datetime | None = None
+        for k in SUMMARY_KIND_ORDER:
+            entry = kinds.get(k)
+            if not entry:
+                continue
+            dt = entry["created_at"]
+            if dt and (latest_dt is None or dt > latest_dt):
+                latest_dt = dt
+            ordered.append({
+                "kind": k,
+                "content": entry["content"],
+                "created_at": dt.isoformat() if dt else None,
+            })
+        if not ordered:
+            continue
+        item = {
+            **meta_map[vid],
+            "summaries": ordered,
+            "updated_at": latest_dt.isoformat() if latest_dt else None,
+            "running_length": running_by_vid.get(vid),
+        }
+        items.append((latest_dt or datetime.min, item))
+
+    items.sort(key=lambda pair: pair[0], reverse=True)
+    return {"items": [item for _, item in items]}
 
 
 @router.get("/{video_id}")

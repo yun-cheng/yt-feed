@@ -58,21 +58,21 @@ describe('NotificationBell', () => {
     await waitFor(() => expect(screen.getByLabelText('Notifications')).toBeInTheDocument())
   })
 
-  it('a summary row opens the video on its Ask panel', async () => {
+  it('a summary row opens that video on the Summaries page', async () => {
     await mount({ notifications: [ROW], unread: 1 })
     const seen: unknown[] = []
-    const onOpen = (e: Event) => seen.push((e as CustomEvent).detail)
-    window.addEventListener('app:open-video', onOpen)
+    const onOpenSummary = (e: Event) => seen.push((e as CustomEvent).detail)
+    window.addEventListener('app:open-summary', onOpenSummary)
     try {
       await act(async () => { fireEvent.click(screen.getByLabelText('Notifications (1 unread)')) })
       fireEvent.click(screen.getByText('Summary ready'))
-      expect(seen).toEqual([{ videoId: 'abc', panel: 'ask' }])
+      expect(seen).toEqual([{ videoId: 'abc' }])
     } finally {
-      window.removeEventListener('app:open-video', onOpen)
+      window.removeEventListener('app:open-summary', onOpenSummary)
     }
   })
 
-  it('a failure row has nowhere useful to send you, so it does not', async () => {
+  it('a failure row opens the video without focusing the summaries page', async () => {
     await mount({
       notifications: [{ ...ROW, kind: 'summary_error', title: "Couldn't summarise" }],
       unread: 1,
@@ -83,7 +83,7 @@ describe('NotificationBell', () => {
     window.addEventListener('app:open-video', onOpen)
     try {
       fireEvent.click(screen.getByText("Couldn't summarise"))
-      expect(seen).toEqual([{ videoId: 'abc', panel: undefined }])
+      expect(seen).toEqual([{ videoId: 'abc' }])
     } finally {
       window.removeEventListener('app:open-video', onOpen)
     }

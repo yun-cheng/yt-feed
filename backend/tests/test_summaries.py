@@ -349,3 +349,130 @@ async def test_someone_else_s_summary_does_not_count_as_yours(client, db, monkey
     assert ids((await client.get("/api/tags/feed?summarised=true", headers=mine)).json()) == set()
     # …and without the filter it's still there, so this isn't just an empty feed.
     assert ids((await client.get("/api/tags/feed", headers=mine)).json()) == {"theirs"}
+
+
+# ── summaries feed page ──────────────────────────────────────────────
+
+
+async def test_summary_feed_empty_does_not_hit_video_route(client):
+    r = await client.get("/api/summaries/feed")
+    assert r.status_code == 200
+    assert r.json() == {"items": []}
+
+
+async def test_summary_feed_gathers_all_kinds_strips_suggestions_and_sorts_newest_first(client, db):
+    import datetime
+
+    from app.models import Channel, ChatMessage, WatchHistory
+    from app.routers.summaries import COMMENTS_SUMMARY_QUESTION, SUMMARY_QUESTIONS
+
+    t1 = datetime.datetime(2026, 1, 1, 10, 0, 0)
+    t2 = datetime.datetime(2026, 1, 1, 11, 0, 0)
+    t3 = datetime.datetime(2026, 1, 1, 12, 0, 0)
+    t4 = datetime.datetime(2026, 1, 1, 13, 0, 0)
+
+    db.add(Channel(youtube_id="ch1", title="Tech Talk", thumbnail_url="https://img/ch1.jpg"))
+    db.add(Video(
+        youtube_id="vid_sub",
+        channel_id="ch1",
+        title="Subscribed Video",
+        thumbnail_url="https://img/sub.jpg",
+        duration_seconds=620,
+        published_at=t1,
+        view_count=5000,
+    ))
+    db.add(WatchHistory(
+        user_id=1,
+        youtube_id="vid_hist",
+        title="History Video",
+        channel_id="ch2",
+        channel_name="Other Creator",
+        thumbnail_url="https://img/hist.jpg",
+        duration_seconds=310,
+    ))
+
+    # vid_sub: old short summary, then newer short summary (with suggestions),
+    # a follow-up plain question (must be excluded), and a comments summary.
+    db.add_all([
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="", role="user",
+                    content=SUMMARY_QUESTIONS["short"], created_at=t1),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="", role="assistant",
+                    content="Old short summary.", created_at=t1),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="t2", role="user",
+                    content=SUMMARY_QUESTIONS["short"], created_at=t2),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="t2", role="assistant",
+                    content="Updated short summary.\n\n---SUGGESTIONS---\n- What next?\n- Why?",
+                    created_at=t2),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="t2", role="user",
+                    content="What next?", created_at=t2),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="t2", role="assistant",
+                    content="A plain follow-up reply.", created_at=t2),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="t3", role="user",
+                    content=COMMENTS_SUMMARY_QUESTION, created_at=t4),
+        ChatMessage(user_id=1, video_id="vid_sub", thread_id="t3", role="assistant",
+                    content="Viewers loved the benchmark.", created_at=t4),
+        # vid_hist: long summary at t3 (older than vid_sub's t4 comments summary)
+        ChatMessage(user_id=1, video_id="vid_hist", thread_id="", role="user",
+                    content=SUMMARY_QUESTIONS["long"], created_at=t3),
+        ChatMessage(user_id=1, video_id="vid_hist", thread_id="", role="assistant",
+                    content="## Overview\nDetailed walkthrough at [02:15].", created_at=t3),
+        # vid_chat_only: only a normal Q&A, no summary -> must not appear
+        ChatMessage(user_id=1, video_id="vid_chat_only", thread_id="", role="user",
+                    content="What camera is used?", created_at=t4),
+        ChatMessage(user_id=1, video_id="vid_chat_only", thread_id="", role="assistant",
+                    content="Sony FX3.", created_at=t4),
+    ])
+    await db.commit()
+
+    r = await client.get("/api/summaries/feed")
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert [it["youtube_id"] for it in items] == ["vid_sub", "vid_hist"]
+
+    first = items[0]
+    assert first["title"] == "Subscribed Video"
+    assert first["channel_name"] == "Tech Talk"
+    assert first["duration_seconds"] == 620
+    assert [s["kind"] for s in first["summaries"]] == ["short", "comments"]
+    assert first["summaries"][0]["content"] == "Updated short summary."
+    assert first["summaries"][1]["content"] == "Viewers loved the benchmark."
+
+    second = items[1]
+    assert second["title"] == "History Video"
+    assert second["channel_name"] == "Other Creator"
+    assert second["thumbnail_url"] == "https://img/hist.jpg"
+    assert [s["kind"] for s in second["summaries"]] == ["long"]
+    assert "[02:15]" in second["summaries"][0]["content"]
+
+
+@pytest.mark.no_seeded_user
+async def test_summary_feed_is_isolated_per_user(client, db):
+    import datetime
+
+    from app.models import ChatMessage
+    from app.routers.summaries import SUMMARY_QUESTIONS
+    from app.users import ensure_local_user
+
+    me = await ensure_local_user(db)
+    them = User(google_sub="sub-feed-2", email="them2@example.test", api_key=users.new_api_key())
+    db.add(them)
+    await db.commit()
+
+    now = datetime.datetime.utcnow()
+    db.add_all([
+        ChatMessage(user_id=me.id, video_id="my_vid", thread_id="", role="user",
+                    content=SUMMARY_QUESTIONS["short"], created_at=now),
+        ChatMessage(user_id=me.id, video_id="my_vid", thread_id="", role="assistant",
+                    content="My summary.", created_at=now),
+        ChatMessage(user_id=them.id, video_id="their_vid", thread_id="", role="user",
+                    content=SUMMARY_QUESTIONS["short"], created_at=now),
+        ChatMessage(user_id=them.id, video_id="their_vid", thread_id="", role="assistant",
+                    content="Their summary.", created_at=now),
+    ])
+    await db.commit()
+
+    mine = {"Authorization": f"Bearer {me.api_key}"}
+    items = (await client.get("/api/summaries/feed", headers=mine)).json()["items"]
+    assert [it["youtube_id"] for it in items] == ["my_vid"]
+    assert items[0]["thumbnail_url"] == "https://i.ytimg.com/vi/my_vid/hqdefault.jpg"
+

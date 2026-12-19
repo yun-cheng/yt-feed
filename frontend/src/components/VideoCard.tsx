@@ -870,6 +870,39 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
           )}
         </div>
 
+        {/* Top-left hover action — quick Short summary */}
+        {isHovered && (
+          <div className="absolute top-1 left-1 z-30">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                e.preventDefault()
+                startSummary(video.youtube_id, 'short')
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              disabled={summary?.status === 'running'}
+              title={summary?.status === 'running' ? t('Summarising…') : t('Short summary')}
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                summary?.status === 'running'
+                  ? 'bg-black/75 text-tint-8ab4f8 cursor-default'
+                  : 'bg-black/60 text-white hover:bg-black/80'
+              }`}
+            >
+              {summary?.status === 'running' ? (
+                <svg className="w-3.5 h-3.5 animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden="true">
+                  <path strokeLinecap="round" d="M12 3a9 9 0 019 9" />
+                </svg>
+              ) : (
+                <svg className={`w-3.5 h-3.5 shrink-0 ${summary?.status === 'done' ? 'text-tint-8ab4f8' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 3L4 14h7l-1 7 9-11h-7l1-7z" />
+                </svg>
+              )}
+              <span>{summary?.status === 'running' ? t('Summarising…') : t('Short summary')}</span>
+            </button>
+          </div>
+        )}
+
         {/* Right-side controls — bookmark → mute → CC, equal gaps. items-end keeps
            them right-aligned so the volume slider can expand leftward without
            shifting the circular buttons. */}
