@@ -195,7 +195,7 @@ CUES = [
 async def test_a_video_nobody_has_asked_about_has_an_empty_thread(client):
     r = await client.get("/api/ask/vid1")
     assert r.status_code == 200
-    assert r.json() == {"messages": []}
+    assert r.json() == {"thread_id": "", "messages": [], "threads": []}
 
 
 async def test_a_video_without_captions_says_why_rather_than_answering(client, monkeypatch):
@@ -301,6 +301,74 @@ async def test_clearing_one_video_leaves_another_alone(client, monkeypatch):
     assert len((await client.get("/api/ask/vid2")).json()["messages"]) == 2
 
 
+async def test_summarise_comments_works_without_transcript(client, monkeypatch):
+    from app.routers import feed as feed_router
+
+    stub_captions(monkeypatch, [])
+    feed_router._cm_cache.clear()
+
+    async def fake_comments(video_id, sort="top", replies=False):
+        return {
+            "disabled": False,
+            "fetched": 2,
+            "capped": False,
+            "has_replies": False,
+            "threads": [
+                {
+                    "id": "c1",
+                    "author": "Alice",
+                    "text": "The section at 02:15 saved me hours!",
+                    "like_count": 42,
+                    "is_pinned": False,
+                    "hearted": True,
+                    "author_is_uploader": False,
+                    "replies": [],
+                },
+                {
+                    "id": "c2",
+                    "author": "Creator",
+                    "text": "Fixed link in description.",
+                    "like_count": 10,
+                    "is_pinned": True,
+                    "hearted": False,
+                    "author_is_uploader": True,
+                    "replies": [],
+                },
+            ],
+        }
+
+    monkeypatch.setattr(feed_router, "get_comments", fake_comments)
+    seen = stub_model(monkeypatch, ["Viewers loved the tip at [02:15]."])
+
+    r = await client.post("/api/ask/vid1", json={
+        "question": "Summarise the top comments on this video.",
+        "source": "comments",
+        "lang": "zh-Hant",
+    })
+    assert r.status_code == 200
+    assert "The section at 02:15 saved me hours!" in seen["system"]
+    assert "pinned, creator" in seen["system"]
+    assert "Traditional Chinese" in seen["system"]
+    thread = (await client.get("/api/ask/vid1")).json()["messages"]
+    assert thread[-1]["content"] == "Viewers loved the tip at [02:15]."
+
+
+async def test_summarise_comments_returns_422_when_disabled(client, monkeypatch):
+    from app.routers import feed as feed_router
+
+    feed_router._cm_cache.clear()
+
+    async def fake_comments(video_id, sort="top", replies=False):
+        return {"disabled": True, "fetched": 0, "capped": False, "has_replies": False, "threads": []}
+
+    monkeypatch.setattr(feed_router, "get_comments", fake_comments)
+    r = await client.post("/api/ask/vid1", json={
+        "question": "Summarise the top comments on this video.",
+        "source": "comments",
+    })
+    assert r.status_code == 422
+
+
 # ── two people ───────────────────────────────────────────────────────
 
 
@@ -320,3 +388,91 @@ async def test_a_conversation_belongs_to_whoever_had_it(client, db, monkeypatch)
     assert (await client.get("/api/ask/vid1", headers=theirs)).json()["messages"] == []
     await client.delete("/api/ask/vid1", headers=theirs)
     assert len((await client.get("/api/ask/vid1", headers=mine)).json()["messages"]) == 2
+
+
+async def test_ask_lang_setting_controls_reply_language(client, monkeypatch):
+    stub_captions(monkeypatch, CUES)
+
+    # Explicit user setting overrides the request's app language.
+    await client.put("/api/settings", json={"values": {"ask_lang": "zh-Hant"}})
+    seen = stub_model(monkeypatch, ["好的"])
+    r = await client.post("/api/ask/vid1", json={"question": "Short summary", "lang": "en"})
+    assert r.status_code == 200
+    assert "Always reply in Traditional Chinese" in seen["system"]
+
+    # "match" instructs the model to reply in the question's language.
+    await client.put("/api/settings", json={"values": {"ask_lang": "match"}})
+    seen = stub_model(monkeypatch, ["Sure"])
+    r = await client.post("/api/ask/vid1", json={"question": "Short summary", "lang": "zh-Hant"})
+    assert r.status_code == 200
+    assert "Reply in the language the question is asked in." in seen["system"]
+
+    # "" ("Same as the app") follows the client's resolved app language.
+    await client.put("/api/settings", json={"values": {"ask_lang": ""}})
+    seen = stub_model(monkeypatch, ["はい"])
+    r = await client.post("/api/ask/vid1", json={"question": "Short summary", "lang": "ja"})
+    assert r.status_code == 200
+    assert "Always reply in Japanese" in seen["system"]
+
+
+async def test_multiple_conversations_stay_separate_and_revisitable(client, monkeypatch):
+    stub_captions(monkeypatch, CUES)
+
+    seen1 = stub_model(monkeypatch, ["Answer one."])
+    r1 = await client.post("/api/ask/vid1", json={"question": "First topic", "thread_id": ""})
+    assert r1.status_code == 200
+    assert len(seen1["messages"]) == 1
+
+    # Starting a new conversation sends clean history and keeps the first thread.
+    seen2 = stub_model(monkeypatch, ["Answer two."])
+    r2 = await client.post("/api/ask/vid1", json={"question": "Second topic", "thread_id": "t2"})
+    assert r2.status_code == 200
+    assert seen2["messages"] == [{"role": "user", "content": "Second topic"}]
+
+    # Default GET returns the newest thread and lists both threads newest-first.
+    latest = (await client.get("/api/ask/vid1")).json()
+    assert latest["thread_id"] == "t2"
+    assert [m["content"] for m in latest["messages"]] == ["Second topic", "Answer two."]
+    assert [t["id"] for t in latest["threads"]] == ["t2", ""]
+
+    # Switching back to the earlier thread returns its messages.
+    first = (await client.get("/api/ask/vid1", params={"thread_id": ""})).json()
+    assert first["thread_id"] == ""
+    assert [m["content"] for m in first["messages"]] == ["First topic", "Answer one."]
+
+    # Deleting one thread leaves the other intact.
+    assert (await client.delete("/api/ask/vid1", params={"thread_id": "t2"})).status_code == 200
+    after = (await client.get("/api/ask/vid1")).json()
+    assert after["thread_id"] == ""
+    assert [t["id"] for t in after["threads"]] == [""]
+
+
+async def test_suggest_followups_adds_rule_and_strips_suggestions_from_next_turn(client, monkeypatch):
+    stub_captions(monkeypatch, CUES)
+
+    seen1 = stub_model(monkeypatch, ["Short recap.\n\n---SUGGESTIONS---\n- Why did it change?\n- What happened next?"])
+    r1 = await client.post("/api/ask/vid1", json={
+        "question": "Summarise this video in about three sentences.",
+        "suggest_followups": True,
+    })
+    assert r1.status_code == 200
+    assert "---SUGGESTIONS---" in seen1["system"]
+
+    # Follow-up turns with suggest_followups=True keep the previous suggestions block
+    # as an in-context format example and reinforce it without polluting stored history.
+    seen2 = stub_model(monkeypatch, ["Because of demand.\n\n---SUGGESTIONS---\n- What did they announce?"])
+    r2 = await client.post("/api/ask/vid1", json={"question": "Why did it change?", "suggest_followups": True})
+    assert r2.status_code == 200
+    assert "---SUGGESTIONS---" in seen2["system"]
+    assert "---SUGGESTIONS---" in seen2["messages"][1]["content"]
+    assert "---SUGGESTIONS---" in seen2["messages"][-1]["content"]
+    stored = (await client.get("/api/ask/vid1")).json()["messages"]
+    assert stored[2]["content"] == "Why did it change?"
+
+    # When suggest_followups=False, old suggestion blocks are stripped from history.
+    seen3 = stub_model(monkeypatch, ["A new policy."])
+    r3 = await client.post("/api/ask/vid1", json={"question": "What did they announce?"})
+    assert r3.status_code == 200
+    assert "---SUGGESTIONS---" not in seen3["system"]
+    assert seen3["messages"][1]["content"] == "Short recap."
+    assert seen3["messages"][3]["content"] == "Because of demand."

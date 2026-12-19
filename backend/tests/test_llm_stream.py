@@ -18,10 +18,15 @@ def piece(text: str, finish: str | None = None) -> dict:
 
 @pytest.fixture
 def openrouter(monkeypatch):
-    """Serve `reply["body"]` as the completion stream."""
+    """Serve `reply["body"]` as the completion stream and record the request JSON."""
     reply = {}
     real = httpx.AsyncClient
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=reply["body"]))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        reply["sent"] = json.loads(request.content.decode())
+        return httpx.Response(200, content=reply["body"])
+
+    transport = httpx.MockTransport(handler)
     monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
     monkeypatch.setattr(runtime_config, "openrouter_api_key", lambda: "sk-test")
     return reply
@@ -30,6 +35,14 @@ def openrouter(monkeypatch):
 async def test_an_answer_that_finishes_arrives_whole(openrouter):
     openrouter["body"] = sse(piece("It went "), piece("up.", "stop"))
     assert "".join([d async for d in llm.chat_stream("sys", [])]) == "It went up."
+    assert "temperature" in openrouter["sent"]
+
+
+async def test_claude_5_omits_temperature(openrouter):
+    openrouter["body"] = sse(piece("ok", "stop"))
+    assert "".join([d async for d in llm.chat_stream("sys", [], model="anthropic/claude-haiku-5.5")]) == "ok"
+    assert openrouter["sent"]["model"] == "anthropic/claude-haiku-5.5"
+    assert "temperature" not in openrouter["sent"]
 
 
 async def test_an_answer_cut_off_by_the_token_cap_says_so_after_the_text(openrouter):

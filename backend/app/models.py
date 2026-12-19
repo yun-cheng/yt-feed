@@ -740,6 +740,9 @@ class ChatMessage(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False, default=1)
     video_id = Column(String, nullable=False, index=True)
+    # Empty string is the initial/default thread; starting a "New conversation"
+    # creates a fresh thread_id while keeping past threads intact.
+    thread_id = Column(String, nullable=False, default="", server_default="")
     # "user" or "assistant". The system turn is rebuilt from the transcript on
     # every request rather than stored: the transcript can improve (a better
     # track, a fixed parse), and a stored copy would pin the conversation to

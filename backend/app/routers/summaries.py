@@ -31,9 +31,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth, llm
+from app.config import settings
 from app.database import async_session
 from app.models import ChatMessage, Notification, SummaryJob, User, Video
-from app.routers.ask import MAX_ANSWER_TOKENS, NoTranscript, build_context
+from app.routers.ask import MAX_ANSWER_TOKENS, NoTranscript, build_context, resolve_reply_lang
 
 router = APIRouter(prefix="/summaries")
 
@@ -166,7 +167,8 @@ async def run_summary(user_id: int, video_id: str, length: str = DEFAULT_LENGTH)
     question = SUMMARY_QUESTIONS[length]
     try:
         async with async_session() as db:
-            system, *_ = await build_context(db, video_id)
+            reply_lang = await resolve_reply_lang(user_id)
+            system, *_ = await build_context(db, video_id, lang=reply_lang)
     except NoTranscript:
         await _finish(user_id, video_id, error="This video has no transcript to read")
         return
@@ -182,6 +184,7 @@ async def run_summary(user_id: int, video_id: str, length: str = DEFAULT_LENGTH)
         answer = await asyncio.get_running_loop().run_in_executor(
             _pool, partial(
                 llm.chat, system, question,
+                model=settings.llm_ask_model,
                 max_tokens=MAX_ANSWER_TOKENS, temperature=0.3, reasoning=False,
                 feature="summaries",
             ),

@@ -66,12 +66,17 @@ def _endpoint() -> tuple[str, str, str]:
     raise LLMError("no OpenRouter key — add one under Settings → Services")
 
 
+def _supports_temperature(model: str) -> bool:
+    """Claude 5.x models on OpenRouter reject any `temperature` parameter."""
+    return not re.match(r"^anthropic/claude-(?:haiku|sonnet|opus)-5(?:\.|\b)", model)
+
+
 def chat(
     system: str,
     user: str,
     *,
     model: str | None = None,
-    temperature: float = 0,
+    temperature: float | None = 0,
     max_tokens: int = 2000,
     timeout: float = 90,
     reasoning: bool = True,
@@ -102,16 +107,18 @@ def chat(
     Raises LLMError if the key is missing or the API doesn't return 200.
     """
     base_url, key, via = _endpoint()
+    chosen = model or settings.llm_tagging_model
     body: dict = {
-        "model": model or settings.llm_tagging_model,
+        "model": chosen,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "usage": {"include": True},
     }
+    if temperature is not None and _supports_temperature(chosen):
+        body["temperature"] = temperature
     if not reasoning:
         body["reasoning"] = {"enabled": False}
     if provider_sort:
@@ -149,7 +156,7 @@ async def chat_stream(
     messages: list[dict],
     *,
     model: str | None = None,
-    temperature: float = 0.3,
+    temperature: float | None = 0.3,
     max_tokens: int = 1200,
     timeout: float = 120,
     reasoning: bool = False,
@@ -186,16 +193,18 @@ async def chat_stream(
     tokens and can only stop.
     """
     base_url, key, via = _endpoint()
+    chosen = model or settings.llm_tagging_model
     body: dict = {
-        "model": model or settings.llm_tagging_model,
+        "model": chosen,
         "messages": [{"role": "system", "content": system}, *messages],
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": True,
         # Ask for the token counts in a final chunk. Providers are free to skip
         # it, so `_record_usage` treats their absence as zero rather than a bug.
         "usage": {"include": True},
     }
+    if temperature is not None and _supports_temperature(chosen):
+        body["temperature"] = temperature
     if not reasoning:
         body["reasoning"] = {"enabled": False}
     if provider_sort:

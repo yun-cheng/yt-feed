@@ -113,6 +113,7 @@ async def test_a_choice_serves_its_options_in_menu_order(client):
     assert [o["value"] for o in spec["app_language"]["options"]] == ["auto", "en", "zh-Hant", "ja", "ko", "th", "vi"]
     assert [o["value"] for o in spec["caption_lang"]["options"]] == ["", "en", "zh", "ja", "ko", "th", "vi"]
     assert [o["value"] for o in spec["translate_lang"]["options"]] == ["", "en", "zh-Hant", "ja", "ko", "th", "vi"]
+    assert [o["value"] for o in spec["ask_lang"]["options"]] == ["", "match", "en", "zh-Hant", "ja", "ko", "th", "vi"]
     assert [o["value"] for o in spec["video_panel_tab"]["options"]] == ["info", "comments", "transcript", "ask"]
     assert "options" not in spec["page_defaults"]
 
@@ -126,7 +127,7 @@ async def test_a_choice_round_trips(client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key,bad", [("app_language", "fr"), ("caption_lang", "zh-Hant"), ("caption_lang2", None), ("translate_lang", "zh"), ("video_panel_tab", "settings"), ("theme", "sepia")])
+@pytest.mark.parametrize("key,bad", [("app_language", "fr"), ("caption_lang", "zh-Hant"), ("caption_lang2", None), ("translate_lang", "zh"), ("ask_lang", "fr"), ("video_panel_tab", "settings"), ("theme", "sepia")])
 async def test_a_choice_outside_its_options_is_a_400(client, key, bad):
     res = await client.put("/api/settings", json={"values": {key: bad}})
     assert res.status_code == 400

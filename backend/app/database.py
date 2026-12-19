@@ -90,6 +90,8 @@ _COLUMN_MIGRATIONS = [
     ("caption_translations", "by_source", "TEXT"),
     # Per-category YouTube Data API quota breakdown for the usage monitor.
     ("quota_ledger", "breakdown", "TEXT NOT NULL DEFAULT '{}'"),
+    # Multiple Ask AI conversations per video.
+    ("chat_messages", "thread_id", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 # The tables whose primary key gained `user_id`. A row here that still lacks the

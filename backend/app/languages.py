@@ -29,6 +29,19 @@ TRANSLATE_LANG_OPTIONS = [
     ("vi", "Tiếng Việt"),
 ]
 
+# The languages Ask AI and video summaries reply in.
+# "" follows the app language; "match" matches the language of the question.
+ASK_LANG_OPTIONS = [
+    ("", "Same as the app"),
+    ("match", "Match the question"),
+    ("en", "English"),
+    ("zh-Hant", "繁體中文"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("th", "ไทย"),
+    ("vi", "Tiếng Việt"),
+]
+
 # The languages the app's own text comes in. "auto" follows the browser.
 APP_LANG_OPTIONS = [
     ("auto", "Follow the browser"),

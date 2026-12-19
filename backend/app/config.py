@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Channel/video tagging runs in the background, so latency doesn't matter.
     llm_tagging_model: str = "deepseek/deepseek-v4-flash"
+    # Ask AI and background card summaries (routers/ask.py, routers/summaries.py).
+    llm_ask_model: str = "anthropic/claude-haiku-5.5"
     # Subtitle translation (watch page "AI translate") is read while the video
     # plays, so it's picked for speed instead: measured over 4 runs of the same
     # 10-line batch, gemini-2.5-flash-lite held a 1.6s median against 5.0s for
