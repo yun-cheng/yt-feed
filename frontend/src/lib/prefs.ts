@@ -28,6 +28,8 @@ export const SYNCED_PREFS = [
   'ytfeed:skip-step',
   'ytfeed:speed-badge',
   'ytfeed:speed-badge-pos',
+  'ytfeed:tab-manager-playlists',
+  'ytfeed:playlists-view',
 ] as const
 export type PrefKey = (typeof SYNCED_PREFS)[number]
 

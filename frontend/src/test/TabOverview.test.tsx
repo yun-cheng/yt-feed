@@ -149,4 +149,97 @@ describe('the tab overview', () => {
     expect([100, 101, 200].map((id) => keys.get(id))).toEqual(['q', 'w', 'a'])
     expect([300, 306, 307, 400].map((id) => keys.get(id))).toEqual(['z', 'm', undefined, undefined])
   })
+
+  it('shows a Watch Later Netflix-style row that hides watched videos, opens videos, views all, and removes items', async () => {
+    const saved = [
+      { ...VIDEO, youtube_id: 'wl000000001', title: 'Saved Talk One', channel_name: 'Chan A', duration_seconds: 615 },
+      { ...VIDEO, youtube_id: 'wl000000002', title: 'Saved Talk Two', channel_name: 'Chan B', duration_seconds: 180 },
+      { ...VIDEO, youtube_id: 'wl000000003', title: 'Already Finished', channel_name: 'Chan C', duration_seconds: 300 },
+    ]
+    const history = [
+      { youtube_id: 'wl000000002', position_seconds: 60, duration_seconds: 180, watched: false },
+      { youtube_id: 'wl000000003', position_seconds: 300, duration_seconds: 300, watched: true },
+    ]
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/watch-later') && init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (String(url).includes('/api/watch-later')) {
+        return new Response(JSON.stringify(saved), { status: 200 })
+      }
+      if (String(url).includes('/api/history')) {
+        return new Response(JSON.stringify(history), { status: 200 })
+      }
+      return new Response(JSON.stringify(String(url).includes('/api/feed/video/jNQXAC9IVRw') ? VIDEO : {}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const open = vi.fn(async () => {})
+    const api = { ...fakeApi(), open }
+    render(<TabOverview api={api} />)
+
+    expect(await screen.findByTestId('watch-later-shelf')).toBeTruthy()
+    expect(screen.getByText('Saved Talk One')).toBeTruthy()
+    expect(screen.getByText('Saved Talk Two')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText('Already Finished')).toBeNull())
+
+    // Plain click opens in foreground tab; Cmd-click opens in background tab
+    fireEvent.click(screen.getByText('Saved Talk One'))
+    expect(open).toHaveBeenCalledWith('/watch/wl000000001', { background: false })
+
+    fireEvent.click(screen.getByText('Saved Talk Two'), { metaKey: true })
+    expect(open).toHaveBeenCalledWith('/watch/wl000000002', { background: true })
+
+    // View all opens /watchlater
+    fireEvent.click(screen.getByRole('button', { name: /View all/i }))
+    expect(open).toHaveBeenCalledWith('/watchlater', { background: false })
+
+    // Removing a video drops it immediately and calls DELETE
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove from Watch Later' })[0])
+    expect(screen.queryByText('Saved Talk One')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledWith('/api/watch-later/wl000000001', expect.objectContaining({ method: 'DELETE' }))
+  })
+
+  it('renders pinned playlists as Netflix-style rows (unwatched only) and lets users unpin them', async () => {
+    localStorage.setItem('ytfeed:tab-manager-playlists', JSON.stringify([42]))
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('/api/playlists/42')) {
+        return new Response(JSON.stringify({
+          id: 42,
+          name: 'Weekend Queue',
+          videos: [
+            { ...VIDEO, youtube_id: 'pl000000001', title: 'Pinned Unwatched', channel_name: 'Ch1', duration_seconds: 240 },
+            { ...VIDEO, youtube_id: 'pl000000002', title: 'Pinned Watched', channel_name: 'Ch2', duration_seconds: 120 },
+          ],
+        }), { status: 200 })
+      }
+      if (String(url).includes('/api/history')) {
+        return new Response(JSON.stringify([
+          { youtube_id: 'pl000000002', position_seconds: 120, duration_seconds: 120, watched: true },
+        ]), { status: 200 })
+      }
+      if (String(url).includes('/api/watch-later')) {
+        return new Response(JSON.stringify([]), { status: 200 })
+      }
+      return new Response(JSON.stringify(String(url).includes('/api/feed/video/jNQXAC9IVRw') ? VIDEO : {}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const open = vi.fn(async () => {})
+    const api = { ...fakeApi(), open }
+    render(<TabOverview api={api} />)
+
+    expect(await screen.findByTestId('pinned-playlist-shelf-42')).toBeTruthy()
+    expect(screen.getByText('Weekend Queue')).toBeTruthy()
+    expect(screen.getByText('Pinned Unwatched')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText('Pinned Watched')).toBeNull())
+
+    fireEvent.click(screen.getByText('Pinned Unwatched'))
+    expect(open).toHaveBeenCalledWith('/watch/pl000000001', { background: false })
+
+    // Unpinning removes the row
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from Tab Manager' }))
+    expect(screen.queryByTestId('pinned-playlist-shelf-42')).toBeNull()
+    localStorage.clear()
+  })
 })

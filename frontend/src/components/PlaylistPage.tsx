@@ -7,6 +7,12 @@ import type { TimeRange } from '../lib/timeWindow'
 import { t } from '../lib/i18n'
 import { TITLE_RANK, useDocumentTitle } from '../lib/title'
 import { removePlaylistItem } from '../lib/undo'
+import {
+  TAB_MANAGER_PLAYLISTS_CHANGED,
+  loadTabManagerPlaylists,
+  removeTabManagerPlaylist,
+  toggleTabManagerPlaylist,
+} from '../lib/tabManagerPlaylists'
 
 type Props = {
   playlistId: number
@@ -46,6 +52,18 @@ export default function PlaylistPage({
   const [linked, setLinked] = useState('')
   const [syncing, setSyncing] = useState(false)
   const [syncNote, setSyncNote] = useState('')
+  const [inTabManager, setInTabManager] = useState(() => loadTabManagerPlaylists().includes(playlistId))
+
+  useEffect(() => {
+    const sync = () => setInTabManager(loadTabManagerPlaylists().includes(playlistId))
+    sync()
+    window.addEventListener(TAB_MANAGER_PLAYLISTS_CHANGED, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(TAB_MANAGER_PLAYLISTS_CHANGED, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [playlistId])
 
   const load = useCallback(async () => {
     try {
@@ -71,6 +89,7 @@ export default function PlaylistPage({
   }, [load])
 
   const deletePlaylist = async () => {
+    removeTabManagerPlaylist(playlistId)
     try { await apiFetch(`/api/playlists/${playlistId}`, { method: 'DELETE' }) } catch { /* ignore */ }
     window.dispatchEvent(new Event('playlists-changed'))
     onDeleted()
@@ -154,28 +173,54 @@ export default function PlaylistPage({
             {syncNote && <span className="ml-2 text-tint-3ea6ff">{syncNote}</span>}
           </p>
         </div>
-        {linked && (
+        <div className="flex items-center gap-2 flex-shrink-0">
           <button
-            onClick={resync}
-            disabled={syncing}
-            title={t('Pull anything new from the YouTube playlist this came from')}
-            className="flex-shrink-0 flex items-center gap-2 px-3 py-1.5 text-sm text-shade-aa hover:text-white hover:bg-white/10 rounded-full transition-colors disabled:opacity-40"
+            type="button"
+            onClick={() => setInTabManager(toggleTabManagerPlaylist(playlistId).includes(playlistId))}
+            aria-pressed={inTabManager}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-full transition-colors ${
+              inTabManager
+                ? 'bg-tint-3ea6ff/15 text-tint-3ea6ff ring-1 ring-tint-3ea6ff/30 hover:bg-tint-3ea6ff/25'
+                : 'text-shade-aa hover:text-white hover:bg-white/10'
+            }`}
           >
-            <svg className={`w-4 h-4${syncing ? ' animate-spin' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M20 11a8 8 0 1 0-.6 4M20 4v6h-6" />
-            </svg>
-            {syncing ? t('Syncing…') : t('Re-sync')}
+            {inTabManager ? (
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            ) : (
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                <path strokeLinecap="round" d="M17.5 14v7M14 17.5h7" />
+              </svg>
+            )}
+            <span>{inTabManager ? t('In Tab Manager') : t('Show in Tab Manager')}</span>
           </button>
-        )}
-        <button
-          onClick={deletePlaylist}
-          className="flex-shrink-0 flex items-center gap-2 px-3 py-1.5 text-sm text-shade-aa hover:text-white hover:bg-white/10 rounded-full transition-colors"
-        >
-          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 7h12M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2m-7 0v12a1 1 0 001 1h6a1 1 0 001-1V7" />
-          </svg>
-          {t('Delete playlist')}
-        </button>
+          {linked && (
+            <button
+              onClick={resync}
+              disabled={syncing}
+              title={t('Pull anything new from the YouTube playlist this came from')}
+              className="flex-shrink-0 flex items-center gap-2 px-3 py-1.5 text-sm text-shade-aa hover:text-white hover:bg-white/10 rounded-full transition-colors disabled:opacity-40"
+            >
+              <svg className={`w-4 h-4${syncing ? ' animate-spin' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M20 11a8 8 0 1 0-.6 4M20 4v6h-6" />
+              </svg>
+              {syncing ? t('Syncing…') : t('Re-sync')}
+            </button>
+          )}
+          <button
+            onClick={deletePlaylist}
+            className="flex-shrink-0 flex items-center gap-2 px-3 py-1.5 text-sm text-shade-aa hover:text-white hover:bg-white/10 rounded-full transition-colors"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 7h12M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2m-7 0v12a1 1 0 001 1h6a1 1 0 001-1V7" />
+            </svg>
+            {t('Delete playlist')}
+          </button>
+        </div>
       </div>
 
       {videos.length === 0 ? (

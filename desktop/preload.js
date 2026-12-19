@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
     select: (id) => ipcRenderer.invoke('overview:select', id),
     close: (id) => ipcRenderer.invoke('overview:close', id),
     hide: () => ipcRenderer.invoke('overview:hide'),
+    open: (path, opts) => ipcRenderer.invoke('overview:open', path, opts),
     /** Before the tab now at `index` in window `windowId`, or a new window (null). */
     move: (id, windowId, index) => ipcRenderer.invoke('overview:move', id, windowId, index),
     onChange: (cb) => {

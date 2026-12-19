@@ -1167,6 +1167,30 @@ function overviewBridge() {
     if (frame.overviewShown && !frame.win.isDestroyed()) frame.overview.webContents.focus()
   })
   ipcMain.handle('overview:hide', (e) => hideOverview(from(e)))
+  ipcMain.handle('overview:open', (e, rawPath, opts = {}) => {
+    const frame = from(e)
+    if (typeof rawPath !== 'string' || !rawPath.startsWith('/')) return
+    const background = !!opts?.background
+    if (!background) {
+      // If a tab is already open on this exact path, jump straight to it.
+      for (const f of frameList()) {
+        const hit = f.tabs.find((t) => {
+          try { return new URL(tabUrl(t)).pathname === rawPath } catch { return false }
+        })
+        if (hit) {
+          hideOverview(frame, { focusPage: false })
+          chooseTab(f, hit)
+          if (f !== frame) bringBack(f)
+          else hit.view.webContents.focus()
+          return
+        }
+      }
+    }
+    openTab(rawPath, { frame, background, atEnd: true })
+    if (background && frame.overviewShown && !frame.win.isDestroyed()) {
+      frame.overview.webContents.focus()
+    }
+  })
   // A card dragged in the overview: before the tab now at `index` in the
   // window `windowId` (its own included), or into a new window (null).
   ipcMain.handle('overview:move', (e, id, windowId, index) => {

@@ -2762,7 +2762,7 @@ export default function App() {
             progressById={progressById}
           />
         ) : page === 'playlists' ? (
-          <PlaylistsPage playlists={playlists} onOpen={selectPlaylist} onDelete={deletePlaylist} />
+          <PlaylistsPage playlists={playlists} onOpen={selectPlaylist} onDelete={deletePlaylist} progressById={progressById} />
         ) : page === 'playlist' && selectedPlaylistId != null ? (
           <PlaylistPage
             playlistId={selectedPlaylistId}

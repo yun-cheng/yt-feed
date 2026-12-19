@@ -12,10 +12,18 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import VideoCard from './VideoCard'
+import VideoShelf, { type ShelfProgress } from './VideoShelf'
 import type { VideoItem } from '../App'
 import { apiFetch } from '../lib/api'
+import {
+  TAB_MANAGER_PLAYLISTS_CHANGED,
+  loadTabManagerPlaylists,
+  removeTabManagerPlaylist,
+} from '../lib/tabManagerPlaylists'
 import { t } from '../lib/i18n'
 import { useDocumentTitle, TITLE_RANK } from '../lib/title'
+
+type PinnedPlaylistRow = { id: number; name: string; videos: VideoItem[] }
 
 export type OverviewTab = {
   id: number
@@ -34,6 +42,8 @@ export interface TabOverviewApi {
   select(id: number): Promise<void>
   close(id: number): Promise<void>
   hide(): Promise<void>
+  /** Open an app path (e.g. /watch/:id) in a tab, or jump to an existing tab on it. */
+  open?(path: string, opts?: { background?: boolean }): Promise<void>
   /** Before the tab now at `index` in window `windowId`, or a new window (null). */
   move(id: number, windowId: number | null, index: number): Promise<void>
   onChange(cb: () => void): () => void
@@ -114,11 +124,91 @@ function videoFor(id: string) {
 export default function TabOverview({ api = tabOverviewApi() }: { api?: TabOverviewApi | null }) {
   const [windows, setWindows] = useState<OverviewWindow[]>([])
   const [videos, setVideos] = useState<Record<string, VideoItem | null>>({})
+  const [watchLater, setWatchLater] = useState<VideoItem[]>([])
+  const [pinnedPlaylists, setPinnedPlaylists] = useState<PinnedPlaylistRow[]>([])
+  const [progressById, setProgressById] = useState<Map<string, ShelfProgress>>(new Map())
   useDocumentTitle(t('All Tabs'), TITLE_RANK.page)
 
+  const loadShelves = useCallback(() => {
+    void apiFetch('/api/watch-later', { quiet: true })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (Array.isArray(d)) setWatchLater(d as VideoItem[]) })
+      .catch(() => {})
+    void apiFetch('/api/history', { quiet: true })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!Array.isArray(d)) return
+        const next = new Map<string, ShelfProgress>()
+        for (const h of d) {
+          if (h && typeof h.youtube_id === 'string') {
+            next.set(h.youtube_id, {
+              position_seconds: Number(h.position_seconds) || 0,
+              duration_seconds: Number(h.duration_seconds) || 0,
+              watched: Boolean(h.watched),
+            })
+          }
+        }
+        setProgressById(next)
+      })
+      .catch(() => {})
+
+    const ids = loadTabManagerPlaylists()
+    if (ids.length === 0) {
+      setPinnedPlaylists([])
+      return
+    }
+    void Promise.all(
+      ids.map(async (id): Promise<PinnedPlaylistRow | null> => {
+        try {
+          const r = await apiFetch(`/api/playlists/${id}`, { quiet: true })
+          if (r.status === 404) {
+            removeTabManagerPlaylist(id)
+            return null
+          }
+          if (!r.ok) return null
+          const d = await r.json()
+          if (!d || typeof d.name !== 'string' || !Array.isArray(d.videos)) return null
+          return { id, name: d.name, videos: d.videos as VideoItem[] }
+        } catch {
+          return null
+        }
+      }),
+    ).then((rows) => {
+      setPinnedPlaylists(rows.filter((r): r is PinnedPlaylistRow => r !== null))
+    })
+  }, [])
+
   const load = useCallback(() => {
-    if (!api) return
-    void api.list().then((d) => setWindows(d.windows))
+    if (api) void api.list().then((d) => setWindows(d.windows))
+    loadShelves()
+  }, [api, loadShelves])
+
+  useEffect(() => {
+    const sync = () => loadShelves()
+    window.addEventListener(TAB_MANAGER_PLAYLISTS_CHANGED, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(TAB_MANAGER_PLAYLISTS_CHANGED, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [loadShelves])
+
+  const removeWatchLater = useCallback((videoId: string) => {
+    setWatchLater((prev) => prev.filter((v) => v.youtube_id !== videoId))
+    void apiFetch(`/api/watch-later/${videoId}`, { method: 'DELETE', quiet: true }).catch(() => {})
+  }, [])
+
+  const unpinPlaylist = useCallback((playlistId: number) => {
+    removeTabManagerPlaylist(playlistId)
+    setPinnedPlaylists((prev) => prev.filter((p) => p.id !== playlistId))
+  }, [])
+
+  const openPath = useCallback((path: string, background = false) => {
+    if (api?.open) {
+      void api.open(path, { background })
+    } else if (!background) {
+      window.location.assign(path)
+    }
   }, [api])
 
   useEffect(() => {
@@ -208,6 +298,7 @@ export default function TabOverview({ api = tabOverviewApi() }: { api?: TabOverv
 
   const many = windows.length > 1
   const draggingFrom = drag && windows.find((w) => w.id === drag.windowId)
+  const unwatchedLater = watchLater.filter((v) => !progressById.get(v.youtube_id)?.watched)
 
   return (
     <div
@@ -277,6 +368,66 @@ export default function TabOverview({ api = tabOverviewApi() }: { api?: TabOverv
           {t('New window')}
         </div>
       )}
+
+      {/* Netflix-style Watch Later shelf (unwatched & in-progress only) */}
+      {unwatchedLater.length > 0 && (
+        <VideoShelf
+          title={t('Watch Later')}
+          icon={(
+            <svg className="w-4 h-4 text-shade-aa shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z" />
+            </svg>
+          )}
+          videos={unwatchedLater}
+          progressById={progressById}
+          onTitleClick={() => openPath('/watchlater', false)}
+          onViewAll={() => openPath('/watchlater', false)}
+          onOpenVideo={(video, background) => openPath(`/watch/${video.youtube_id}`, background)}
+          onRemoveVideo={removeWatchLater}
+          removeVideoLabel={t('Remove from Watch Later')}
+          testId="watch-later-shelf"
+          cardTestId="watch-later-card"
+          className="mt-2 pt-6 border-t border-shade-27/70"
+        />
+      )}
+
+      {/* Netflix-style rows for playlists pinned to Tab Manager (unwatched & in-progress only) */}
+      {pinnedPlaylists.map((pl) => {
+        const unwatched = pl.videos.filter((v) => !progressById.get(v.youtube_id)?.watched)
+        if (unwatched.length === 0) return null
+        return (
+          <VideoShelf
+            key={pl.id}
+            title={pl.name}
+            icon={(
+              <svg className="w-4 h-4 text-shade-aa shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h10M4 18h7" />
+              </svg>
+            )}
+            videos={unwatched}
+            progressById={progressById}
+            onTitleClick={() => openPath(`/playlist/${pl.id}`, false)}
+            onViewAll={() => openPath(`/playlist/${pl.id}`, false)}
+            onOpenVideo={(video, background) => openPath(`/watch/${video.youtube_id}`, background)}
+            headerRight={(
+              <button
+                type="button"
+                onClick={() => unpinPlaylist(pl.id)}
+                title={t('Remove from Tab Manager')}
+                aria-label={t('Remove from Tab Manager')}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-shade-99 hover:bg-shade-27 hover:text-white transition-colors"
+              >
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                </svg>
+              </button>
+            )}
+            testId={`pinned-playlist-shelf-${pl.id}`}
+            cardTestId="pinned-playlist-card"
+            className="mt-6 pt-6 border-t border-shade-27/70"
+          />
+        )
+      })}
     </div>
   )
 }
