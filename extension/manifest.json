@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YT Feed companion",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "description": "Opens YouTube video links in YT Feed (Mac app first, then web app), syncs your signed-in YouTube Home feed into YT Feed, strips YouTube's overlays off embedded players, and adds \"open in YT Feed\", \"save to Watch Later\" and \"save to a playlist\" buttons to video cards and the watch page on YouTube, plus \"add this channel\" on channel pages and \"import to YT Feed\" on playlist pages. Records what you watch on YouTube into YT Feed's own history, if the app is set to want it.",
   "icons": {
     "16": "icons/icon-16.png",

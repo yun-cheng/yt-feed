@@ -391,6 +391,20 @@ SPEC: tuple[Spec, ...] = (
         status="/api/history/youtube-writeback/status",
     ),
     Spec(
+        key="youtube_likes_sync",
+        type="bool",
+        default=lambda: True,
+        scope="user",
+        label="Sync likes & dislikes with YouTube",
+        description=(
+            "With the Chrome extension installed and signed in to YouTube, likes "
+            "and dislikes you make in YT Feed sync back to YouTube, and videos "
+            "you like on YouTube stay in sync with your Liked list here."
+        ),
+        group="Library",
+        status="/api/likes/sync/status",
+    ),
+    Spec(
         key="playback_speeds",
         # A JSON list of numbers: the rates the player's speed menu offers, and
         # the ones the slower/faster keys step through. One list for both — a

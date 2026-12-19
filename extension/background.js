@@ -754,6 +754,9 @@ const HOME_EXTRA_PAGES = 5
 const HOME_MAX_VIDEOS = 150
 const HOME_DNR_RULE_ID = 9001
 const STATS_DNR_RULE_ID = 9002
+const LIKE_DNR_RULE_ID = 9003
+const LIKES_EXTRA_PAGES = 2
+const LIKES_MAX_VIDEOS = 200
 
 const HOME_SKIP_KEYS = new Set([
   'adSlotRenderer',
@@ -1139,7 +1142,7 @@ async function ensureYouTubeOriginRule() {
       { header: 'Referer', operation: 'set', value: 'https://www.youtube.com/' },
     ]
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [HOME_DNR_RULE_ID, STATS_DNR_RULE_ID],
+      removeRuleIds: [HOME_DNR_RULE_ID, STATS_DNR_RULE_ID, LIKE_DNR_RULE_ID],
       addRules: [
         {
           id: HOME_DNR_RULE_ID,
@@ -1157,6 +1160,16 @@ async function ensureYouTubeOriginRule() {
           action: { type: 'modifyHeaders', requestHeaders: headers },
           condition: {
             urlFilter: 'https://www.youtube.com/api/stats/*',
+            initiatorDomains: [chrome.runtime.id],
+            resourceTypes: ['xmlhttprequest'],
+          },
+        },
+        {
+          id: LIKE_DNR_RULE_ID,
+          priority: 1,
+          action: { type: 'modifyHeaders', requestHeaders: headers },
+          condition: {
+            urlFilter: 'https://www.youtube.com/youtubei/v1/like/*',
             initiatorDomains: [chrome.runtime.id],
             resourceTypes: ['xmlhttprequest'],
           },
@@ -1575,12 +1588,330 @@ async function flushYouTubeHistoryWriteback() {
   }
 }
 
+/* ── Two-way Likes & Dislikes sync with YouTube ────────────────────────────
+ *
+ * Pushes local like / dislike / clear changes to YouTube's first-party
+ * `youtubei/v1/like/{like,dislike,removelike}` endpoints using the signed-in
+ * Chrome session, and pulls YouTube's Liked videos playlist (`LL`) back into
+ * YT Feed.
+ */
+function findLikeEndpointParams(node, status, paramKey, d = 0) {
+  if (!node || typeof node !== 'object' || d > 40) return ''
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findLikeEndpointParams(child, status, paramKey, d + 1)
+      if (found) return found
+    }
+    return ''
+  }
+  const ep = node.likeEndpoint
+  if (ep && typeof ep === 'object' && ep.status === status) {
+    if (typeof ep[paramKey] === 'string' && ep[paramKey]) return ep[paramKey]
+    if (typeof ep.params === 'string' && ep.params) return ep.params
+  }
+  for (const k of Object.keys(node)) {
+    const found = findLikeEndpointParams(node[k], status, paramKey, d + 1)
+    if (found) return found
+  }
+  return ''
+}
+
+function buildInnertubeHeaders(tube, authHeader) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Origin': 'https://www.youtube.com',
+    'X-YouTube-Client-Name': '1',
+    'X-Goog-AuthUser': tube.sessionIndex || '0',
+  }
+  if (authHeader) headers.Authorization = authHeader
+  if (tube.clientVersion) headers['X-YouTube-Client-Version'] = tube.clientVersion
+  if (tube.visitorData) headers['X-Goog-Visitor-Id'] = tube.visitorData
+  if (tube.delegatedSessionId) headers['X-Goog-PageId'] = tube.delegatedSessionId
+  return headers
+}
+
+async function pushLikeToYouTube({ youtube_id, rating }) {
+  if (!VIDEO_ID_RE.test(youtube_id || '')) throw new Error('Invalid video id')
+  const spec = {
+    like: { path: 'like', status: 'LIKE', paramKey: 'likeParams' },
+    dislike: { path: 'dislike', status: 'DISLIKE', paramKey: 'dislikeParams' },
+    none: { path: 'removelike', status: 'INDIFFERENT', paramKey: 'removeLikeParams' },
+  }[rating]
+  if (!spec) throw new Error(`Unsupported rating: ${rating}`)
+
+  await ensureYouTubeOriginRule()
+  const pageRes = await fetch(`https://www.youtube.com/watch?v=${youtube_id}`, {
+    credentials: 'include',
+  })
+  if (!pageRes.ok) throw new Error(`YouTube watch page returned HTTP ${pageRes.status}`)
+  const html = await pageRes.text()
+  if (/"LOGGED_IN"\s*:\s*false/.test(html)) {
+    throw new Error('Sign in to YouTube in Chrome to sync likes.')
+  }
+
+  const tube = extractInnertube(html)
+  if (!tube) throw new Error('Could not read YouTube session config.')
+  const authHeader = await buildYouTubeAuthHeader()
+  if (!authHeader) throw new Error('Sign in to YouTube in Chrome to sync likes.')
+
+  const initial = extractJson(html, 'ytInitialData')
+  const params = initial ? findLikeEndpointParams(initial, spec.status, spec.paramKey) : ''
+  const payload = {
+    context: tube.context,
+    target: { videoId: youtube_id },
+  }
+  if (params) payload.params = params
+
+  const res = await fetch(`https://www.youtube.com/youtubei/v1/like/${spec.path}?key=${tube.key}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildInnertubeHeaders(tube, authHeader),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) throw new Error(`YouTube ${spec.path} failed (HTTP ${res.status})`)
+  return { ok: true }
+}
+
+function fromPlaylistVideoRenderer(r) {
+  const id = r?.videoId
+  if (!id || !VIDEO_ID_RE.test(id)) return null
+  const owner = r.shortBylineText?.runs?.[0]
+  const thumbs = r.thumbnail?.thumbnails || []
+  const secs = parseInt(r.lengthSeconds ?? '0', 10) || parseClockSeconds(ytText(r.lengthText))
+  return {
+    youtube_id: id,
+    title: ytText(r.title),
+    channel_id: owner?.navigationEndpoint?.browseEndpoint?.browseId || '',
+    channel_name: owner?.text || '',
+    channel_thumbnail: '',
+    thumbnail_url: thumbs.length ? thumbs[thumbs.length - 1].url : '',
+    duration_seconds: secs,
+    is_short: Boolean(r.navigationEndpoint?.reelWatchEndpoint),
+  }
+}
+
+function readPlaylistVideos(node, out = [], d = 0) {
+  if (!node || typeof node !== 'object' || d > 40) return out
+  if (Array.isArray(node)) {
+    for (const child of node) readPlaylistVideos(child, out, d + 1)
+    return out
+  }
+  if (node.playlistVideoRenderer) {
+    const v = fromPlaylistVideoRenderer(node.playlistVideoRenderer)
+    if (v) out.push(v)
+    return out
+  }
+  if (node.lockupViewModel) {
+    const v = fromHomeLockup(node.lockupViewModel)
+    if (v) out.push(v)
+    return out
+  }
+  for (const k of Object.keys(node)) {
+    readPlaylistVideos(node[k], out, d + 1)
+  }
+  return out
+}
+
+async function fetchYouTubeLikedVideos() {
+  await ensureYouTubeOriginRule()
+  const res = await fetch('https://www.youtube.com/playlist?list=LL', { credentials: 'include' })
+  if (!res.ok) throw new Error(`YouTube Liked videos returned HTTP ${res.status}`)
+  const html = await res.text()
+  if (/"LOGGED_IN"\s*:\s*false/.test(html)) {
+    throw new Error('Sign in to YouTube in Chrome to sync likes.')
+  }
+
+  const data = extractJson(html, 'ytInitialData')
+  if (!data) throw new Error('Could not read YouTube Liked videos data.')
+
+  const videos = readPlaylistVideos(data.contents || data)
+  const seen = new Set(videos.map((v) => v.youtube_id))
+  const tube = extractInnertube(html)
+  let token = findContinuation(data.contents || data)
+  const authHeader = token ? await buildYouTubeAuthHeader() : ''
+
+  for (let page = 0; page < LIKES_EXTRA_PAGES && token && tube && seen.size < LIKES_MAX_VIDEOS; page++) {
+    try {
+      const next = await fetch(`https://www.youtube.com/youtubei/v1/browse?key=${tube.key}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildInnertubeHeaders(tube, authHeader),
+        body: JSON.stringify({ context: tube.context, continuation: token }),
+      })
+      if (!next.ok) break
+      const blob = await next.json()
+      const root = blob.onResponseReceivedActions || blob.continuationContents || blob
+      const more = readPlaylistVideos(root)
+      if (!more.length) break
+      let addedAny = false
+      for (const v of more) {
+        if (seen.has(v.youtube_id)) continue
+        seen.add(v.youtube_id)
+        videos.push(v)
+        addedAny = true
+        if (seen.size >= LIKES_MAX_VIDEOS) break
+      }
+      if (!addedAny) break
+      token = findContinuation(root)
+    } catch {
+      break
+    }
+  }
+
+  const unique = []
+  const outSeen = new Set()
+  for (const v of videos) {
+    if (outSeen.has(v.youtube_id)) continue
+    outSeen.add(v.youtube_id)
+    unique.push(v)
+    if (unique.length >= LIKES_MAX_VIDEOS) break
+  }
+  return { videos: unique, complete: !token }
+}
+
+let likesWritebackInFlight = null
+
+async function flushYouTubeLikesWriteback() {
+  if (likesWritebackInFlight) return await likesWritebackInFlight
+  const run = (async () => {
+    const destinations = await reachableHomeDestinations()
+    if (!destinations.length) return
+    for (const dest of destinations) {
+      try {
+        const headers = dest.apiKey ? { Authorization: `Bearer ${dest.apiKey}` } : {}
+        const res = await fetch(`${dest.origin}/api/likes/writeback/pending`, {
+          headers,
+          signal: AbortSignal.timeout(2500),
+        })
+        if (!res.ok) continue
+        const body = await res.json().catch(() => null)
+        if (!body?.enabled || !Array.isArray(body.items) || !body.items.length) continue
+
+        const acks = []
+        for (const item of body.items.slice(0, 10)) {
+          try {
+            await pushLikeToYouTube(item)
+            acks.push({ youtube_id: item.youtube_id, rating: item.rating, ok: true })
+          } catch (err) {
+            acks.push({
+              youtube_id: item.youtube_id,
+              rating: item.rating,
+              ok: false,
+              error: String(err?.message || err),
+            })
+            if (/sign in/i.test(String(err?.message || err))) break
+          }
+        }
+        if (acks.length) {
+          await fetch(`${dest.origin}/api/likes/writeback/ack`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ items: acks }),
+          })
+        }
+      } catch { /* app closed or older build */ }
+    }
+  })()
+
+  likesWritebackInFlight = run
+  try {
+    await run
+  } finally {
+    if (likesWritebackInFlight === run) likesWritebackInFlight = null
+  }
+}
+
+let likesSyncInFlight = null
+
+async function syncYouTubeLikes({ targetOrigin = null, quiet = false } = {}) {
+  if (likesSyncInFlight) return await likesSyncInFlight
+  const run = (async () => {
+    await flushYouTubeLikesWriteback()
+    const destinations = await reachableHomeDestinations(targetOrigin)
+    if (!destinations.length) {
+      if (quiet) return { skipped: true }
+      throw new Error('YT Feed is not running.')
+    }
+
+    const { videos, complete } = await fetchYouTubeLikedVideos()
+    let lastData = null
+    for (const dest of destinations) {
+      try {
+        const headers = { 'Content-Type': 'application/json' }
+        if (dest.apiKey) headers.Authorization = `Bearer ${dest.apiKey}`
+        const res = await fetch(`${dest.origin}/api/likes/sync`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ videos, complete }),
+        })
+        if (res.ok) lastData = await res.json().catch(() => ({ ok: true }))
+      } catch { /* ignore individual destination failure */ }
+    }
+    return lastData || { ok: true, count: videos.length }
+  })()
+
+  likesSyncInFlight = run
+  try {
+    return await run
+  } finally {
+    if (likesSyncInFlight === run) likesSyncInFlight = null
+  }
+}
+
+async function checkPendingLikesSync() {
+  try {
+    const destinations = await reachableHomeDestinations()
+    if (!destinations.length) return
+    const pendingDests = (await Promise.all(destinations.map(async (dest) => {
+      try {
+        const headers = dest.apiKey ? { Authorization: `Bearer ${dest.apiKey}` } : {}
+        const res = await fetch(`${dest.origin}/api/likes/sync/pending`, {
+          headers,
+          signal: AbortSignal.timeout(2000),
+        })
+        if (!res.ok) return null
+        const status = await res.json()
+        return status?.enabled && status?.requested ? dest : null
+      } catch {
+        return null
+      }
+    }))).filter(Boolean)
+
+    if (!pendingDests.length) return
+    try {
+      await syncYouTubeLikes({ quiet: true })
+    } catch (err) {
+      const msg = String(err?.message || err)
+      await Promise.all(pendingDests.map(async (dest) => {
+        try {
+          const headers = { 'Content-Type': 'application/json' }
+          if (dest.apiKey) headers.Authorization = `Bearer ${dest.apiKey}`
+          await fetch(`${dest.origin}/api/likes/sync/error`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ error: msg }),
+          })
+        } catch { /* ignore */ }
+      }))
+    }
+  } catch { /* app closed or offline */ }
+}
+
+async function quietSyncLikes() {
+  try {
+    await syncYouTubeLikes({ quiet: true })
+  } catch { /* signed out or app closed */ }
+}
+
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm?.name === HOME_SYNC_ALARM) {
     void quietSyncHome()
+    void quietSyncLikes()
   } else if (alarm?.name === HOME_POLL_ALARM) {
     void checkPendingHomeRefresh()
     void flushYouTubeHistoryWriteback()
+    void flushYouTubeLikesWriteback()
+    void checkPendingLikesSync()
   }
 })
 
@@ -1619,12 +1950,14 @@ chrome.runtime?.onInstalled?.addListener(() => {
   ensureHomeAlarms()
   void quietSyncHome()
   void flushYouTubeHistoryWriteback()
+  void quietSyncLikes()
 })
 chrome.runtime?.onStartup?.addListener(() => {
   void initBadge()
   ensureHomeAlarms()
   void quietSyncHome()
   void flushYouTubeHistoryWriteback()
+  void quietSyncLikes()
 })
 void initBadge()
 ensureHomeAlarms()
@@ -1633,6 +1966,7 @@ const HANDLERS = {
   'save-watch-later': (msg) => saveWatchLater(msg.videoId),
   'import-playlist': (msg) => importPlaylist(msg),
   'sync-youtube-home': (msg) => syncYouTubeHome({ targetOrigin: msg.origin || null }),
+  'sync-youtube-likes': (msg) => syncYouTubeLikes({ targetOrigin: msg.origin || null }),
   // `force` skips the TTL — the caller knows something the timer doesn't, e.g.
   // the tab was just switched back to from the app.
   'saved-ids': async (msg) => ({ ids: await savedIds(msg.force) }),

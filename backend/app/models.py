@@ -838,6 +838,36 @@ class YouTubeHomeItem(Base):
     synced_at = Column(DateTime, default=datetime.utcnow)
 
 
+class VideoRating(Base):
+    """A user's like or dislike on a video, synced two-way with YouTube.
+
+    `rating` is `"like"`, `"dislike"`, or `"none"`. Keeping `"none"` rows after
+    clearing a previously synced rating lets the writeback queue send
+    `removelike` to YouTube without losing track of what changed locally.
+    `synced_rating` records the last state confirmed on YouTube; whenever
+    `rating != (synced_rating or "")`, the row is pending writeback.
+    """
+    __tablename__ = "video_ratings"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    youtube_id = Column(String, primary_key=True)
+    rating = Column(String, nullable=False, default="like", index=True)  # like | dislike | none
+    title = Column(String, nullable=False, default="")
+    channel_id = Column(String, default="")
+    channel_name = Column(String, default="")
+    channel_thumbnail = Column(String, default="")
+    thumbnail_url = Column(String, default="")
+    duration_seconds = Column(Integer, default=0)
+    published_at = Column(String, default="")  # ISO string
+    view_count = Column(BigInteger, default=0)
+    like_count = Column(BigInteger, default=0)
+    is_short = Column(Boolean, nullable=False, default=False, server_default="0")
+    score = Column(Float, default=0.0)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    synced_rating = Column(String, nullable=True)  # like | dislike | none | None
+    synced_at = Column(DateTime, nullable=True)
+
+
 class Video(Base):
     __tablename__ = "videos"
 

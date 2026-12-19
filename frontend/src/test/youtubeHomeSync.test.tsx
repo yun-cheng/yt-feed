@@ -281,14 +281,30 @@ describe('extension YouTube Home sync', () => {
     expect(reply.ok).toBe(true)
     expect(reply.count).toBe(4)
     expect(updateSessionRules).toHaveBeenCalledWith(expect.objectContaining({
-      removeRuleIds: [9001],
-      addRules: [expect.objectContaining({
-        id: 9001,
-        condition: expect.objectContaining({
-          urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
-          initiatorDomains: ['test-ext-id'],
+      removeRuleIds: expect.arrayContaining([9001, 9002, 9003]),
+      addRules: expect.arrayContaining([
+        expect.objectContaining({
+          id: 9001,
+          condition: expect.objectContaining({
+            urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
+            initiatorDomains: ['test-ext-id'],
+          }),
         }),
-      })],
+        expect.objectContaining({
+          id: 9002,
+          condition: expect.objectContaining({
+            urlFilter: 'https://www.youtube.com/api/stats/*',
+            initiatorDomains: ['test-ext-id'],
+          }),
+        }),
+        expect.objectContaining({
+          id: 9003,
+          condition: expect.objectContaining({
+            urlFilter: 'https://www.youtube.com/youtubei/v1/like/*',
+            initiatorDomains: ['test-ext-id'],
+          }),
+        }),
+      ]),
     }))
     expect(browseHeaders).toHaveLength(1)
     expect(browseHeaders[0].get('Authorization')).toMatch(/^SAPISIDHASH \d+_[0-9a-f]{40}$/)

@@ -25,30 +25,57 @@ document.documentElement.dataset.ytfeedHomeSync = '1'
 window.addEventListener('message', async (event) => {
   if (event.source !== window) return
   const data = event.data
-  if (!data || data.type !== 'ytfeed-sync-home-request') return
-  const requestId = data.requestId
-  try {
-    const reply = await chrome.runtime.sendMessage({
-      type: 'sync-youtube-home',
-      origin: location.origin,
-    })
-    window.postMessage({
-      type: 'ytfeed-sync-home-response',
-      requestId,
-      ok: Boolean(reply?.ok),
-      count: reply?.count ?? 0,
-      synced_at: reply?.synced_at ?? null,
-      error: reply?.error || null,
-    }, location.origin)
-  } catch (err) {
-    window.postMessage({
-      type: 'ytfeed-sync-home-response',
-      requestId,
-      ok: false,
-      count: 0,
-      synced_at: null,
-      error: String(err?.message || err),
-    }, location.origin)
+  if (!data) return
+  if (data.type === 'ytfeed-sync-home-request') {
+    const requestId = data.requestId
+    try {
+      const reply = await chrome.runtime.sendMessage({
+        type: 'sync-youtube-home',
+        origin: location.origin,
+      })
+      window.postMessage({
+        type: 'ytfeed-sync-home-response',
+        requestId,
+        ok: Boolean(reply?.ok),
+        count: reply?.count ?? 0,
+        synced_at: reply?.synced_at ?? null,
+        error: reply?.error || null,
+      }, location.origin)
+    } catch (err) {
+      window.postMessage({
+        type: 'ytfeed-sync-home-response',
+        requestId,
+        ok: false,
+        count: 0,
+        synced_at: null,
+        error: String(err?.message || err),
+      }, location.origin)
+    }
+  } else if (data.type === 'ytfeed-sync-likes-request') {
+    const requestId = data.requestId
+    try {
+      const reply = await chrome.runtime.sendMessage({
+        type: 'sync-youtube-likes',
+        origin: location.origin,
+      })
+      window.postMessage({
+        type: 'ytfeed-sync-likes-response',
+        requestId,
+        ok: Boolean(reply?.ok),
+        count: reply?.count ?? 0,
+        synced_at: reply?.synced_at ?? null,
+        error: reply?.error || null,
+      }, location.origin)
+    } catch (err) {
+      window.postMessage({
+        type: 'ytfeed-sync-likes-response',
+        requestId,
+        ok: false,
+        count: 0,
+        synced_at: null,
+        error: String(err?.message || err),
+      }, location.origin)
+    }
   }
 })
 
