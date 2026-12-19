@@ -10,9 +10,9 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { useVolume, setAudioVolume, VOLUME_STEP } from '../hooks/audioStore'
+import { useVolume, setAudioVolume, useBalancedVolume, setBalancedVolume, VOLUME_STEP } from '../hooks/audioStore'
 import { useFocusMode, setFocusMode } from '../hooks/focusMode'
-import { useBoost, useRemoteBoost, boostSupported, MAX_BOOST, BOOST_STEP } from '../hooks/audioBoost'
+import { useBoost, useRemoteBoost, boostSupported, MAX_BOOST } from '../hooks/audioBoost'
 import { formatTime } from '../lib/time'
 import { storyboardFrame, scaleToWidth } from '../lib/storyboard'
 import type { StoryboardInfo } from '../lib/storyboard'
@@ -52,110 +52,33 @@ import { BadgeWhen, MenuColumn, SkipColumn, SkipLabel, SpeedStepper } from './Sp
 export const BAR_BUTTON =
   'flex h-10 w-12 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10'
 
-// The volume popup: the volume slider, and beside it the per-video boost, as
-// two columns over the mute button. Popped up rather than unrolled sideways: a
-// slider that opens in the row pushes every button after it along, and they
-// move out from under the pointer on the way to them.
-//
-// Hidden only where there's a pointer to open it with (`hoverable`, see
-// index.css); everywhere else the same sliders sit in the row, horizontal and
-// always open — a slider you can only reach by hovering is one a phone can't
-// reach at all. Open while the group is hovered, while something in it has
-// keyboard focus (Tab from the button lands on the sliders), and while a slider
-// is held, so a drag that strays off it doesn't drop it. `invisible` rather
-// than only transparent, so a hidden slider takes no clicks and no Tab.
-// Left-aligned with the button (`left-0`), so the volume column, the button's
-// own width, stands straight above it with the boost column to its right; and
-// flush against the button's top, so the pointer never crosses a gap on the
-// way up. The reveal is written out whole because Tailwind reads the source for
-// literal class names and would generate nothing for one assembled at runtime.
-const SLIDER_POPUP =
-  'flex items-center hoverable:absolute hoverable:bottom-full hoverable:left-0 hoverable:z-10 ' +
-  'hoverable:invisible hoverable:opacity-0 transition-opacity duration-150 ' +
-  'hoverable:group-hover/slider:visible hoverable:group-hover/slider:opacity-100 ' +
-  'hoverable:group-has-[:focus-visible]/slider:visible hoverable:group-has-[:focus-visible]/slider:opacity-100 ' +
-  'hoverable:group-has-[:active]/slider:visible hoverable:group-has-[:active]/slider:opacity-100'
+/** Unified horizontal volume + boost scale:
+ *  - 0..100: normal global volume (0%..100%, step 5)
+ *  - 105..150: per-video boost past 100% (125%..350%, +25% per 5 slider units)
+ *  Giving 0..100% two-thirds of the track keeps everyday volume control precise
+ *  while letting you drag or scroll smoothly into boost on the same bar. */
+export const UNIFIED_MAX = 150
 
-// The panel the columns sit on, where it's a popup.
-const SLIDER_PANEL =
-  'flex items-center gap-3 hoverable:items-stretch hoverable:gap-0 hoverable:rounded-lg hoverable:bg-shade-28/90 hoverable:shadow-lg hoverable:ring-1 hoverable:ring-white/10'
-
-// What sits at the head of a column: the value it's set to.
-const SLIDER_HEAD = 'h-4 text-xs font-medium leading-4 tabular-nums text-white'
-
-// The thumb's diameter, as `.popup-slider` in index.css draws it. Its centre
-// travels from half a thumb in at one end to half a thumb in at the other, and
-// the track, fill and ticks drawn behind the input have to land on it.
-const THUMB = 14
-
-/** One column of the volume popup: `head` (its value) at the top, then the
- *  slider, with a tick at each of `ticks` — a longer one at each multiple of
- *  `majorEvery`, the way a ruler marks its tens. Without a pointer it's the head
- *  and a plain horizontal slider, side by side in the row.
- *
- *  Where it pops up, the input is the whole column and transparent — anywhere
- *  in it takes a click — and what you see is drawn behind it. */
-function SliderColumn({ value, min, max, step, ticks, majorEvery, head, onChange, label, title }: {
-  value: number
-  min: number
-  max: number
-  step: number
-  ticks: number[]
-  majorEvery: number
-  head: ReactNode
-  onChange: (value: number) => void
-  label: string
-  title: string
-}) {
-  const at = (v: number) => `calc(${THUMB / 2}px + (100% - ${THUMB}px) * ${(v - min) / (max - min)})`
-  return (
-    <div className="flex items-center gap-1.5 hoverable:w-12 hoverable:flex-col hoverable:gap-1 hoverable:pt-2 hoverable:pb-1.5">
-      {head}
-      <div className="relative flex items-center hoverable:h-28 hoverable:w-full">
-        <div aria-hidden className="pointer-events-none absolute inset-0 hidden hoverable:block">
-          {ticks.map((v) => (
-            <div
-              key={v}
-              className={`absolute left-1/2 h-px -translate-x-1/2 bg-white/40 ${(v - min) % majorEvery === 0 ? 'w-5' : 'w-2.5'}`}
-              style={{ bottom: at(v) }}
-            />
-          ))}
-          <div
-            className="absolute left-1/2 w-1 -translate-x-1/2 rounded-full bg-white/30"
-            style={{ top: THUMB / 2, bottom: THUMB / 2 }}
-          />
-          <div
-            className="absolute left-1/2 w-1 -translate-x-1/2 rounded-full bg-white"
-            style={{ bottom: THUMB / 2, height: `calc((100% - ${THUMB}px) * ${(value - min) / (max - min)})` }}
-          />
-        </div>
-        <input
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onChange={(e) => onChange(Number(e.target.value))}
-          title={title}
-          aria-label={label}
-          className="popup-slider relative h-1 w-16 cursor-pointer accent-white"
-        />
-      </div>
-    </div>
-  )
+export function unifiedToAudio(u: number): { volume: number; boost: number } {
+  const clamped = Math.max(0, Math.min(UNIFIED_MAX, u))
+  if (clamped <= 100) return { volume: clamped, boost: 1 }
+  const boost = Math.round((1 + (clamped - 100) * 0.05) * 100) / 100
+  return { volume: 100, boost: Math.min(MAX_BOOST, boost) }
 }
 
-/** The boost as you count it: steps above normal (+0, +1, +2 …) rather than
- *  the multiplier, whose halves (1.5×, 2.5×) read as more precision than a
- *  "louder, by this much" control has. The multiplier stays in the tooltip. */
-export function boostLabel(boost: number): string {
-  return `+${Math.round((boost - 1) / BOOST_STEP)}`
+export function audioToUnified(volume: number, muted: boolean, boost: number, canBoost: boolean): number {
+  if (muted || volume <= 0) return 0
+  if (canBoost && boost > 1) {
+    return Math.min(UNIFIED_MAX, 100 + Math.round((boost - 1) / 0.05))
+  }
+  return Math.max(0, Math.min(100, volume))
 }
 
-// Every 10%, long at every 20%.
-const VOLUME_TICKS = Array.from({ length: 11 }, (_, i) => i * 10)
-// Every half, long at each whole multiple — 1× (none) at the bottom.
-const BOOST_TICKS = Array.from({ length: (MAX_BOOST - 1) * 2 + 1 }, (_, i) => 1 + i / 2)
+export function volumeDisplayPercent(volume: number, muted: boolean, boost: number, canBoost: boolean): number {
+  if (muted || volume <= 0) return 0
+  if (canBoost && boost > 1) return Math.round(boost * 100)
+  return volume
+}
 
 // The scrub popup's size. Both sources render into it: the local <video>, and a
 // storyboard frame scaled to match (see `sbFrame` below).
@@ -361,20 +284,15 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // The slider reads and writes the SHARED volume (the same store the previews
   // and the embed use), so a level set here follows you to the next video.
   const volume = useVolume()
-  // The other half of the pair: a gain for THIS video only, above what the
-  // shared slider can reach. Only where the audio is ours to route — a file we
-  // serve, never the cross-origin embed (see audioBoost).
-  // A stable stand-in over the embed, where there's no element to route: a
-  // fresh object each render would re-run the hook's effects forever.
+  const balanced = useBalancedVolume()
+  // Per-video boost past 100% + real-time Balanced Volume loudness leveling.
   const noElement = useRef<HTMLVideoElement | null>(null)
   const noHost = useRef<HTMLElement | null>(null)
-  const local = useBoost(videoRef ?? noElement, src)
-  // Over the embed the gain is applied inside the iframe by the companion
-  // extension, which answers a ping — so there the control appears only when
-  // something is actually listening.
-  const remote = useRemoteBoost(embedHost ?? noHost, src)
+  const local = useBoost(videoRef ?? noElement, src, Boolean(videoRef && balanced))
+  const remote = useRemoteBoost(embedHost ?? noHost, src, Boolean(!videoRef && balanced))
   const { boost, setBoost } = videoRef ? local : remote
   const canBoost = videoRef ? boostSupported() : remote.available
+  const volGroupRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const scrubRef = useRef<HTMLVideoElement>(null)
   const draggingRef = useRef(false)
@@ -552,6 +470,37 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // beneath, the way it does on any player. The controls' padding counts as
   // controls: a press on the strip under the buttons used to fall through to
   // the video and play or pause it.
+  const unifiedMax = canBoost ? UNIFIED_MAX : 100
+  const unifiedValue = audioToUnified(volume, muted, boost, canBoost)
+  const displayPct = volumeDisplayPercent(volume, muted, boost, canBoost)
+  const isBoosted = canBoost && !muted && volume > 0 && boost > 1
+
+  const applyUnified = (u: number) => {
+    const capped = Math.max(0, Math.min(unifiedMax, u))
+    const next = unifiedToAudio(capped)
+    if (next.volume > 0) api()?.unMute()
+    setAudioVolume(next.volume)
+    if (canBoost) setBoost(next.boost)
+  }
+
+  // Non-passive wheel listener on the volume cluster so scrolling over the
+  // mute icon, slider, or percentage steps volume smoothly without scrolling the page.
+  const wheelStateRef = useRef({ unifiedValue, unifiedMax, applyUnified })
+  wheelStateRef.current = { unifiedValue, unifiedMax, applyUnified }
+  useEffect(() => {
+    const el = volGroupRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return
+      e.preventDefault()
+      const { unifiedValue: cur, unifiedMax: max, applyUnified: apply } = wheelStateRef.current
+      const step = e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP
+      apply(Math.max(0, Math.min(max, cur + step)))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
   const takesPointer = show ? 'pointer-events-auto' : ''
   return (
     // A container, so what the page puts in the row can drop out when the
@@ -696,7 +645,12 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
               first: volume is how loud you like things; boost is how quiet this
               particular video was mixed, and it goes with the video rather than
               with you. */}
-          <div className="group/slider relative flex items-center">
+          {/* Unified volume + boost + Balanced Volume: hovering reveals a single
+              vertical column directly above the mute button (0–100% white on the
+              bottom two-thirds, 100% notch, amber 125–350% boost on top, Balanced
+              Volume toggle at the bottom closest to the cursor), while mouse wheel
+              adjusts anywhere over the cluster. */}
+          <div ref={volGroupRef} className="group/vol relative flex items-center" data-testid="volume-group">
             <button
               onClick={() => { const p = api(); if (!p) return; if (p.isMuted()) p.unMute(); else p.mute() }}
               className={BAR_BUTTON}
@@ -708,75 +662,108 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
                   : <path d="M3 9v6h4l5 5V4L7 9H3zm11.5 3a4 4 0 0 0-2.2-3.6v7.2A4 4 0 0 0 14.5 12z" />}
               </svg>
             </button>
-            <div className={SLIDER_POPUP}>
-              <div className={SLIDER_PANEL}>
-                <SliderColumn
-                  value={muted ? 0 : volume}
-                  min={0}
-                  max={100}
-                  step={VOLUME_STEP}
-                  ticks={VOLUME_TICKS}
-                  majorEvery={20}
-                  head={<span className={SLIDER_HEAD}>{muted ? 0 : volume}%</span>}
-                  onChange={(next) => {
-                    // Dragging off zero unmutes, like YouTube — otherwise the slider
-                    // would move with no sound and look broken.
-                    if (next > 0) api()?.unMute()
-                    setAudioVolume(next)
-                  }}
-                  title={t('Volume ({up}/{down})', { up: shortcutLabel('volumeUp'), down: shortcutLabel('volumeDown') })}
-                  label={t('Volume')}
-                />
-                {canBoost && (
-                  <SliderColumn
-                    value={boost}
-                    min={1}
-                    max={MAX_BOOST}
-                    step={BOOST_STEP}
-                    ticks={BOOST_TICKS}
-                    majorEvery={1}
-                    head={
-                      /* Its value doubles as the quick switch: off, or 2×. */
-                      <button
-                        onClick={() => setBoost(boost > 1 ? 1 : 2)}
-                        className={`${SLIDER_HEAD} rounded px-1 hover:bg-white/10`}
-                        title={boost > 1
-                          ? t('Boosting this video {n}× — click for normal', { n: boost })
-                          : t('Boost just this video, past 100%')}
-                        aria-pressed={boost > 1}
-                        aria-label={t('Boost this video’s volume')}
-                        data-testid="boost-button"
-                      >
-                        {boostLabel(boost)}
-                      </button>
-                    }
-                    onChange={setBoost}
-                    title={t('Volume boost, this video only')}
-                    label={t('Volume boost')}
+            <div
+              className="flex items-center hoverable:invisible hoverable:absolute hoverable:bottom-full hoverable:left-0 hoverable:z-10 hoverable:pb-1 hoverable:opacity-0 transition-opacity duration-150 hoverable:group-hover/vol:visible hoverable:group-hover/vol:opacity-100 hoverable:group-has-[:focus-visible]/vol:visible hoverable:group-has-[:focus-visible]/vol:opacity-100 hoverable:group-has-[:active]/vol:visible hoverable:group-has-[:active]/vol:opacity-100"
+            >
+              <div className="flex items-center gap-2 hoverable:w-12 hoverable:flex-col hoverable:gap-1.5 hoverable:rounded-xl hoverable:bg-shade-28/95 hoverable:pb-1.5 hoverable:pt-2 hoverable:shadow-2xl hoverable:ring-1 hoverable:ring-white/10 hoverable:backdrop-blur-md">
+                <span className={`hidden text-[11px] font-semibold leading-none tabular-nums hoverable:inline ${isBoosted ? 'text-amber-300' : 'text-white'}`}>
+                  {displayPct}%
+                </span>
+                {/* Slider track: horizontal on touch, vertical bottom-to-top in the hover popup. */}
+                <div className="relative flex h-6 w-24 shrink-0 items-center hoverable:h-32 hoverable:w-full hoverable:justify-center">
+                  {/* Horizontal track (touch only) */}
+                  <div aria-hidden className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-white/30 hoverable:hidden" />
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute left-0 h-1 rounded-full bg-white hoverable:hidden"
+                    style={{ width: `${(Math.min(unifiedValue, 100) / unifiedMax) * 100}%` }}
                   />
+                  {canBoost && unifiedValue > 100 && (
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute h-1 rounded-r-full bg-amber-400 hoverable:hidden"
+                      style={{
+                        left: `${(100 / unifiedMax) * 100}%`,
+                        width: `${((unifiedValue - 100) / unifiedMax) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {/* Vertical track (hover popup) */}
+                  <div aria-hidden className="pointer-events-none absolute inset-0 hidden hoverable:block">
+                    <div className="absolute left-1/2 w-1 -translate-x-1/2 rounded-full bg-white/30" style={{ top: 6, bottom: 6 }} />
+                    <div
+                      className="absolute left-1/2 w-1 -translate-x-1/2 rounded-full bg-white"
+                      style={{
+                        bottom: 6,
+                        height: `calc((100% - 12px) * ${Math.min(unifiedValue, 100) / unifiedMax})`,
+                      }}
+                    />
+                    {canBoost && (
+                      <>
+                        {unifiedValue > 100 && (
+                          <div
+                            className="absolute left-1/2 w-1 -translate-x-1/2 rounded-t-full bg-amber-400"
+                            style={{
+                              bottom: `calc(6px + (100% - 12px) * ${100 / unifiedMax})`,
+                              height: `calc((100% - 12px) * ${(unifiedValue - 100) / unifiedMax})`,
+                            }}
+                          />
+                        )}
+                        <div
+                          className="absolute left-1/2 h-0.5 w-3.5 -translate-x-1/2 rounded-full bg-white/75"
+                          style={{ bottom: `calc(6px + (100% - 12px) * ${100 / unifiedMax})` }}
+                        />
+                      </>
+                    )}
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={unifiedMax}
+                    step={VOLUME_STEP}
+                    value={unifiedValue}
+                    onChange={(e) => applyUnified(Number(e.target.value))}
+                    title={t('Volume ({up}/{down})', { up: shortcutLabel('volumeUp'), down: shortcutLabel('volumeDown') })}
+                    aria-label={t('Volume')}
+                    className="volume-slider relative h-full w-full cursor-pointer"
+                  />
+                </div>
+                {canBoost && (
+                  <div className="hoverable:flex hoverable:w-full hoverable:justify-center hoverable:border-t hoverable:border-white/10 hoverable:pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setBalancedVolume(!balanced)}
+                      aria-pressed={balanced}
+                      aria-label={t('Balanced volume')}
+                      title={balanced
+                        ? t('Balanced volume: on — auto-levels quiet and loud videos')
+                        : t('Balanced volume: off — auto-level quiet and loud videos')}
+                      data-testid="balanced-volume-button"
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors ${
+                        balanced
+                          ? 'bg-tint-3ea6ff/20 text-tint-3ea6ff ring-1 ring-tint-3ea6ff/40 hover:bg-tint-3ea6ff/30'
+                          : 'text-white/70 hover:bg-white/15 hover:text-white'
+                      }`}
+                    >
+                      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" aria-hidden>
+                        <path d="M4 10v4M8 6v12M12 9v6M16 5v14M20 10v4" />
+                      </svg>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
-            {/* The levels, in the row. Where the sliders sit in the row too, their
-                heads already say this, so these are for where they pop up. The
-                volume always: the level is worth knowing without having to go
-                looking for it, and in whole steps of 5 (see VOLUME_STEP) it's a
-                number that stays still. The boost only while it's doing
-                something: at 1× it would be a number that never moves. */}
             <span
               data-testid="volume-readout"
-              className="-ml-2 mr-1 hidden min-w-[2.1rem] text-left text-xs tabular-nums text-white/90 hoverable:inline"
+              className={`-ml-1.5 mr-1 inline-flex min-w-[2.25rem] items-center gap-1 text-left text-xs font-medium tabular-nums transition-colors ${
+                isBoosted ? 'text-amber-300' : 'text-white/90'
+              }`}
             >
-              {muted ? 0 : volume}%
+              {displayPct}%
+              {canBoost && balanced && (
+                <span className="h-1.5 w-1.5 rounded-full bg-tint-3ea6ff" title={t('Balanced volume')} aria-hidden />
+              )}
             </span>
-            {canBoost && boost > 1 && (
-              <span
-                data-testid="boost-readout"
-                className="mr-1 hidden text-xs tabular-nums text-white/90 hoverable:inline"
-              >
-                {boostLabel(boost)}
-              </span>
-            )}
           </div>
           {/* Playback speed. A menu rather than a click-through cycle: eight rates
               are too many to step past one at a time, and the label has to say

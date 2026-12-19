@@ -1,47 +1,108 @@
 /**
- * Volume boost INSIDE the embedded player.
+ * Volume boost & Balanced Volume (real-time loudness leveling) INSIDE the
+ * embedded YouTube player.
  *
- * The app can amplify a video it serves itself: put a WebAudio gain node
- * between the <video> and the speakers. It cannot do that to an embed — the
- * player's <video> lives in this frame, on youtube.com, and the page holding the
- * iframe may not touch it. YouTube's own IFrame API stops at 100% volume, which
- * is the file's own loudness and no more.
- *
- * This script is the one place both halves meet: it runs in the embed frame,
- * where the element IS reachable, and takes a boost level from the app over
- * postMessage. Same trust boundary embed.css already crosses; nothing but a
- * number crosses it.
+ * The app can process audio for a video it serves itself, but an embedded
+ * YouTube player's <video> lives in this cross-origin iframe. This script runs
+ * inside the embed frame and accepts boost & balanced-volume commands from the
+ * app over postMessage.
  *
  * Protocol (both directions carry `__ytFeed: 'boost'`):
- *   app → here    {op: 'ping'}              is anyone listening?
- *                 {op: 'set', value: 1..6}  amplify by this much
- *   here → app    {op: 'ready'}             yes, and this browser can do it
- *                 {op: 'result', ok, value} what actually happened
- *
- * The app asks first and only shows its control once this answers, so a browser
- * without WebAudio — or a page where the extension isn't loaded — simply has no
- * boost button rather than a dead one.
+ *   app → here    {op: 'ping'}                       is anyone listening?
+ *                 {op: 'set', value: 1..6, balanced?} amplify by this much
+ *                 {op: 'balanced', enabled: boolean} toggle real-time loudness leveling
+ *   here → app    {op: 'ready'}                      yes, and this browser can do it
+ *                 {op: 'result', ok, value, balanced} what actually happened
  */
 (() => {
-  // Only the app talks to us, and only from where the app can run. This mirrors
-  // the extension's own host_permissions: a page on any other origin gets no
-  // reply and no gain, whatever it sends.
   const APP_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
-  // Matches MAX_BOOST on the app side; the frame doesn't take its word for it.
   const MAX = 6
 
+  // Real-time loudness leveling parameters (mirrors frontend/src/hooks/audioBoost.ts).
+  const TARGET_RMS = 0.11       // ~-19 dBFS comfortable speech/video target
+  const NOISE_GATE = 0.008      // ~-42 dBFS: pauses & room tone stay quiet
+  const MIN_AUTO_GAIN = 0.4     // gently tame loud shouts/intros (-8 dB)
+  const MAX_AUTO_GAIN = 3.0     // gently lift quiet vlogs/podcasts (+9.5 dB)
+  const DUCK_ALPHA = 0.25       // fast reaction when loudness spikes
+  const LIFT_ALPHA = 0.06       // smooth, pump-free lift on quiet dialogue
+  const RELAX_ALPHA = 0.02      // slow drift toward 1× during silence
+  const TICK_MS = 100
+
   const Ctx = window.AudioContext || window.webkitAudioContext
-  let graph = null  // { ctx, gain } once built; built at most once per frame
+  let graph = null  // { ctx, el, analyser, samples, autoGain, manualGain, compressor }
+  let wantBoost = 1
+  let wantBalanced = false
+  let currentAuto = 1
+  let levelTimer = null
+  let pendingRetry = false
 
   const reply = (origin, msg) => window.parent.postMessage({ __ytFeed: 'boost', ...msg }, origin)
 
-  /** Route this frame's player through a gain node, once.
-   *
-   *  The context is STARTED BEFORE the audio is routed through it, deliberately:
-   *  `createMediaElementSource` is a one-way door, and a context that stays
-   *  suspended (autoplay policy — the click that asked for this happened in the
-   *  app's frame, not in ours) would mean silence rather than a missing boost.
-   *  If it won't run, we say so and leave the player exactly as it was. */
+  function setSmooth(param, ctx, val) {
+    if (typeof param.setTargetAtTime === 'function') {
+      param.setTargetAtTime(val, ctx.currentTime, 0.08)
+    } else {
+      param.value = val
+    }
+  }
+
+  function configureCompressor(compressor, balanced) {
+    if (balanced) {
+      // Gentle leveling compression for steady dialogue and tamed peaks.
+      compressor.threshold.value = -14
+      compressor.knee.value = 12
+      compressor.ratio.value = 4
+      compressor.attack.value = 0.005
+      compressor.release.value = 0.2
+    } else {
+      // Transparent peak limiter so manual boost past 100% avoids clipping.
+      compressor.threshold.value = -6
+      compressor.knee.value = 6
+      compressor.ratio.value = 12
+      compressor.attack.value = 0.003
+      compressor.release.value = 0.25
+    }
+  }
+
+  function stopLeveler() {
+    if (levelTimer !== null) {
+      window.clearInterval(levelTimer)
+      levelTimer = null
+    }
+    currentAuto = 1
+    if (graph) setSmooth(graph.autoGain.gain, graph.ctx, 1)
+  }
+
+  function startLeveler() {
+    if (!graph || levelTimer !== null) return
+    levelTimer = window.setInterval(() => {
+      if (!graph || !wantBalanced) return
+      if (graph.el.paused || graph.el.ended || graph.el.muted) return
+      if (graph.ctx.state !== 'running') return
+      const vol = graph.el.volume
+      if (vol < 0.01) return
+      graph.analyser.getFloatTimeDomainData(graph.samples)
+      let sum = 0
+      for (let i = 0; i < graph.samples.length; i++) {
+        const s = graph.samples[i]
+        sum += s * s
+      }
+      // MediaElementAudioSourceNode outputs audio already scaled by el.volume;
+      // divide it back out so Balanced Volume levels the video's true loudness
+      // without ever fighting your volume slider.
+      const rawRms = Math.sqrt(sum / graph.samples.length) / vol
+      if (rawRms < NOISE_GATE) {
+        currentAuto += (1 - currentAuto) * RELAX_ALPHA
+      } else {
+        const desired = Math.max(MIN_AUTO_GAIN, Math.min(MAX_AUTO_GAIN, TARGET_RMS / rawRms))
+        const alpha = desired < currentAuto ? DUCK_ALPHA : LIFT_ALPHA
+        currentAuto += (desired - currentAuto) * alpha
+      }
+      setSmooth(graph.autoGain.gain, graph.ctx, currentAuto)
+    }, TICK_MS)
+  }
+
+  /** Route this frame's player through the WebAudio graph, once. */
   async function build() {
     const el = document.querySelector('video')
     if (!el || !Ctx) return null
@@ -55,19 +116,47 @@
       void ctx.close().catch(() => {})
       return null
     }
-    const gain = ctx.createGain()
-    // A limiter after the gain. Multiplying a track that already peaks near full
-    // scale only clips it, so past about 4× plain gain buys distortion rather
-    // than volume; holding the peaks down is what makes the rest of the range
-    // worth having.
-    const cap = ctx.createDynamicsCompressor()
-    cap.threshold.value = -6
-    cap.knee.value = 6
-    cap.ratio.value = 12
-    cap.attack.value = 0.003
-    cap.release.value = 0.25
-    ctx.createMediaElementSource(el).connect(gain).connect(cap).connect(ctx.destination)
-    return { ctx, gain }
+    const source = ctx.createMediaElementSource(el)
+    const analyser = ctx.createAnalyser()
+    analyser.fftSize = 1024
+    const samples = new Float32Array(analyser.fftSize)
+    const autoGain = ctx.createGain()
+    const manualGain = ctx.createGain()
+    const compressor = ctx.createDynamicsCompressor()
+    configureCompressor(compressor, wantBalanced)
+    source.connect(analyser)
+    source.connect(autoGain).connect(manualGain).connect(compressor).connect(ctx.destination)
+    el.addEventListener('play', () => { void ctx.resume().catch(() => {}) })
+    return { ctx, el, analyser, samples, autoGain, manualGain, compressor }
+  }
+
+  function applyState() {
+    if (!graph) return
+    void graph.ctx.resume().catch(() => {})
+    graph.manualGain.gain.value = wantBoost
+    configureCompressor(graph.compressor, wantBalanced)
+    if (wantBalanced) startLeveler()
+    else stopLeveler()
+  }
+
+  function scheduleRetry() {
+    if (pendingRetry) return
+    pendingRetry = true
+    const retry = async () => {
+      if (graph || (!wantBalanced && wantBoost <= 1)) {
+        pendingRetry = false
+        return
+      }
+      graph = await build()
+      if (graph) {
+        pendingRetry = false
+        applyState()
+      }
+    }
+    const el = document.querySelector('video')
+    if (el) el.addEventListener('play', () => { void retry() }, { once: true })
+    window.addEventListener('pointerdown', () => { void retry() }, { once: true, capture: true })
+    window.addEventListener('keydown', () => { void retry() }, { once: true, capture: true })
   }
 
   window.addEventListener('message', async (e) => {
@@ -79,21 +168,43 @@
       if (Ctx) reply(e.origin, { op: 'ready' })
       return
     }
+
+    if (d.op === 'balanced') {
+      wantBalanced = Boolean(d.enabled)
+      if (!graph) {
+        if (!wantBalanced && wantBoost <= 1) {
+          reply(e.origin, { op: 'result', ok: true, value: wantBoost, balanced: false })
+          return
+        }
+        graph = await build()
+        if (!graph) {
+          // Autoplay policy may block AudioContext until playback starts; retry on play.
+          scheduleRetry()
+          reply(e.origin, { op: 'result', ok: true, value: wantBoost, balanced: wantBalanced })
+          return
+        }
+      }
+      applyState()
+      reply(e.origin, { op: 'result', ok: true, value: wantBoost, balanced: wantBalanced })
+      return
+    }
+
     if (d.op !== 'set') return
 
-    const value = Math.max(1, Math.min(MAX, Number(d.value) || 1))
+    wantBoost = Math.max(1, Math.min(MAX, Number(d.value) || 1))
+    if (typeof d.balanced === 'boolean') wantBalanced = d.balanced
     if (!graph) {
-      // 1× is what the player already does; there's no reason to take its audio
-      // over just to leave it alone.
-      if (value === 1) { reply(e.origin, { op: 'result', ok: true, value: 1 }); return }
+      if (wantBoost === 1 && !wantBalanced) {
+        reply(e.origin, { op: 'result', ok: true, value: 1, balanced: false })
+        return
+      }
       graph = await build()
-      if (!graph) { reply(e.origin, { op: 'result', ok: false, value: 1 }); return }
+      if (!graph) {
+        reply(e.origin, { op: 'result', ok: false, value: 1, balanced: wantBalanced })
+        return
+      }
     }
-    // A context can be suspended out from under us (a background tab). With the
-    // audio routed through it that's silence, so every change is a chance to
-    // make sure it's still running.
-    void graph.ctx.resume().catch(() => {})
-    graph.gain.gain.value = value
-    reply(e.origin, { op: 'result', ok: true, value })
+    applyState()
+    reply(e.origin, { op: 'result', ok: true, value: wantBoost, balanced: wantBalanced })
   })
 })()

@@ -1,22 +1,14 @@
 /**
- * Global VOLUME shared by every video preview (feed, channel pages, anywhere
- * VideoCard is used) and persisted across refreshes.
+ * Global VOLUME and BALANCED VOLUME preference shared across players and
+ * persisted across refreshes / Macs under `'yt-feed-audio-v1'`.
  *
  * There is intentionally NO global mute state. Previews ALWAYS start muted —
  * muted autoplay is the only kind browsers reliably allow — and unmuting is a
- * PER-VIDEO action: clicking the preview unmutes just that video. A real click
- * is the user gesture the autoplay policy requires, so unmuting inside the click
- * is reliable (no stuck buffering, no audio-refetch spinner). Each card owns its
- * own mute state; there's nothing global to sync or persist for mute.
+ * PER-VIDEO action: clicking the preview unmutes just that video.
  *
- * Volume, on the other hand, is shared and persisted: a tiny external store read
- * via useSyncExternalStore, so changing it on one preview updates them all.
- *
- * Every value that lands here is SNAPPED to a multiple of VOLUME_STEP. The three
- * ways volume moves — a slider drag, the arrow keys, and the embed's own control
- * mirrored back — otherwise land on 48 or 49, which is a distinction no one can
- * hear and a number nobody meant. Snapping in the store rather than at each
- * control keeps the value the same wherever it came from.
+ * Volume, on the other hand, is shared and persisted: a tiny external store
+ * read via useSyncExternalStore, so changing it on one preview updates them
+ * all. Every value that lands here is SNAPPED to a multiple of VOLUME_STEP.
  */
 import { useSyncExternalStore } from 'react'
 import { savePref } from '../lib/prefs'
@@ -33,29 +25,40 @@ function snap(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v / VOLUME_STEP) * VOLUME_STEP))
 }
 
-function loadVolume(): number {
+function loadState(): { volume: number; balanced: boolean } {
   try {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const p = JSON.parse(raw)
-      if (typeof p.volume === 'number') return snap(p.volume)
+      return {
+        volume: typeof p.volume === 'number' ? snap(p.volume) : DEFAULT_VOLUME,
+        balanced: Boolean(p.balanced),
+      }
     }
   } catch { /* ignore malformed storage */ }
-  return DEFAULT_VOLUME
+  return { volume: DEFAULT_VOLUME, balanced: false }
 }
 
-let volume = loadVolume()
+let state = loadState()
 const listeners = new Set<() => void>()
+const balancedListeners = new Set<() => void>()
 
 function emit() { listeners.forEach((l) => l()) }
+function emitBalanced() { balancedListeners.forEach((l) => l()) }
 function persist() {
-  savePref(KEY, JSON.stringify({ volume }))
+  const payload = state.balanced ? { volume: state.volume, balanced: true } : { volume: state.volume }
+  savePref(KEY, JSON.stringify(payload))
 }
 
-// Keep tabs in sync on volume changes.
+// Keep tabs in sync on volume / balanced-volume changes.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === KEY) { volume = loadVolume(); emit() }
+    if (e.key === KEY) {
+      const prev = state
+      state = loadState()
+      if (state.volume !== prev.volume) emit()
+      if (state.balanced !== prev.balanced) emitBalanced()
+    }
   })
 }
 
@@ -63,7 +66,13 @@ function subscribe(l: () => void) {
   listeners.add(l)
   return () => { listeners.delete(l) }
 }
-function getSnapshot(): number { return volume }
+function getSnapshot(): number { return state.volume }
+
+function subscribeBalanced(l: () => void) {
+  balancedListeners.add(l)
+  return () => { balancedListeners.delete(l) }
+}
+function getBalancedSnapshot(): boolean { return state.balanced }
 
 /** React hook: current shared volume (0–100). */
 export function useVolume(): number {
@@ -72,7 +81,19 @@ export function useVolume(): number {
 
 export function setAudioVolume(v: number) {
   const next = snap(v)
-  if (volume === next) return
-  volume = next
+  if (state.volume === next) return
+  state = { ...state, volume: next }
   persist(); emit()
+}
+
+/** React hook: whether real-time Balanced Volume loudness leveling is enabled. */
+export function useBalancedVolume(): boolean {
+  return useSyncExternalStore(subscribeBalanced, getBalancedSnapshot, getBalancedSnapshot)
+}
+
+export function setBalancedVolume(on: boolean) {
+  const next = Boolean(on)
+  if (state.balanced === next) return
+  state = { ...state, balanced: next }
+  persist(); emitBalanced()
 }

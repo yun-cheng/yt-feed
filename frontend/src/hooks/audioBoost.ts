@@ -1,34 +1,33 @@
 /**
- * PER-VIDEO amplification, past the point the volume slider can reach.
+ * PER-VIDEO amplification (past 100%) and real-time BALANCED VOLUME (loudness
+ * leveling) for both local <video> playback and embedded YouTube players.
  *
- * The shared volume (see audioStore) is one level for everything you watch, and
- * it stops at 100% — the loudest the file itself is. Some videos are simply
- * mixed quiet, and turning the shared volume up to compensate makes the NEXT
- * video shout. So this is the other half of the pair: a gain that belongs to the
- * video you're on, resets when you leave it, and multiplies whatever the shared
- * slider is doing (final loudness = the element's volume × this).
+ * The graph is built LAZILY — only once manual boost rises above 1× or
+ * Balanced Volume is turned on — so untouched playback stays on the browser's
+ * native audio path.
  *
- * It needs the audio itself, which means it only works on media WE serve — a
- * downloaded file or one from a local folder. The YouTube embed is a
- * cross-origin iframe: its audio is not ours to route, and nothing in the IFrame
- * API amplifies, so there is no boost there to offer.
- *
- * The graph is built LAZILY, on the first boost above 1×, for two reasons that
- * both matter: `createMediaElementSource` is a one-way door (from then on the
- * element's audio reaches the speakers only through our graph, so a suspended
- * context would mean silence), and that first raise is a click — the user
- * gesture that lets the context start. Left alone, the ordinary path never
- * touches WebAudio at all.
+ * Signal chain:
+ *   source ─┬─> analyser (pre-gain RMS loudness measurement)
+ *           └─> autoGain (Balanced Volume AGC) ─> manualGain (boost) ─> compressor ─> destination
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 
-/** As loud as the boost goes. Plain gain runs out of headroom well before this —
- *  which is why the chain ends in a limiter (below) rather than stopping at the
- *  point where peaks start to clip. */
-export const MAX_BOOST = 6
-/** The grain of the boost slider, in multiples. */
-export const BOOST_STEP = 0.5
+/** Maximum manual boost multiplier supported by the audio graph (3.5× = 350% on
+ *  the unified volume bar; embed-boost.js clamps up to 6×). */
+export const MAX_BOOST = 3.5
+/** Manual boost step size in multiples (0.25× = 25% per unified slider step). */
+export const BOOST_STEP = 0.25
+
+// Real-time loudness leveling parameters (mirrored in extension/embed-boost.js).
+const TARGET_RMS = 0.11       // ~-19 dBFS comfortable speech/video loudness
+const NOISE_GATE = 0.008      // ~-42 dBFS: pauses & silence never get hiss
+const MIN_AUTO_GAIN = 0.4     // gently duck loud shouts/intros (-8 dB)
+const MAX_AUTO_GAIN = 3.0     // gently lift quiet vlogs/podcasts (+9.5 dB)
+const DUCK_ALPHA = 0.25       // fast ducking on loud spikes
+const LIFT_ALPHA = 0.06       // smooth, pump-free lift on quiet speech
+const RELAX_ALPHA = 0.02      // slow drift back to 1× in silence
+const TICK_MS = 100
 
 type Ctor = typeof AudioContext
 
@@ -38,105 +37,170 @@ function audioCtor(): Ctor | null {
   return w.AudioContext ?? w.webkitAudioContext ?? null
 }
 
-/** Whether this browser can amplify at all — checked before the control is
- *  offered, so a browser without WebAudio simply doesn't show one. */
+/** Whether this browser can run WebAudio processing. */
 export function boostSupported(): boolean {
   return audioCtor() !== null
 }
 
-type Graph = { ctx: AudioContext; gain: GainNode }
+type Graph = {
+  ctx: AudioContext
+  autoGain: GainNode
+  manualGain: GainNode
+  compressor: DynamicsCompressorNode
+  analyser: AnalyserNode | null
+  samples: Float32Array<ArrayBuffer> | null
+}
 
-/** A limiter to sit after the gain.
- *
- *  Multiplying a track that's already near full scale doesn't make the loud
- *  parts louder, it makes them clip — so past about 4× straight gain buys
- *  distortion rather than volume. Holding the peaks down is what lets the rest
- *  of the range be worth having: quiet dialogue keeps climbing while the peaks
- *  stop where they are. A fast attack and a soft knee, so speech doesn't pump. */
-function limiter(ctx: AudioContext): DynamicsCompressorNode {
-  const c = ctx.createDynamicsCompressor()
-  c.threshold.value = -6
-  c.knee.value = 6
-  c.ratio.value = 12
-  c.attack.value = 0.003
-  c.release.value = 0.25
-  return c
+function setSmooth(param: AudioParam, ctx: AudioContext, value: number) {
+  if (typeof param.setTargetAtTime === 'function' && typeof ctx.currentTime === 'number') {
+    param.setTargetAtTime(value, ctx.currentTime, 0.08)
+  } else {
+    param.value = value
+  }
+}
+
+function configureCompressor(c: DynamicsCompressorNode, balanced: boolean) {
+  if (balanced) {
+    c.threshold.value = -14
+    c.knee.value = 12
+    c.ratio.value = 4
+    c.attack.value = 0.005
+    c.release.value = 0.2
+  } else {
+    c.threshold.value = -6
+    c.knee.value = 6
+    c.ratio.value = 12
+    c.attack.value = 0.003
+    c.release.value = 0.25
+  }
+}
+
+function buildGraph(el: HTMLMediaElement, balanced: boolean): Graph | null {
+  const Ctor = audioCtor()
+  if (!Ctor) return null
+  try {
+    const ctx = new Ctor()
+    const source = ctx.createMediaElementSource(el)
+    const autoGain = ctx.createGain()
+    const manualGain = ctx.createGain()
+    const compressor = ctx.createDynamicsCompressor()
+    configureCompressor(compressor, balanced)
+    let analyser: AnalyserNode | null = null
+    let samples: Float32Array<ArrayBuffer> | null = null
+    if (typeof ctx.createAnalyser === 'function') {
+      analyser = ctx.createAnalyser()
+      analyser.fftSize = 1024
+      samples = new Float32Array(new ArrayBuffer(analyser.fftSize * 4))
+      source.connect(analyser)
+    }
+    source.connect(autoGain).connect(manualGain).connect(compressor).connect(ctx.destination)
+    return { ctx, autoGain, manualGain, compressor, analyser, samples }
+  } catch {
+    return null
+  }
 }
 
 /**
- * The boost for the element in `elRef`, reset whenever `resetKey` changes —
- * pass the video's id or src, so moving to another video starts it at normal
- * loudness again.
+ * Local <video> boost + Balanced Volume. Boost resets on `resetKey` changes
+ * (different video = different mix), while `balanced` follows the user's toggle.
  */
-export function useBoost(elRef: RefObject<HTMLMediaElement | null>, resetKey?: string) {
+export function useBoost(
+  elRef: RefObject<HTMLMediaElement | null>,
+  resetKey?: string,
+  balanced = false,
+) {
   const [boost, setBoost] = useState(1)
   const graphRef = useRef<Graph | null>(null)
+  const autoLevelRef = useRef(1)
 
-  // A different video is a different mix: it gets its own judgement, not the
-  // one that fixed the last one.
-  useEffect(() => { setBoost(1) }, [resetKey])
+  useEffect(() => {
+    setBoost(1)
+    autoLevelRef.current = 1
+    const g = graphRef.current
+    if (g) setSmooth(g.autoGain.gain, g.ctx, 1)
+  }, [resetKey])
 
-  // Follow the state whenever a graph exists. At 1× with no graph there is
-  // nothing to follow — which is the whole point of building it lazily.
+  // Apply manual boost to the graph whenever it exists.
   useEffect(() => {
     const g = graphRef.current
-    if (g) g.gain.gain.value = boost
+    if (g) g.manualGain.gain.value = boost
   }, [boost])
 
-  // The context can be suspended out from under us (a background tab, a
-  // policy). With the audio routed through it, that's silence rather than a
-  // pause, so every play is a chance to make sure it's running.
+  // Build graph lazily when Balanced Volume turns on, and run the RMS leveler.
+  useEffect(() => {
+    const el = elRef.current
+    if (balanced && el && !graphRef.current) {
+      graphRef.current = buildGraph(el, true)
+    }
+    const g = graphRef.current
+    if (!g) return
+    configureCompressor(g.compressor, balanced)
+    if (!balanced) {
+      autoLevelRef.current = 1
+      setSmooth(g.autoGain.gain, g.ctx, 1)
+      return
+    }
+    void g.ctx.resume().catch(() => {})
+    if (!g.analyser || !g.samples) return
+    const { analyser, samples, autoGain, ctx } = g
+    const id = window.setInterval(() => {
+      const media = elRef.current
+      if (!media || media.paused || media.ended || media.muted) return
+      const vol = media.volume
+      if (vol < 0.01) return
+      analyser.getFloatTimeDomainData(samples)
+      let sum = 0
+      for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
+      // MediaElementAudioSourceNode applies media.volume before the graph;
+      // divide it back out so leveling tracks the video's true loudness and
+      // never fights your volume slider.
+      const rawRms = Math.sqrt(sum / samples.length) / vol
+      if (rawRms < NOISE_GATE) {
+        autoLevelRef.current += (1 - autoLevelRef.current) * RELAX_ALPHA
+      } else {
+        const desired = Math.max(MIN_AUTO_GAIN, Math.min(MAX_AUTO_GAIN, TARGET_RMS / rawRms))
+        const alpha = desired < autoLevelRef.current ? DUCK_ALPHA : LIFT_ALPHA
+        autoLevelRef.current += (desired - autoLevelRef.current) * alpha
+      }
+      setSmooth(autoGain.gain, ctx, autoLevelRef.current)
+    }, TICK_MS)
+    return () => window.clearInterval(id)
+  }, [balanced, elRef, resetKey])
+
+  // Ensure suspended AudioContext resumes when playback starts.
   useEffect(() => {
     const el = elRef.current
     if (!el) return
-    const resume = () => { void graphRef.current?.ctx.resume().catch(() => { /* nothing to do */ }) }
+    const resume = () => { void graphRef.current?.ctx.resume().catch(() => {}) }
     el.addEventListener('play', resume)
     return () => el.removeEventListener('play', resume)
   }, [elRef])
 
-  useEffect(() => () => { void graphRef.current?.ctx.close().catch(() => { /* already gone */ }) }, [])
+  useEffect(() => () => { void graphRef.current?.ctx.close().catch(() => {}) }, [])
 
   const apply = useCallback((next: number) => {
-    const v = Math.max(1, Math.min(MAX_BOOST, next))
+    const v = Math.max(1, Math.min(MAX_BOOST, Math.round(next * 100) / 100))
     const el = elRef.current
     if (!graphRef.current && el && v !== 1) {
-      const Ctor = audioCtor()
-      if (Ctor) {
-        try {
-          const ctx = new Ctor()
-          const gain = ctx.createGain()
-          ctx.createMediaElementSource(el).connect(gain).connect(limiter(ctx)).connect(ctx.destination)
-          graphRef.current = { ctx, gain }
-        } catch {
-          // Already routed (an element can only be tapped once), or WebAudio
-          // refused. Either way there's no boost to give; the slider stays put.
-          return
-        }
-      }
+      graphRef.current = buildGraph(el, balanced)
     }
-    // No graph and asking for more than 1× means the build didn't happen —
-    // moving the slider then would be a lie about what you're hearing.
     if (!graphRef.current && v !== 1) return
-    void graphRef.current?.ctx.resume().catch(() => { /* nothing to do */ })
+    void graphRef.current?.ctx.resume().catch(() => {})
     setBoost(v)
-  }, [elRef])
+  }, [elRef, balanced])
 
   return { boost, setBoost: apply }
 }
 
 /**
- * The same boost over the EMBED, where the audio isn't ours to route.
- *
- * The gain lives inside the iframe, applied by the companion extension's
- * `embed-boost.js`; this end only asks. It pings until that script answers, and
- * the control is offered only once it has — without the extension (or on a
- * browser with no WebAudio) nothing replies and there is no button, which is
- * the truth rather than a button that does nothing.
- *
- * `hostRef` is the element the YT player was built into; the iframe is found
- * beneath it, since it doesn't exist until the player is ready.
+ * Embedded YouTube boost + Balanced Volume, routed through `embed-boost.js`
+ * inside the iframe over postMessage.
  */
-export function useRemoteBoost(hostRef: RefObject<HTMLElement | null>, resetKey?: string) {
+export function useRemoteBoost(
+  hostRef: RefObject<HTMLElement | null>,
+  resetKey?: string,
+  balanced = false,
+) {
   const [boost, setBoost] = useState(1)
   const [available, setAvailable] = useState(false)
 
@@ -153,8 +217,6 @@ export function useRemoteBoost(hostRef: RefObject<HTMLElement | null>, resetKey?
     return true
   }, [hostRef])
 
-  // A different video is a different mix, and on this path also a different
-  // frame — the player is rebuilt, and the gain inside it goes with it.
   useEffect(() => { setBoost(1); setAvailable(false) }, [resetKey])
 
   useEffect(() => {
@@ -162,17 +224,12 @@ export function useRemoteBoost(hostRef: RefObject<HTMLElement | null>, resetKey?
       const d = e.data as { __ytFeed?: string; op?: string; ok?: boolean; value?: number } | null
       if (!d || d.__ytFeed !== 'boost') return
       if (d.op === 'ready') setAvailable(true)
-      // The frame is the authority on what it managed to do: if the context
-      // wouldn't start, the slider goes back to where the sound actually is.
       if (d.op === 'result' && !d.ok) { setAvailable(false); setBoost(1) }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [])
 
-  // Ask until someone answers. The iframe arrives a beat after this mounts, and
-  // the script inside it may still be starting; a handful of tries covers both
-  // without leaving a timer running for the life of the page.
   useEffect(() => {
     if (available) return
     let tries = 0
@@ -183,8 +240,14 @@ export function useRemoteBoost(hostRef: RefObject<HTMLElement | null>, resetKey?
     return () => window.clearInterval(id)
   }, [available, resetKey, send])
 
+  // Sync Balanced Volume whenever the embed script is ready or the toggle changes.
+  useEffect(() => {
+    if (!available) return
+    send({ op: 'balanced', enabled: balanced })
+  }, [available, balanced, send])
+
   const apply = useCallback((next: number) => {
-    const v = Math.max(1, Math.min(MAX_BOOST, next))
+    const v = Math.max(1, Math.min(MAX_BOOST, Math.round(next * 100) / 100))
     if (!send({ op: 'set', value: v })) return
     setBoost(v)
   }, [send])
