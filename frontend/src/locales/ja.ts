@@ -871,4 +871,5 @@ export const ja: Record<string, string> = {
   'No summaries match “{q}”.': '「{q}」に一致する要約はありません。',
   'No summaries match this filter.': 'このフィルターに一致する要約はありません。',
   'Open video': '動画を開く',
+  'sort|Summarised': '要約日時',
 }

@@ -51,6 +51,7 @@ export const BUILT_IN_DEFAULTS: Record<string, PageDefault> = {
   // beside it orders by too. See `filterByTime`.
   watchlater: { age: '0-all', sort: 'recent', watch: DEFAULT_WATCH_STATUSES },
   liked: { age: '0-all', sort: 'recent', watch: [] },
+  summaries: { age: '0-all', sort: 'recent', watch: [] },
   // Imported shares the global watch-status selection (like Watch Later), so it
   // shares its default too; History and Downloads keep their own, unfiltered.
   imported: { age: '0-all', sort: 'recent', watch: DEFAULT_WATCH_STATUSES },

@@ -43,6 +43,7 @@ const PAGE_SORTS: Record<string, readonly SortOption[]> = {
   channels: CHANNEL_SORT_OPTIONS,
   watchlater: listSortOptions('Saved'),
   liked: listSortOptions('Liked'),
+  summaries: listSortOptions('Summarised'),
   imported: listSortOptions('Added'),
   downloads: listSortOptions('Added'),
   history: listSortOptions('Watched'),

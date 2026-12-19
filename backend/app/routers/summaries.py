@@ -47,6 +47,7 @@ from app.models import (
     WatchLater,
     YouTubeHomeItem,
 )
+from app.ranking import score_video
 from app.routers.ask import (
     MAX_ANSWER_TOKENS,
     NoTranscript,
@@ -302,6 +303,7 @@ async def _video_metadata_map(
             view_count=v.view_count or 0,
             like_count=v.like_count or 0,
             is_short=bool(v.is_short),
+            score=score_video(v.view_count or 0, v.published_at) if v.published_at else 0.0,
         )
 
     def _missing() -> list[str]:

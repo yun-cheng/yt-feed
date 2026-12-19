@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import type { VideoItem } from '../App'
+import type { VideoItem, WatchProgress } from '../App'
 import AskPanel from './AskPanel'
+import VideoCard from './VideoCard'
 import { renderMarkdown } from '../lib/markdown'
-import { formatTime, timeAgo } from '../lib/time'
+import { timeAgo } from '../lib/time'
 import { t, tn } from '../lib/i18n'
 
 export type SummaryKind = 'short' | 'long' | 'comments'
@@ -22,13 +23,20 @@ export type SummaryFeedItem = VideoItem & {
 
 type Props = {
   items: SummaryFeedItem[]
+  totalCount?: number
   loading: boolean
   query?: string
+  sort?: string
   topbarHeight?: number
   focusVideo?: { videoId: string; seq: number } | null
   onRefresh: () => void
   onOpenVideo: (video: VideoItem, opts?: { startAt?: number | null; panel?: 'transcript' | 'ask' | null }) => void
   onChannelClick: (channelId: string) => void
+  watchLaterIds?: Set<string>
+  onToggleWatchLater?: (video: VideoItem) => void
+  onDownload?: (video: VideoItem) => void
+  downloadIds?: Set<string>
+  progressById?: Map<string, WatchProgress>
 }
 
 const KIND_ORDER: SummaryKind[] = ['short', 'long', 'comments']
@@ -65,11 +73,19 @@ function isLongContent(content: string): boolean {
   return content.length > 900 || content.split('\n').length > 12
 }
 
-function SummaryCard({
+function SummaryRow({
   item,
   forcedKind,
   chatOpen,
   highlighted,
+  isHovered,
+  onHover,
+  sort,
+  isWatchLater,
+  onToggleWatchLater,
+  onDownload,
+  isDownloaded,
+  watchProgress,
   onOpenChat,
   onOpenVideo,
   onChannelClick,
@@ -78,6 +94,14 @@ function SummaryCard({
   forcedKind: SummaryKind | null
   chatOpen: boolean
   highlighted: boolean
+  isHovered: boolean
+  onHover: (id: string | null) => void
+  sort?: string
+  isWatchLater?: boolean
+  onToggleWatchLater?: (video: VideoItem) => void
+  onDownload?: (video: VideoItem) => void
+  isDownloaded?: boolean
+  watchProgress?: WatchProgress
   onOpenChat: (item: SummaryFeedItem) => void
   onOpenVideo: Props['onOpenVideo']
   onChannelClick: Props['onChannelClick']
@@ -116,80 +140,30 @@ function SummaryCard({
   return (
     <article
       data-summary-video-id={item.youtube_id}
-      className={`rounded-xl border bg-shade-16 overflow-hidden transition-colors ${
+      className={`rounded-xl border bg-shade-16 transition-colors flex flex-col @[680px]:flex-row ${
         chatOpen || highlighted ? 'border-tint-3ea6ff/50 ring-1 ring-tint-3ea6ff/20' : 'border-shade-27'
       }`}
     >
-      {/* Header: thumbnail + video details + actions */}
-      <div className="flex flex-col sm:flex-row gap-3.5 p-4 border-b border-shade-27/70 bg-shade-1a/50">
-        <button
-          type="button"
-          data-theme="dark"
-          onClick={() => onOpenVideo(item)}
-          className="relative w-full sm:w-44 aspect-video shrink-0 rounded-lg overflow-hidden bg-black group text-left"
-          aria-label={item.title}
-        >
-          <img
-            src={item.thumbnail_url}
-            alt=""
-            loading="lazy"
-            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-          />
-          {item.duration_seconds > 0 && (
-            <span className="absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-white tabular-nums">
-              {formatTime(item.duration_seconds)}
-            </span>
-          )}
-        </button>
+      {/* Left: standard home-feed VideoCard (hover preview, badges, actions, metadata) */}
+      <div className="w-full @[680px]:w-[310px] @[900px]:w-[350px] shrink-0 p-3.5 border-b @[680px]:border-b-0 @[680px]:border-r border-shade-27/70 bg-shade-1a/35 rounded-t-xl @[680px]:rounded-tr-none @[680px]:rounded-l-xl">
+        <VideoCard
+          video={item}
+          isHovered={isHovered}
+          onHover={onHover}
+          onChannelClick={onChannelClick}
+          sort={sort}
+          isWatchLater={isWatchLater}
+          onToggleWatchLater={onToggleWatchLater}
+          onDownload={onDownload}
+          isDownloaded={isDownloaded}
+          watchProgress={watchProgress}
+        />
+      </div>
 
-        <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-          <div className="min-w-0">
-            <button
-              type="button"
-              onClick={() => onOpenVideo(item)}
-              className="text-[15px] font-semibold text-white hover:text-blue-400 transition-colors text-left line-clamp-2 leading-snug"
-            >
-              {item.title}
-            </button>
-
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-shade-aa">
-              {item.channel_name && (
-                item.channel_id ? (
-                  <button
-                    type="button"
-                    onClick={() => onChannelClick(item.channel_id)}
-                    className="inline-flex items-center gap-1.5 hover:text-white transition-colors truncate max-w-[220px]"
-                  >
-                    {item.channel_thumbnail && (
-                      <img src={item.channel_thumbnail} alt="" className="w-4 h-4 rounded-full object-cover shrink-0" />
-                    )}
-                    <span className="truncate">{item.channel_name}</span>
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 truncate max-w-[220px]">
-                    {item.channel_thumbnail && (
-                      <img src={item.channel_thumbnail} alt="" className="w-4 h-4 rounded-full object-cover shrink-0" />
-                    )}
-                    <span className="truncate">{item.channel_name}</span>
-                  </span>
-                )
-              )}
-              {item.channel_name && whenLabel && <span aria-hidden="true">·</span>}
-              {whenLabel && <span>{whenLabel}</span>}
-              {item.running_length && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 text-blue-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
-                    {t('Summarising…')}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            {/* Summary kind selector (when multiple) or badge (when single) */}
+      {/* Right: Summary header & rendered markdown */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-shade-27/70 bg-shade-1a/40 @[680px]:rounded-tr-xl">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {item.summaries.length > 1 ? (
               <div className="inline-flex items-center gap-1 rounded-lg bg-shade-0f p-0.5 border border-shade-27" role="tablist">
                 {item.summaries.map(entry => {
@@ -223,73 +197,83 @@ function SummaryCard({
               </span>
             )}
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-shade-aa hover:text-white hover:bg-shade-27 transition-colors"
-                title={t('Copy summary')}
-              >
-                {copied ? (
-                  <>
-                    <svg className="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} aria-hidden="true">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
-                    <span className="text-emerald-400">{t('Copied')}</span>
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                    </svg>
-                    <span>{t('Copy')}</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenChat(item)}
-                aria-expanded={chatOpen}
-                aria-pressed={chatOpen}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                  chatOpen
-                    ? 'bg-tint-3ea6ff/15 text-tint-3ea6ff ring-1 ring-tint-3ea6ff/30'
-                    : 'text-shade-aa hover:text-white hover:bg-shade-27'
-                }`}
-              >
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
-                </svg>
-                <span>{t('Ask AI')}</span>
-              </button>
-            </div>
+            {whenLabel && (
+              <span className="text-xs text-shade-99">{whenLabel}</span>
+            )}
+            {item.running_length && (
+              <span className="inline-flex items-center gap-1 text-xs text-blue-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
+                {t('Summarising…')}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-shade-aa hover:text-white hover:bg-shade-27 transition-colors"
+              title={t('Copy summary')}
+            >
+              {copied ? (
+                <>
+                  <svg className="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                  <span className="text-emerald-400">{t('Copied')}</span>
+                </>
+              ) : (
+                <>
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <span>{t('Copy')}</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenChat(item)}
+              aria-expanded={chatOpen}
+              aria-pressed={chatOpen}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                chatOpen
+                  ? 'bg-tint-3ea6ff/15 text-tint-3ea6ff ring-1 ring-tint-3ea6ff/30'
+                  : 'text-shade-aa hover:text-white hover:bg-shade-27'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+              </svg>
+              <span>{t('Ask AI')}</span>
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* Body: rendered markdown with clickable timestamps */}
-      <div className="px-5 py-4">
-        <div
-          className={`relative text-sm leading-relaxed text-shade-dd ${
-            collapsible && !expanded ? 'max-h-72 overflow-hidden' : ''
-          }`}
-        >
-          {renderMarkdown(activeEntry.content, (sec) => onOpenVideo(item, { startAt: sec }))}
-          {collapsible && !expanded && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-shade-16 to-transparent" />
+        {/* Summary body with clickable timestamps */}
+        <div className="flex-1 px-5 py-4">
+          <div
+            className={`relative text-sm leading-relaxed text-shade-dd ${
+              collapsible && !expanded ? 'max-h-72 overflow-hidden' : ''
+            }`}
+          >
+            {renderMarkdown(activeEntry.content, (sec) => onOpenVideo(item, { startAt: sec }))}
+            {collapsible && !expanded && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-shade-16 to-transparent" />
+            )}
+          </div>
+          {collapsible && (
+            <button
+              type="button"
+              onClick={() => setExpanded(e => !e)}
+              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors"
+            >
+              {expanded ? t('Show less') : t('Show more')}
+            </button>
           )}
         </div>
-        {collapsible && (
-          <button
-            type="button"
-            onClick={() => setExpanded(e => !e)}
-            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors"
-          >
-            {expanded ? t('Show less') : t('Show more')}
-          </button>
-        )}
       </div>
     </article>
   )
@@ -297,18 +281,28 @@ function SummaryCard({
 
 export default function SummariesPage({
   items,
+  totalCount,
   loading,
   query = '',
+  sort,
   topbarHeight = 56,
   focusVideo = null,
   onRefresh,
   onOpenVideo,
   onChannelClick,
+  watchLaterIds,
+  onToggleWatchLater,
+  onDownload,
+  downloadIds,
+  progressById,
 }: Props) {
   const [kindFilter, setKindFilter] = useState<'all' | SummaryKind>('all')
+  const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [chatItem, setChatItem] = useState<SummaryFeedItem | null>(null)
   const [highlightedId, setHighlightedId] = useState<string | null>(null)
   const [panelWidth, setPanelWidth] = useState<number | null>(null)
+
+  const allTotal = totalCount ?? items.length
 
   // When arriving from a summary notification, clear filters, highlight & expand
   // that video's summary card, and scroll it into view once loaded.
@@ -395,7 +389,7 @@ export default function SummariesPage({
     })
   }, [items, kindFilter, query])
 
-  if (loading && items.length === 0) {
+  if (loading && allTotal === 0) {
     return (
       <div className="flex items-center justify-center h-64 text-shade-aa text-sm">
         {t('Loading summaries…')}
@@ -403,7 +397,7 @@ export default function SummariesPage({
     )
   }
 
-  if (items.length === 0) {
+  if (allTotal === 0) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[18rem] px-6 text-center gap-3 text-shade-aa">
         <svg className="w-12 h-12 text-shade-99" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
@@ -422,9 +416,9 @@ export default function SummariesPage({
 
   return (
     <div className="flex items-start min-h-full">
-      {/* Left column: Summaries digest feed */}
-      <div className="flex-1 min-w-0">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5">
+      {/* Left column: Summaries feed (container-queried so card+summary rows adapt cleanly beside the Ask AI panel) */}
+      <div className="flex-1 min-w-0 @container">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5">
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div className="flex items-baseline gap-2.5">
@@ -510,12 +504,20 @@ export default function SummariesPage({
           ) : (
             <div className="space-y-4">
               {visibleItems.map(item => (
-                <SummaryCard
+                <SummaryRow
                   key={item.youtube_id}
                   item={item}
                   forcedKind={kindFilter === 'all' ? null : kindFilter}
                   chatOpen={chatItem?.youtube_id === item.youtube_id}
                   highlighted={highlightedId === item.youtube_id}
+                  isHovered={hoveredId === item.youtube_id}
+                  onHover={setHoveredId}
+                  sort={sort}
+                  isWatchLater={watchLaterIds?.has(item.youtube_id)}
+                  onToggleWatchLater={onToggleWatchLater}
+                  onDownload={onDownload}
+                  isDownloaded={downloadIds?.has(item.youtube_id)}
+                  watchProgress={progressById?.get(item.youtube_id)}
                   onOpenChat={toggleChat}
                   onOpenVideo={onOpenVideo}
                   onChannelClick={onChannelClick}
@@ -526,7 +528,7 @@ export default function SummariesPage({
         </div>
       </div>
 
-      {/* Right panel on desktop (docked beside the feed); overlay drawer on smaller screens */}
+      {/* Right panel on desktop (docked & resizable beside the feed); overlay drawer on smaller screens */}
       {chatItem && (
         <>
           <div

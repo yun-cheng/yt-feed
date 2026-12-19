@@ -871,4 +871,5 @@ export const vi: Record<string, string> = {
   'No summaries match “{q}”.': 'Không có bản tóm tắt nào khớp “{q}”.',
   'No summaries match this filter.': 'Không có bản tóm tắt nào khớp bộ lọc này.',
   'Open video': 'Mở video',
+  'sort|Summarised': 'Ngày tóm tắt',
 }

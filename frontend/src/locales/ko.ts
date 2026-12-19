@@ -871,4 +871,5 @@ export const ko: Record<string, string> = {
   'No summaries match “{q}”.': '“{q}”과(와) 일치하는 요약이 없습니다.',
   'No summaries match this filter.': '이 필터와 일치하는 요약이 없습니다.',
   'Open video': '영상 열기',
+  'sort|Summarised': '요약 시간',
 }

@@ -310,16 +310,16 @@ const defaultRange = (page: string) => parseAge(defaultsFor(page).age) ?? DEFAUL
 // These same sets decide what the sidebar renders: a filter that can't change
 // what you're looking at shouldn't be there to click, and it shouldn't be in the
 // URL either. One table, so the two can't disagree.
-const USES_WINDOW = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'imported', 'downloads', 'history', 'playlist'])
+const USES_WINDOW = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'summaries', 'imported', 'downloads', 'history', 'playlist'])
 /** Whether a page has a time window at all (Channels, a grid of channels, doesn't). */
 export const pageHasWindow = (page: string) => USES_WINDOW.has(page)
-const USES_SORT = new Set(['feed', 'youtubehome', 'channel', 'channels', 'watchlater', 'liked', 'imported', 'downloads', 'history', 'playlist'])
-const USES_WATCH = new Set(['feed', 'youtubehome', 'watchlater', 'liked', 'channel', 'history', 'imported', 'playlist'])
+const USES_SORT = new Set(['feed', 'youtubehome', 'channel', 'channels', 'watchlater', 'liked', 'summaries', 'imported', 'downloads', 'history', 'playlist'])
+const USES_WATCH = new Set(['feed', 'youtubehome', 'watchlater', 'liked', 'summaries', 'channel', 'history', 'imported', 'playlist'])
 const USES_SHORTS = new Set(['feed', 'youtubehome', 'channel', 'history'])
 // Tags are attached to channels, so they only filter lists of subscribed
 // channels' videos. A channel page swaps them for that channel's own topics;
 // imported videos come from channels you don't follow and have no tags at all.
-const USES_TAGS = new Set(['feed', 'watchlater', 'liked', 'history', 'channels'])
+const USES_TAGS = new Set(['feed', 'watchlater', 'liked', 'summaries', 'history', 'channels'])
 // "Show hidden channels" only changes the home feed's query.
 const USES_HIDDEN = new Set(['feed'])
 // "Summarised only" works anywhere videos are listed and a summary can exist:
@@ -331,7 +331,7 @@ const USES_SUMMARISED = new Set(['feed', 'youtubehome', 'channel', 'watchlater',
 // summarised filter does — and split the same way: the two server-paged lists
 // filter in SQL (LENGTH_BUCKETS in routers/tags.py), the rest client-side off
 // the duration every card already shows.
-const USES_LENGTH = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'history', 'imported', 'playlist'])
+const USES_LENGTH = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'summaries', 'history', 'imported', 'playlist'])
 /**
  * The pages the search box can be confined to in place — every one that holds
  * its whole list already, so it filters on the client under the page's own
@@ -552,6 +552,7 @@ function stateFromUrl() {
     channelWatchStatuses: owns('channel') && q.watch !== null ? q.watch : defaultsFor('channel').watch,
     playlistWatchStatuses: owns('playlist') && q.watch !== null ? q.watch : defaultsFor('playlist').watch,
     likedWatchStatuses: owns('liked') && q.watch !== null ? q.watch : defaultsFor('liked').watch,
+    summariesWatchStatuses: owns('summaries') && q.watch !== null ? q.watch : defaultsFor('summaries').watch,
     historyWatchStatuses: owns('history') && q.watch !== null ? q.watch : defaultsFor('history').watch,
     selectedLabel: owns('channel') ? q.label : null,
   }
@@ -1586,6 +1587,7 @@ export default function App() {
       setChannelWatchStatuses(s.channelWatchStatuses)
       setPlaylistWatchStatuses(s.playlistWatchStatuses)
       setLikedWatchStatuses(s.likedWatchStatuses)
+      setSummariesWatchStatuses(s.summariesWatchStatuses)
       setHistoryWatchStatuses(s.historyWatchStatuses)
       setSelectedLabel(s.selectedLabel)
       mainRef.current?.scrollTo({ top: 0 })
@@ -1732,6 +1734,10 @@ export default function App() {
   const toggleLikedWatchStatus = useCallback((value: string) => {
     setLikedWatchStatuses(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value])
   }, [])
+  const [summariesWatchStatuses, setSummariesWatchStatuses] = useState<string[]>(init.summariesWatchStatuses)
+  const toggleSummariesWatchStatus = useCallback((value: string) => {
+    setSummariesWatchStatuses(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value])
+  }, [])
 
   // New defaults from Settings. Every page's view is live at once and kept
   // until you change it, so a page whose default moved is put back on it now —
@@ -1831,6 +1837,7 @@ export default function App() {
       : page === 'history' ? historyWatchStatuses
       : page === 'playlist' ? playlistWatchStatuses
       : page === 'liked' ? likedWatchStatuses
+      : page === 'summaries' ? summariesWatchStatuses
       : watchStatuses,
     label: selectedLabel,
     showHidden,
@@ -1841,7 +1848,7 @@ export default function App() {
     q: page in SEARCHABLE_PAGES && searchPage !== page ? '' : searchInput,
     searchMode,
   }), [page, selectedChannelId, selectedPlaylistId, selectedTags, view, contentMode,
-    watchStatuses, channelWatchStatuses, historyWatchStatuses, playlistWatchStatuses, likedWatchStatuses, selectedLabel,
+    watchStatuses, channelWatchStatuses, historyWatchStatuses, playlistWatchStatuses, likedWatchStatuses, summariesWatchStatuses, selectedLabel,
     showHidden, summarisedOnly, lengths, searchInput, searchPage, searchMode])
 
   // replaceState for reactive filter changes (tags, window, sort, …) — no new history entry
@@ -2439,11 +2446,13 @@ export default function App() {
   const pageWatch = page === 'history' ? historyWatchStatuses
     : page === 'channel' ? channelWatchStatuses
     : page === 'playlist' ? playlistWatchStatuses
-    : page === 'liked' ? likedWatchStatuses : watchStatuses
+    : page === 'liked' ? likedWatchStatuses
+    : page === 'summaries' ? summariesWatchStatuses : watchStatuses
   const setPageWatch = page === 'history' ? setHistoryWatchStatuses
     : page === 'channel' ? setChannelWatchStatuses
     : page === 'playlist' ? setPlaylistWatchStatuses
-    : page === 'liked' ? setLikedWatchStatuses : setWatchStatuses
+    : page === 'liked' ? setLikedWatchStatuses
+    : page === 'summaries' ? setSummariesWatchStatuses : setWatchStatuses
   // History has no "unwatched" chip — nothing on a list of what you've watched
   // can match it. A preset carrying it would otherwise put a filter in force
   // with no chip on screen to show it or turn it off.
@@ -2618,7 +2627,8 @@ export default function App() {
           onToggleWatchStatus={page === 'history' ? toggleHistoryWatchStatus
             : page === 'channel' ? toggleChannelWatchStatus
             : page === 'playlist' ? togglePlaylistWatchStatus
-            : page === 'liked' ? toggleLikedWatchStatus : toggleWatchStatus}
+            : page === 'liked' ? toggleLikedWatchStatus
+            : page === 'summaries' ? toggleSummariesWatchStatus : toggleWatchStatus}
           watchStatusOptions={page === 'history' ? HISTORY_WATCH_OPTIONS : WATCH_STATUSES}
           filters={sidebarFilters}
           lengths={modeLengths}
@@ -2884,18 +2894,32 @@ export default function App() {
               )
             })()}
           </div>
-        ) : page === 'summaries' ? (
-          <SummariesPage
-            items={summaryFeed}
-            loading={summaryFeedLoading}
-            query={searchPage === 'summaries' ? searchInput.trim() : ''}
-            topbarHeight={topbarHeight}
-            focusVideo={focusSummary}
-            onRefresh={() => { void fetchSummaryFeed() }}
-            onOpenVideo={openWatch}
-            onChannelClick={selectChannel}
-          />
-        ) : page === 'liked' ? (() => {
+        ) : page === 'summaries' ? (() => {
+          let result = filterByTime(summaryFeed, view.age, v => v.updated_at)
+          result = filterByTags(result, selectedTags, tags, tagChannels)
+          result = filterByWatchStatus(result, summariesWatchStatuses, progressById)
+          result = filterByLength(result, lengths)
+          result = sortVideos(result, view.sort)
+          return (
+            <SummariesPage
+              items={result}
+              totalCount={summaryFeed.length}
+              loading={summaryFeedLoading}
+              query={searchPage === 'summaries' ? searchInput.trim() : ''}
+              sort={view.sort}
+              topbarHeight={topbarHeight}
+              focusVideo={focusSummary}
+              onRefresh={() => { void fetchSummaryFeed() }}
+              onOpenVideo={openWatch}
+              onChannelClick={selectChannel}
+              watchLaterIds={watchLaterIds}
+              onToggleWatchLater={toggleWatchLater}
+              onDownload={startDownload}
+              downloadIds={downloadIds}
+              progressById={progressById}
+            />
+          )
+        })() : page === 'liked' ? (() => {
           let result = filterByTime(likedVideos, view.age, v => v.created_at)
           result = filterByTags(result, selectedTags, tags, tagChannels)
           result = filterByWatchStatus(result, likedWatchStatuses, progressById)

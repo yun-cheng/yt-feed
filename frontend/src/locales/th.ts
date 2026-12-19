@@ -871,4 +871,5 @@ export const th: Record<string, string> = {
   'No summaries match “{q}”.': 'ไม่มีสรุปที่ตรงกับ “{q}”',
   'No summaries match this filter.': 'ไม่มีสรุปที่ตรงกับตัวกรองนี้',
   'Open video': 'เปิดวิดีโอ',
+  'sort|Summarised': 'วันที่สรุป',
 }

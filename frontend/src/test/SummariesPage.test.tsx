@@ -153,7 +153,7 @@ describe('SummariesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '02:15' }))
     expect(onOpenVideo).toHaveBeenCalledWith(ITEMS[0], { startAt: 135 })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Systems Lab' }))
+    fireEvent.click(screen.getByText('Systems Lab'))
     expect(onChannelClick).toHaveBeenCalledWith('ch1')
 
     onOpenVideo.mockClear()

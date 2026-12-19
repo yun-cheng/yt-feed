@@ -872,4 +872,5 @@ export const zhHant: Record<string, string> = {
   'No summaries match “{q}”.': '沒有符合「{q}」的摘要。',
   'No summaries match this filter.': '沒有符合此篩選條件的摘要。',
   'Open video': '開啟影片',
+  'sort|Summarised': '摘要時間',
 }
