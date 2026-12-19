@@ -15,6 +15,7 @@ import type { PlayerApi } from './LocalControls'
 import { usePlayerMarks, BookmarkMenu, ChapterMenu, NoteBox, EmbedMarkRail, LoopMenu, MomentThumb, PIN_ICON, LOOP_START_ICON, PENCIL_ICON, loopActive, loopLabel } from './PlayerMarks'
 import { useFileFrames } from '../lib/frameGrab'
 import { hasCleanEmbed } from '../lib/ext'
+import { desktopApp } from '../lib/desktopApp'
 import { maySoundAutoplay } from '../lib/autoplay'
 import { useTabShown, whenTabShown } from '../lib/tabShown'
 import { formatCount, linkify } from '../lib/richText'
@@ -773,8 +774,38 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const [pointerOverPlayer, setPointerOverPlayer] = useState(false)
   // Whether the player is playing, polled below. Only used for the fade rule.
   const [playing, setPlaying] = useState(false)
+  // Instant non-Spaces fullscreen in the Mac app (bypasses Chromium's HTML5
+  // fullscreen API, which triggers macOS's slow Spaces animation).
+  const [instantFull, setInstantFull] = useState(false)
+  const instantFullRef = useRef(false)
+  const setInstantFullscreen = useCallback((next: boolean) => {
+    const app = desktopApp()
+    if (!app?.setVideoFullscreen) return false
+    instantFullRef.current = next
+    setInstantFull(next)
+    void app.setVideoFullscreen(next).catch(() => {})
+    return true
+  }, [])
+  useEffect(() => {
+    const app = desktopApp()
+    const off = app?.onVideoFullscreenExit?.(() => {
+      instantFullRef.current = false
+      setInstantFull(false)
+    })
+    return () => {
+      off?.()
+      if (instantFullRef.current) {
+        instantFullRef.current = false
+        void app?.setVideoFullscreen?.(false).catch(() => {})
+      }
+    }
+  }, [])
   // Fullscreen OUR box, not the video/iframe — see the `f` shortcut for why.
   const toggleFullscreen = () => {
+    if (desktopApp()?.setVideoFullscreen) {
+      setInstantFullscreen(!instantFullRef.current)
+      return
+    }
     if (document.fullscreenElement) document.exitFullscreen()
     else playerBoxRef.current?.requestFullscreen?.()
   }
@@ -2306,6 +2337,11 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       // would otherwise swallow, since we match on `key` alone. Copying text out
       // of the page was the one people hit.
       if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === 'Escape' && instantFullRef.current) {
+        e.preventDefault()
+        setInstantFullscreen(false)
+        return
+      }
       const p = playerRef.current
       if (!p) return
       // Any shortcut counts as being here — in fullscreen it's the only activity
@@ -4103,9 +4139,12 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         // container-type so captions can size by player width (2.5cqw ≈ YouTube's
         // 2.5%-of-player-width caption size), matching at any player scale.
         style={{ containerType: 'inline-size' }}
-        className={`relative w-full bg-black outline-none aspect-video [&:fullscreen]:aspect-auto [&:fullscreen]:max-h-none ${
-          isDesktopViewport ? 'shrink-0 max-h-[calc(100dvh-8rem)]' : effectivePinned ? 'shrink-0' : ''
-        }`}
+        className={instantFull
+          ? `fixed inset-0 z-[70] h-dvh w-screen bg-black outline-none ${!chromeUp && playing ? 'cursor-none' : ''}`
+          : `relative w-full bg-black outline-none aspect-video [&:fullscreen]:aspect-auto [&:fullscreen]:max-h-none ${
+              isDesktopViewport ? 'shrink-0 max-h-[calc(100dvh-8rem)]' : effectivePinned ? 'shrink-0' : ''
+            }`
+        }
         // Drives our control bar (local playback) and, over the embed, when our
         // own overlays fade — see chromeAwake. onMouseMove is what keeps the
         // chrome up while you're using it; over the embed it only fires on our

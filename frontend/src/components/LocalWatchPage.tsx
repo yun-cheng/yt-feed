@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTabShown } from '../lib/tabShown'
+import { desktopApp } from '../lib/desktopApp'
 import { apiFetch } from '../lib/api'
 import { formatTime } from '../lib/time'
 import { formatSize, watchedRatio } from '../lib/local'
@@ -92,7 +93,36 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
     if (el && !el.muted) el.volume = Math.max(0, Math.min(1, volume / 100))
   }, [volume])
 
+  const [instantFull, setInstantFull] = useState(false)
+  const instantFullRef = useRef(false)
+  const setInstantFullscreen = (next: boolean) => {
+    const app = desktopApp()
+    if (!app?.setVideoFullscreen) return false
+    instantFullRef.current = next
+    setInstantFull(next)
+    void app.setVideoFullscreen(next).catch(() => {})
+    return true
+  }
+  useEffect(() => {
+    const app = desktopApp()
+    const off = app?.onVideoFullscreenExit?.(() => {
+      instantFullRef.current = false
+      setInstantFull(false)
+    })
+    return () => {
+      off?.()
+      if (instantFullRef.current) {
+        instantFullRef.current = false
+        void app?.setVideoFullscreen?.(false).catch(() => {})
+      }
+    }
+  }, [])
+
   const toggleFullscreen = () => {
+    if (desktopApp()?.setVideoFullscreen) {
+      setInstantFullscreen(!instantFullRef.current)
+      return
+    }
     if (document.fullscreenElement) document.exitFullscreen()
     else boxRef.current?.requestFullscreen?.()
   }
@@ -167,6 +197,11 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
         return
       }
       if (e.key === 'Escape') {
+        if (instantFullRef.current) {
+          e.preventDefault()
+          setInstantFullscreen(false)
+          return
+        }
         if (!document.fullscreenElement) onClose()
         return
       }
@@ -229,7 +264,10 @@ export default function LocalWatchPage({ video, folder, siblings, onClose, onSel
         ref={boxRef}
         tabIndex={-1}
         data-theme="dark"
-        className="relative w-full shrink-0 bg-black outline-none aspect-video [&:fullscreen]:aspect-auto"
+        className={instantFull
+          ? `fixed inset-0 z-[70] h-dvh w-screen bg-black outline-none ${!barShown ? 'cursor-none' : ''}`
+          : 'relative w-full shrink-0 bg-black outline-none aspect-video [&:fullscreen]:aspect-auto'
+        }
         // So the speed badge can size itself by the video's width, as the
         // watch page's captions and badge do.
         style={{ containerType: 'inline-size' }}

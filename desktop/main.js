@@ -13,7 +13,7 @@
 // Closing the last window keeps the app running in the menu bar, so the scans
 // carry on and the window comes back instantly; Quit stops everything.
 
-const { app, BaseWindow, Menu, Notification, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell, session } = require('electron')
+const { app, BaseWindow, Menu, Notification, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, shell, session } = require('electron')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -137,22 +137,38 @@ function createFrame({ bounds = null } = {}) {
     // centred in its height.
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 13 },
+    enableLargerThanScreen: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0f0f0f' : '#ffffff',
   })
-  const frame = { win, strip: null, tabs: [], active: null, fullscreen: false, videoFull: null, enteredForVideo: false, overview: null, overviewShown: false }
+  const frame = { win, strip: null, tabs: [], active: null, fullscreen: false, videoFull: null, enteredForVideo: false, enteredSimpleForVideo: false, preSimpleBounds: null, overview: null, overviewShown: false }
   frames.add(frame)
   if (!firstFrame) firstFrame = frame
 
   win.on('focus', () => {
     lastFocused = frame
+    if (frame.enteredSimpleForVideo && !win.isFullScreen()) {
+      win.setAlwaysOnTop(true, 'screen-saver')
+    }
     if (frame.active) {
       markSeen(frame.active)
       frame.active.view.webContents.focus()
     }
   })
   win.on('resize', () => layout(frame))
-  win.on('blur', cancelCmdHold)
-  win.on('enter-full-screen', () => { frame.fullscreen = true; sendState(frame); layout(frame) })
+  win.on('blur', () => {
+    cancelCmdHold()
+    if (frame.enteredSimpleForVideo) win.setAlwaysOnTop(false)
+  })
+  win.on('enter-full-screen', () => {
+    if (frame.enteredSimpleForVideo) {
+      frame.enteredSimpleForVideo = false
+      frame.preSimpleBounds = null
+      win.setAlwaysOnTop(false)
+    }
+    frame.fullscreen = true
+    sendState(frame)
+    layout(frame)
+  })
   win.on('leave-full-screen', () => {
     frame.fullscreen = false
     frame.enteredForVideo = false
@@ -164,6 +180,7 @@ function createFrame({ bounds = null } = {}) {
     // also release Chromium's HTML fullscreen element so the player doesn't
     // stay stuck at `:fullscreen` covering the whole window.
     if (vt && !vt.view.webContents.isDestroyed()) {
+      vt.view.webContents.send('video:fullscreen-exit')
       vt.view.webContents.executeJavaScript('if (document.fullscreenElement) document.exitFullscreen().catch(() => {})').catch(() => {})
     }
   })
@@ -223,6 +240,18 @@ function ensureStrip(frame) {
   // The strip never keeps the keyboard: a click on it hands it back to the page.
   strip.webContents.on('focus', () => { if (frame.active) frame.active.view.webContents.focus() })
   void strip.webContents.loadFile(path.join(__dirname, 'tabstrip.html'))
+  layout(frame)
+}
+
+/** Exit instant borderless video fullscreen and restore window bounds & chrome. */
+function exitVideoSimpleFullScreen(frame) {
+  if (frame.win.isDestroyed()) return
+  frame.win.setAlwaysOnTop(false)
+  if (frame.preSimpleBounds) {
+    frame.win.setBounds(frame.preSimpleBounds, false)
+  }
+  frame.win.setWindowButtonVisibility?.(true)
+  frame.preSimpleBounds = null
   layout(frame)
 }
 
@@ -360,12 +389,10 @@ function wireTab(frame, tab) {
   // Off the app's pages (the starting screen), no icon of theirs stays. A
   // page back from the cache keeps its own without telling again.
   wc.on('did-navigate', (_e, to) => { if (!isAppUrl(to) && tab.icon) { tab.icon = ''; sendState(owner()) } })
-  // A video's full screen: the window goes full screen if it wasn't, and the
-  // page takes all of it, strip and all. Deferring `setFullScreen` out of the
-  // HTML fullscreen callbacks is essential on Electron WebContentsView:
-  // calling `win.setFullScreen(false)` synchronously inside
-  // `leave-html-full-screen` interrupts Blink before `document.fullscreenElement`
-  // clears, leaving the player stuck in `:fullscreen` across the whole window.
+  // A video's HTML5 full screen (fallback when a page uses requestFullscreen):
+  // the window goes full screen if it wasn't, and the page takes all of it,
+  // strip and all. Deferring `setFullScreen` out of the HTML fullscreen
+  // callbacks keeps Blink's `document.fullscreenElement` consistent.
   wc.on('enter-html-full-screen', () => {
     const f = owner()
     f.videoFull = tab
@@ -425,6 +452,18 @@ function markSeen(tab) {
 }
 
 function selectTab(frame, tab) {
+  if (frame.videoFull && frame.videoFull !== tab) {
+    const vt = frame.videoFull
+    frame.videoFull = null
+    if (frame.enteredSimpleForVideo) {
+      frame.enteredSimpleForVideo = false
+      exitVideoSimpleFullScreen(frame)
+    }
+    if (!vt.view.webContents.isDestroyed()) {
+      vt.view.webContents.send('video:fullscreen-exit')
+      vt.view.webContents.executeJavaScript('if (document.fullscreenElement) document.exitFullscreen().catch(() => {})').catch(() => {})
+    }
+  }
   if (frame.active && frame.active !== tab && !frame.active.view.webContents.isDestroyed()) {
     // A picture of it as you leave it, for the tab overview.
     snapshot(frame.active)
@@ -458,6 +497,14 @@ function detach(frame, tab, { destroy = false } = {}) {
   const index = frame.tabs.indexOf(tab)
   if (index < 0) return
   const wasShown = frame.active === tab
+  if (frame.videoFull === tab) {
+    frame.videoFull = null
+    frame.enteredForVideo = false
+    if (frame.enteredSimpleForVideo) {
+      frame.enteredSimpleForVideo = false
+      exitVideoSimpleFullScreen(frame)
+    }
+  }
   const next = tabsLib.afterCloseWithOpener(openerList(frame), index, frame.tabs.indexOf(frame.active))
   frame.tabs.splice(index, 1)
   // Tabs it opened take its opener, as in Chrome; it takes none with it.
@@ -1225,7 +1272,7 @@ function saveSession() {
   // The window you're in first: it comes back in front.
   const order = frameList().sort((a, b) => (a === lastFocused ? -1 : b === lastFocused ? 1 : 0))
   const data = tabsLib.serializeSession(order.map((f) => ({
-    bounds: f.win.getNormalBounds(),
+    bounds: f.preSimpleBounds || f.win.getNormalBounds(),
     active: f.tabs.indexOf(f.active),
     tabs: f.tabs.map((t) => ({ url: tabUrl(t), title: t.title, icon: t.icon })),
   })), isAppUrl)
@@ -1442,6 +1489,36 @@ function appBridge() {
     if (!isAppUrl(e.senderFrame?.url || '')) throw new Error('not the app')
     const at = tabOfContents(e.sender)
     return at && at.tab.unseen ? new Promise((resolve) => at.tab.waiting.push(resolve)) : undefined
+  })
+  // Instant non-Spaces video fullscreen: bypasses Chromium's HTML5 fullscreen
+  // API and macOS's animated window resize by expanding directly to the active
+  // display's full bounds with `animate = false` (~2ms enter & exit).
+  ipcMain.handle('video:fullscreen', (e, on) => {
+    if (!isAppUrl(e.senderFrame?.url || '')) throw new Error('not the app')
+    const at = tabOfContents(e.sender)
+    if (!at) return false
+    const { frame: f, tab } = at
+    if (on) {
+      f.videoFull = tab
+      if (!f.win.isFullScreen() && !f.enteredSimpleForVideo) {
+        f.enteredSimpleForVideo = true
+        f.preSimpleBounds = f.win.getBounds()
+        const display = screen.getDisplayMatching(f.preSimpleBounds)
+        f.win.setWindowButtonVisibility?.(false)
+        f.win.setAlwaysOnTop(true, 'screen-saver')
+        f.win.setBounds(display.bounds, false)
+      }
+      layout(f)
+      return true
+    }
+    if (f.videoFull === tab) f.videoFull = null
+    if (f.enteredSimpleForVideo) {
+      f.enteredSimpleForVideo = false
+      exitVideoSimpleFullScreen(f)
+    } else {
+      layout(f)
+    }
+    return false
   })
 }
 

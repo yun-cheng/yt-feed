@@ -14,6 +14,13 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
   /** Resolves once this page's tab is on screen: at once, unless it was
    *  opened behind the one you're in (⌘-click), and then when you come to it. */
   whenShown: () => ipcRenderer.invoke('tab:when-shown'),
+  /** Instant non-Spaces video fullscreen (macOS simple fullscreen). */
+  setVideoFullscreen: (on) => ipcRenderer.invoke('video:fullscreen', !!on),
+  onVideoFullscreenExit: (cb) => {
+    const listener = () => cb()
+    ipcRenderer.on('video:fullscreen-exit', listener)
+    return () => ipcRenderer.removeListener('video:fullscreen-exit', listener)
+  },
   /** The tab overview's own (/tab-overview); the app answers only that page.
    *  list() → { windows: [{ id, current, tabs: [{ id, title, path, icon,
    *  shot, active, audible, loaded }] }] }. */

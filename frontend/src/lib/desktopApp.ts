@@ -18,6 +18,9 @@ export interface DesktopApp {
   /** Resolves once this page's tab is on screen (see lib/tabShown). Absent in
    *  versions of the app before tabs. */
   whenShown?(): Promise<void>
+  /** Toggle instant non-Spaces video fullscreen in the Mac app. */
+  setVideoFullscreen?(on: boolean): Promise<boolean>
+  onVideoFullscreenExit?(cb: () => void): () => void
 }
 
 export function desktopApp(): DesktopApp | null {
