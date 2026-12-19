@@ -193,16 +193,20 @@ def build_system(
 
     lang_name = _LANG_NAMES.get(lang, "")
     lang_rule = (
-        f"- Always reply in {lang_name}.\n"
+        f"- Always reply in {lang_name}. Write your entire response, including all follow-up suggestions, strictly in {lang_name} regardless of the transcript's language.\n"
         if lang_name
-        else "- Reply in the language the question is asked in.\n"
+        else "- Reply in the language the question is asked in. Write all follow-up suggestions in that same language too, regardless of the transcript's language.\n"
+    )
+    followup_lang = (
+        f"MUST be written in {lang_name}, even if the transcript is in another language"
+        if lang_name
+        else "MUST be written in the same language as your reply, even if the transcript is in another language"
     )
     followup_rule = (
         "\n- REQUIRED on EVERY reply: after your answer, add a blank line, then a "
         "line containing ONLY `---SUGGESTIONS---`, then 3 short, specific follow-up "
         "questions the viewer might want to ask next about this video, one per line "
-        "starting with `- ` (in the same language as your reply, no numbering or "
-        "extra commentary)."
+        f"starting with `- ` ({followup_lang}; no numbering or extra commentary)."
         if suggest_followups
         else ""
     )
@@ -308,15 +312,20 @@ def build_comments_system(
 
     lang_name = _LANG_NAMES.get(lang, "")
     lang_rule = (
-        f"- Always reply in {lang_name}."
+        f"- Always reply in {lang_name}. Write your entire response, including all follow-up suggestions, strictly in {lang_name} regardless of the comments' language."
         if lang_name
-        else "- Reply in the language the question is asked in."
+        else "- Reply in the language the question is asked in. Write all follow-up suggestions in that same language too, regardless of the comments' language."
+    )
+    followup_lang = (
+        f"MUST be written in {lang_name}, even if the comments are in another language"
+        if lang_name
+        else "MUST be written in the same language as your reply, even if the comments are in another language"
     )
     followup_rule = (
         "\n- REQUIRED on EVERY reply: after your answer, add a blank line, then a "
         "line containing ONLY `---SUGGESTIONS---`, then 3 short, specific follow-up "
         "questions the viewer might want to ask next, one per line starting with "
-        "`- ` (in the same language as your reply, no numbering or extra commentary)."
+        f"`- ` ({followup_lang}; no numbering or extra commentary)."
         if suggest_followups
         else ""
     )
@@ -574,10 +583,12 @@ async def ask(
     ]
     user_turn = question
     if p.suggest_followups and history:
+        lang_name = _LANG_NAMES.get(reply_lang, "")
+        lang_note = f"in {lang_name}" if lang_name else "in the same language as your reply"
         user_turn = (
             f"{question}\n\n"
             "(Remember: end your reply with a blank line, then `---SUGGESTIONS---`, "
-            "then 3 short follow-up questions starting with `- ` in the reply language.)"
+            f"then 3 short follow-up questions starting with `- ` {lang_note}.)"
         )
     turns.append({"role": "user", "content": user_turn})
 

@@ -476,3 +476,25 @@ async def test_suggest_followups_adds_rule_and_strips_suggestions_from_next_turn
     assert "---SUGGESTIONS---" not in seen3["system"]
     assert seen3["messages"][1]["content"] == "Short recap."
     assert seen3["messages"][3]["content"] == "Because of demand."
+
+
+async def test_suggest_followups_explicitly_enforces_reply_language(client, monkeypatch):
+    stub_captions(monkeypatch, CUES)
+    await client.put("/api/settings", json={"values": {"ask_lang": "zh-Hant"}})
+
+    seen1 = stub_model(monkeypatch, ["中文摘要。\n\n---SUGGESTIONS---\n- 還有什麼重點？"])
+    r1 = await client.post("/api/ask/vid_jp", json={
+        "question": "Summarise this video in about three sentences.",
+        "suggest_followups": True,
+    })
+    assert r1.status_code == 200
+    assert "MUST be written in Traditional Chinese" in seen1["system"]
+
+    seen2 = stub_model(monkeypatch, ["細節如下。\n\n---SUGGESTIONS---\n- 接下來呢？"])
+    r2 = await client.post("/api/ask/vid_jp", json={
+        "question": "還有什麼重點？",
+        "suggest_followups": True,
+    })
+    assert r2.status_code == 200
+    assert "in Traditional Chinese" in seen2["messages"][-1]["content"]
+
