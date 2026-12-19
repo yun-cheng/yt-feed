@@ -24,6 +24,7 @@ import WatchPage from './components/WatchPage'
 import type { SearchMode, TopBarVariant } from './components/TopBar'
 import ImportedPage from './components/ImportedPage'
 import YouTubeHomePage from './components/YouTubeHomePage'
+import LikedPage from './components/LikedPage'
 import HistoryPage from './components/HistoryPage'
 import ImportDialog from './components/ImportDialog'
 import type { ImportResult } from './components/ImportDialog'
@@ -38,7 +39,7 @@ import { DEFAULT_RANGE, formatAge, inWindow, parseAge, stampMs } from './lib/tim
 import { DEFAULT_PAGES, DEFAULT_WATCH_STATUSES, defaultsFor, setPageDefaultOverrides } from './lib/pageDefaults'
 import type { TimeRange } from './lib/timeWindow'
 import { t } from './lib/i18n'
-import { hasHomeSync, requestExtensionHomeSync } from './lib/ext'
+import { hasHomeSync, requestExtensionHomeSync, requestExtensionLikesSync } from './lib/ext'
 import { TITLE_RANK, useDocumentTitle } from './lib/title'
 import { savePref } from './lib/prefs'
 
@@ -224,7 +225,7 @@ export function filterByLength<T extends VideoItem>(videos: T[], lengths: string
 // mounted underneath with its scroll and loaded videos intact.
 // 'local' is the list of local folders; 'localfolder' is one folder's videos.
 // /local/:folderId/:videoId is likewise an OVERLAY over the folder page.
-type Page = 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
+type Page = 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
 
 type PathState = {
   page: Page
@@ -269,6 +270,7 @@ function parsePath(): PathState {
   if (path === '/youtube-home') return { page: 'youtubehome', ...base }
   if (path === '/channels') return { page: 'channels', ...base }
   if (path === '/watchlater') return { page: 'watchlater', ...base }
+  if (path === '/liked') return { page: 'liked', ...base }
   if (path === '/downloads') return { page: 'downloads', ...base }
   if (path === '/imported') return { page: 'imported', ...base }
   if (path === '/history') return { page: 'history', ...base }
@@ -305,28 +307,28 @@ const defaultRange = (page: string) => parseAge(defaultsFor(page).age) ?? DEFAUL
 // These same sets decide what the sidebar renders: a filter that can't change
 // what you're looking at shouldn't be there to click, and it shouldn't be in the
 // URL either. One table, so the two can't disagree.
-const USES_WINDOW = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'imported', 'downloads', 'history', 'playlist'])
+const USES_WINDOW = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'imported', 'downloads', 'history', 'playlist'])
 /** Whether a page has a time window at all (Channels, a grid of channels, doesn't). */
 export const pageHasWindow = (page: string) => USES_WINDOW.has(page)
-const USES_SORT = new Set(['feed', 'youtubehome', 'channel', 'channels', 'watchlater', 'imported', 'downloads', 'history', 'playlist'])
-const USES_WATCH = new Set(['feed', 'youtubehome', 'watchlater', 'channel', 'history', 'imported', 'playlist'])
+const USES_SORT = new Set(['feed', 'youtubehome', 'channel', 'channels', 'watchlater', 'liked', 'imported', 'downloads', 'history', 'playlist'])
+const USES_WATCH = new Set(['feed', 'youtubehome', 'watchlater', 'liked', 'channel', 'history', 'imported', 'playlist'])
 const USES_SHORTS = new Set(['feed', 'youtubehome', 'channel', 'history'])
 // Tags are attached to channels, so they only filter lists of subscribed
 // channels' videos. A channel page swaps them for that channel's own topics;
 // imported videos come from channels you don't follow and have no tags at all.
-const USES_TAGS = new Set(['feed', 'watchlater', 'history', 'channels'])
+const USES_TAGS = new Set(['feed', 'watchlater', 'liked', 'history', 'channels'])
 // "Show hidden channels" only changes the home feed's query.
 const USES_HIDDEN = new Set(['feed'])
 // "Summarised only" works anywhere videos are listed and a summary can exist:
 // the two server-paged lists filter in SQL (see routers/summaries.py's
 // summarised_video_ids), the rest client-side off the map every card already
 // reads. Not on `channels`, which lists channels rather than videos.
-const USES_SUMMARISED = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'history', 'imported', 'playlist'])
+const USES_SUMMARISED = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'history', 'imported', 'playlist'])
 // "How long is it" applies wherever videos are listed, for the same reason the
 // summarised filter does — and split the same way: the two server-paged lists
 // filter in SQL (LENGTH_BUCKETS in routers/tags.py), the rest client-side off
 // the duration every card already shows.
-const USES_LENGTH = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'history', 'imported', 'playlist'])
+const USES_LENGTH = new Set(['feed', 'youtubehome', 'channel', 'watchlater', 'liked', 'history', 'imported', 'playlist'])
 /**
  * The pages the search box can be confined to in place — every one that holds
  * its whole list already, so it filters on the client under the page's own
@@ -338,6 +340,7 @@ export const SEARCHABLE_PAGES: Partial<Record<Page, string>> = {
   channels: 'In channels',
   history: 'In history',
   watchlater: 'In Watch Later',
+  liked: 'In Liked',
   downloads: 'In downloads',
   imported: 'In imported',
   playlist: 'In this playlist',
@@ -544,6 +547,7 @@ function stateFromUrl() {
     watchStatuses: owns('feed', 'youtubehome', 'watchlater', 'imported') && q.watch !== null ? q.watch : loadWatchStatuses(),
     channelWatchStatuses: owns('channel') && q.watch !== null ? q.watch : defaultsFor('channel').watch,
     playlistWatchStatuses: owns('playlist') && q.watch !== null ? q.watch : defaultsFor('playlist').watch,
+    likedWatchStatuses: owns('liked') && q.watch !== null ? q.watch : defaultsFor('liked').watch,
     historyWatchStatuses: owns('history') && q.watch !== null ? q.watch : defaultsFor('history').watch,
     selectedLabel: owns('channel') ? q.label : null,
   }
@@ -736,6 +740,7 @@ const PAGE_TITLES: Partial<Record<Page, string>> = {
   youtubehome: 'YouTube Home',
   channels: 'Channels',
   watchlater: 'Watch Later',
+  liked: 'Liked',
   downloads: 'Downloads',
   playlists: 'Playlists',
   imported: 'Imported',
@@ -871,6 +876,147 @@ export default function App() {
       }).catch(() => {})
     }
   }
+
+  // ── Liked videos & ratings (two-way YouTube sync) ─────
+  const [likedVideos, setLikedVideos] = useState<VideoItem[]>([])
+  const [ratingsById, setRatingsById] = useState<Map<string, 'like' | 'dislike'>>(() => new Map())
+  const [likedSyncedAt, setLikedSyncedAt] = useState<string | null>(null)
+  const [likedSyncing, setLikedSyncing] = useState(false)
+  const [likedWaiting, setLikedWaiting] = useState(false)
+  const [likedError, setLikedError] = useState<string | null>(null)
+  const likedPollRef = useRef<number | null>(null)
+
+  const stopLikedPoll = useCallback(() => {
+    if (likedPollRef.current !== null) {
+      window.clearInterval(likedPollRef.current)
+      likedPollRef.current = null
+    }
+  }, [])
+
+  useEffect(() => stopLikedPoll, [stopLikedPoll])
+
+  const fetchLiked = useCallback(async (): Promise<{ synced_at: string | null; last_error: string | null } | null> => {
+    try {
+      const [listRes, mapRes, statusRes] = await Promise.all([
+        apiFetch('/api/likes'),
+        apiFetch('/api/likes/map'),
+        apiFetch('/api/likes/sync/status'),
+      ])
+      if (listRes.ok) setLikedVideos(await listRes.json())
+      if (mapRes.ok) {
+        const body = await mapRes.json()
+        const next = new Map<string, 'like' | 'dislike'>()
+        for (const [vid, r] of Object.entries(body?.ratings || {})) {
+          if (r === 'like' || r === 'dislike') next.set(vid, r)
+        }
+        setRatingsById(next)
+      }
+      if (statusRes.ok) {
+        const st = await statusRes.json()
+        const syncedAt = typeof st.synced_at === 'string' ? st.synced_at : null
+        const lastError = typeof st.last_error === 'string' && st.last_error ? st.last_error : null
+        setLikedSyncedAt(syncedAt)
+        return { synced_at: syncedAt, last_error: lastError }
+      }
+      return null
+    } catch {
+      return null
+    }
+  }, [])
+
+  useEffect(() => { void fetchLiked() }, [fetchLiked])
+
+  useEffect(() => {
+    if (page === 'liked') void fetchLiked()
+  }, [page, fetchLiked])
+
+  const rateVideo = useCallback((video: VideoItem, rating: 'like' | 'dislike' | 'none') => {
+    const vid = video.youtube_id
+    setRatingsById((prev) => {
+      const next = new Map(prev)
+      if (rating === 'none') next.delete(vid)
+      else next.set(vid, rating)
+      return next
+    })
+    setLikedVideos((prev) => {
+      const without = prev.filter((v) => v.youtube_id !== vid)
+      if (rating !== 'like') return without
+      return [{ ...video, created_at: new Date().toISOString() }, ...without]
+    })
+    apiFetch(`/api/likes/${vid}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rating,
+        title: video.title,
+        channel_id: video.channel_id,
+        channel_name: video.channel_name,
+        channel_thumbnail: video.channel_thumbnail || '',
+        thumbnail_url: video.thumbnail_url,
+        duration_seconds: video.duration_seconds,
+        published_at: video.published_at,
+        view_count: video.view_count,
+        like_count: video.like_count,
+        is_short: Boolean(video.is_short),
+        score: video.score,
+      }),
+    }).catch(() => {})
+  }, [])
+
+  const syncLikedVideos = useCallback(async () => {
+    if (likedSyncing) return
+    stopLikedPoll()
+    setLikedSyncing(true)
+    setLikedWaiting(false)
+    setLikedError(null)
+
+    if (hasHomeSync()) {
+      const reply = await requestExtensionLikesSync()
+      if (reply.ok) {
+        await fetchLiked()
+        setLikedSyncing(false)
+        return
+      }
+      setLikedError(reply.error || t('Could not reach the Chrome extension. Make sure Chrome is open with YT Feed companion reloaded.'))
+      setLikedSyncing(false)
+      return
+    }
+
+    const prevSyncedAt = likedSyncedAt
+    try {
+      const req = await apiFetch('/api/likes/sync/request', { method: 'POST' })
+      if (!req.ok) throw new Error(`HTTP ${req.status}`)
+    } catch {
+      setLikedError(t('Could not reach the Chrome extension. Make sure Chrome is open with YT Feed companion reloaded.'))
+      setLikedSyncing(false)
+      return
+    }
+
+    setLikedWaiting(true)
+    const startedAt = Date.now()
+    likedPollRef.current = window.setInterval(async () => {
+      const got = await fetchLiked()
+      if (got && got.synced_at && got.synced_at !== prevSyncedAt) {
+        stopLikedPoll()
+        setLikedWaiting(false)
+        setLikedSyncing(false)
+        return
+      }
+      if (got?.last_error) {
+        stopLikedPoll()
+        setLikedWaiting(false)
+        setLikedSyncing(false)
+        setLikedError(got.last_error)
+        return
+      }
+      if (Date.now() - startedAt > 65_000) {
+        stopLikedPoll()
+        setLikedWaiting(false)
+        setLikedSyncing(false)
+        setLikedError(t('Could not reach the Chrome extension. Make sure Chrome is open with YT Feed companion reloaded.'))
+      }
+    }, 2000)
+  }, [likedSyncing, likedSyncedAt, stopLikedPoll, fetchLiked])
 
   // ── Hidden channels (excluded from the home feed) ─────
   // Server-side now (syncs across devices); the feed query already excludes them.
@@ -1403,6 +1549,7 @@ export default function App() {
       setWatchStatuses(s.watchStatuses)
       setChannelWatchStatuses(s.channelWatchStatuses)
       setPlaylistWatchStatuses(s.playlistWatchStatuses)
+      setLikedWatchStatuses(s.likedWatchStatuses)
       setHistoryWatchStatuses(s.historyWatchStatuses)
       setSelectedLabel(s.selectedLabel)
       mainRef.current?.scrollTo({ top: 0 })
@@ -1528,6 +1675,10 @@ export default function App() {
   const togglePlaylistWatchStatus = useCallback((value: string) => {
     setPlaylistWatchStatuses(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value])
   }, [])
+  const [likedWatchStatuses, setLikedWatchStatuses] = useState<string[]>(init.likedWatchStatuses)
+  const toggleLikedWatchStatus = useCallback((value: string) => {
+    setLikedWatchStatuses(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value])
+  }, [])
 
   // New defaults from Settings. Every page's view is live at once and kept
   // until you change it, so a page whose default moved is put back on it now —
@@ -1626,6 +1777,7 @@ export default function App() {
     watch: page === 'channel' ? channelWatchStatuses
       : page === 'history' ? historyWatchStatuses
       : page === 'playlist' ? playlistWatchStatuses
+      : page === 'liked' ? likedWatchStatuses
       : watchStatuses,
     label: selectedLabel,
     showHidden,
@@ -1636,7 +1788,7 @@ export default function App() {
     q: page in SEARCHABLE_PAGES && searchPage !== page ? '' : searchInput,
     searchMode,
   }), [page, selectedChannelId, selectedPlaylistId, selectedTags, view, contentMode,
-    watchStatuses, channelWatchStatuses, historyWatchStatuses, playlistWatchStatuses, selectedLabel,
+    watchStatuses, channelWatchStatuses, historyWatchStatuses, playlistWatchStatuses, likedWatchStatuses, selectedLabel,
     showHidden, summarisedOnly, lengths, searchInput, searchPage, searchMode])
 
   // replaceState for reactive filter changes (tags, window, sort, …) — no new history entry
@@ -1823,7 +1975,7 @@ export default function App() {
 
   // ── Actions ───────────────────────────────────────────
   // pushState for explicit navigations (page/channel changes create a history entry)
-  const setPage = useCallback((p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
+  const setPage = useCallback((p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => {
     if (p !== page) leavePresetRef.current()
     // Push the bare page path; the URL-sync effect appends that page's filters
     // (replaceState) once the state below has settled.
@@ -1845,6 +1997,7 @@ export default function App() {
     if (p === 'channel') resetView('channel')
     // Every visit to History starts on its default — see historyWatchStatuses.
     if (p === 'history') setHistoryWatchStatuses(defaultsFor('history').watch)
+    if (p === 'liked') setLikedWatchStatuses(defaultsFor('liked').watch)
     if (p === 'local') { setLocalFolderId(null); setSelectedLocalVideoId(null) }
     if (p !== 'feed') setMobileMenuOpen(false)
   }, [selectedChannelId, selectedTags, page])
@@ -2227,10 +2380,12 @@ export default function App() {
   // own), so a preset reads and writes whichever one this page is showing.
   const pageWatch = page === 'history' ? historyWatchStatuses
     : page === 'channel' ? channelWatchStatuses
-    : page === 'playlist' ? playlistWatchStatuses : watchStatuses
+    : page === 'playlist' ? playlistWatchStatuses
+    : page === 'liked' ? likedWatchStatuses : watchStatuses
   const setPageWatch = page === 'history' ? setHistoryWatchStatuses
     : page === 'channel' ? setChannelWatchStatuses
-    : page === 'playlist' ? setPlaylistWatchStatuses : setWatchStatuses
+    : page === 'playlist' ? setPlaylistWatchStatuses
+    : page === 'liked' ? setLikedWatchStatuses : setWatchStatuses
   // History has no "unwatched" chip — nothing on a list of what you've watched
   // can match it. A preset carrying it would otherwise put a filter in force
   // with no chip on screen to show it or turn it off.
@@ -2393,6 +2548,7 @@ export default function App() {
           onSavePreset={offersPresets && hasAnyFilter(currentFilters) ? storePreset : null}
           collapsed={sidebarCollapsed}
           watchLaterCount={watchLater.length}
+          likedCount={likedVideos.length}
           tagFilteredCounts={tagFilteredCounts}
           hiddenCount={hiddenChannels.size}
           showHidden={showHidden}
@@ -2402,7 +2558,8 @@ export default function App() {
           watchStatuses={pageWatch}
           onToggleWatchStatus={page === 'history' ? toggleHistoryWatchStatus
             : page === 'channel' ? toggleChannelWatchStatus
-            : page === 'playlist' ? togglePlaylistWatchStatus : toggleWatchStatus}
+            : page === 'playlist' ? togglePlaylistWatchStatus
+            : page === 'liked' ? toggleLikedWatchStatus : toggleWatchStatus}
           watchStatusOptions={page === 'history' ? HISTORY_WATCH_OPTIONS : WATCH_STATUSES}
           filters={sidebarFilters}
           lengths={modeLengths}
@@ -2668,7 +2825,34 @@ export default function App() {
               )
             })()}
           </div>
-        ) : page === 'channel' && selectedChannelId ? (
+        ) : page === 'liked' ? (() => {
+          let result = filterByTime(likedVideos, view.age, v => v.created_at)
+          result = filterByTags(result, selectedTags, tags, tagChannels)
+          result = filterByWatchStatus(result, likedWatchStatuses, progressById)
+          result = filterBySummarised(result, summarisedOnly, summarisedIds)
+          result = filterByLength(result, lengths)
+          const likedQuery = searchPage === 'liked' ? searchInput.trim() : ''
+          result = filterByText(result, likedQuery)
+          return (
+            <LikedPage
+              videos={result}
+              totalCount={likedVideos.length}
+              syncedAt={likedSyncedAt}
+              syncing={likedSyncing}
+              waitingForExtension={likedWaiting}
+              error={likedError}
+              onSync={syncLikedVideos}
+              query={likedQuery}
+              sort={view.sort}
+              onChannelClick={selectChannel}
+              watchLaterIds={watchLaterIds}
+              onToggleWatchLater={toggleWatchLater}
+              onDownload={startDownload}
+              downloadIds={downloadIds}
+              progressById={progressById}
+            />
+          )
+        })() : page === 'channel' && selectedChannelId ? (
           <ChannelPage
             channelId={selectedChannelId}
             age={view.age}
@@ -2764,6 +2948,8 @@ export default function App() {
             isDownloaded={downloadIds.has(selectedVideoId)}
             hasLocalFile={readyDownloadIds.has(selectedVideoId)}
             downloadsKnown={downloadsKnown}
+            rating={ratingsById.get(selectedVideoId) ?? 'none'}
+            onRate={rateVideo}
           />
         </div>
       )}

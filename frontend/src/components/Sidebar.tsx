@@ -15,13 +15,14 @@ type Props = {
   // neither meaning is reached by cycling past the other.
   onExcludeTag?: (tag: string) => void
   onSetTags: (tags: string[]) => void
-  page: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
-  onPageChange: (p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => void
+  page: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'search' | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'localfolder' | 'settings' | 'admin'
+  onPageChange: (p: 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'playlists' | 'imported' | 'history' | 'local' | 'settings' | 'admin') => void
   onHome: () => void
   onToggleCollapse: () => void
   onClearFilter: () => void
   collapsed: boolean
   watchLaterCount?: number
+  likedCount?: number
   downloadsCount?: number
   playlistsCount?: number
   importedCount?: number
@@ -154,6 +155,12 @@ const LocalIcon = () => (
 const PlaylistsIcon = () => (
   <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
     <path d="M3 10h11v2H3v-2zm0-4h11v2H3V6zm0 8h7v2H3v-2zm13-1v8l6-4-6-4z"/>
+  </svg>
+)
+
+const LikedIcon = () => (
+  <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M14 9V5a3 3 0 00-3-3l-4 9v11h11.28a2 2 0 002-1.7l1.38-9a2 2 0 00-2-2.3H14zM7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3" />
   </svg>
 )
 
@@ -457,7 +464,7 @@ const PresetSection = ({
 
 const ALL_FILTERS = { watchStatus: true, tags: true, hidden: true, contentMode: true, summarised: true, length: true }
 
-export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag, onSetTags, page, onPageChange, onHome, onToggleCollapse, onClearFilter, collapsed, watchLaterCount, downloadsCount, playlistsCount, importedCount, localFoldersCount, watchStatuses, onToggleWatchStatus, watchStatusOptions = WATCH_STATUSES, tagFilteredCounts, filters = ALL_FILTERS, lengths, onToggleLength, presets, activePresetId, onSavePreset, onApplyPreset, onDeletePreset, hiddenCount, showHidden, onToggleShowHidden, summarisedOnly, onToggleSummarised, channelMode, channelLabels, channelLabelsBuilding, channelHasTopics, selectedLabel, onToggleLabel }: Props) {
+export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag, onSetTags, page, onPageChange, onHome, onToggleCollapse, onClearFilter, collapsed, watchLaterCount, likedCount, downloadsCount, playlistsCount, importedCount, localFoldersCount, watchStatuses, onToggleWatchStatus, watchStatusOptions = WATCH_STATUSES, tagFilteredCounts, filters = ALL_FILTERS, lengths, onToggleLength, presets, activePresetId, onSavePreset, onApplyPreset, onDeletePreset, hiddenCount, showHidden, onToggleShowHidden, summarisedOnly, onToggleSummarised, channelMode, channelLabels, channelLabelsBuilding, channelHasTopics, selectedLabel, onToggleLabel }: Props) {
   const showHiddenToggle = filters.hidden && !!hiddenCount
   // Only where this app manages a sync server, for its owner.
   const admin = useSyncAdmin()
@@ -534,6 +541,20 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
             {!!watchLaterCount && (
               <span className="absolute top-2 right-2.5 text-[9px] bg-blue-500 text-white rounded-full w-4 h-4 flex items-center justify-center font-bold">
                 {watchLaterCount > 9 ? '9+' : watchLaterCount}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => onPageChange('liked')}
+            className={`w-full flex flex-col items-center gap-0.5 py-3 transition-colors relative ${
+              page === 'liked' ? 'text-white' : 'text-shade-99 hover:text-white'
+            }`}
+          >
+            <LikedIcon />
+            <span className="text-[10px]">{t('Liked')}</span>
+            {!!likedCount && (
+              <span className="absolute top-2 right-2.5 text-[9px] bg-blue-500 text-white rounded-full w-4 h-4 flex items-center justify-center font-bold">
+                {likedCount > 9 ? '9+' : likedCount}
               </span>
             )}
           </button>
@@ -686,6 +707,22 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
           {!!watchLaterCount && (
             <span className="ml-auto text-xs bg-shade-3a text-shade-aa rounded-full px-2 py-0.5 font-medium">
               {watchLaterCount}
+            </span>
+          )}
+        </button>
+        <button
+          onClick={() => onPageChange('liked')}
+          className={`w-full flex items-center gap-4 px-4 py-2.5 text-sm transition-colors ${
+            page === 'liked'
+              ? 'bg-shade-27 text-white font-medium'
+              : 'text-shade-aa hover:bg-shade-1a hover:text-white'
+          }`}
+        >
+          <LikedIcon />
+          {t('Liked')}
+          {!!likedCount && (
+            <span className="ml-auto text-xs bg-shade-3a text-shade-aa rounded-full px-2 py-0.5 font-medium">
+              {likedCount}
             </span>
           )}
         </button>

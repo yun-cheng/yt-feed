@@ -28,7 +28,7 @@ import DanmakuPhrases from './DanmakuPhrases'
 import { loadDanmaku, saveDanmaku } from '../lib/danmaku'
 import { loadChatOverlay, saveChatOverlay } from '../lib/chatOverlay'
 import { DictionaryTip, useCaptionLookup, type CaptionLookup } from './CaptionLookup'
-import { videoPanelDefault, type PanelTabKey } from '../lib/videoPanel'
+import { videoPanelDefault, type PanelTabKey, type VideoPanelTab } from '../lib/videoPanel'
 import AskPanel from './AskPanel'
 import type { StoryboardInfo } from '../lib/storyboard'
 import { chapterAt, type Chapter } from '../lib/chapters'
@@ -91,6 +91,8 @@ type Props = {
   // Whether hasLocalFile is an answer yet: the downloads list is fetched once at
   // startup, so on a cold load of /watch/:id it can still be in flight here.
   downloadsKnown: boolean
+  rating?: 'like' | 'dislike' | 'none'
+  onRate?: (video: VideoItem, rating: 'like' | 'dislike' | 'none') => void
 }
 
 /** A transcript line with the searched-for text marked. */
@@ -281,8 +283,8 @@ const SyncIcon = () => (
 )
 
 // One icon per tab, shared by the switch under the video and the panel over it
-// (which alone has Chapters, Bookmarks, Repeat and Notes).
-const TAB_ICONS: Record<PanelTabKey, ReactNode> = {
+// (which alone has Chapters/Bookmarks/Repeat, and Notes).
+const TAB_ICONS: Record<PanelTabKey | VideoPanelTab, ReactNode> = {
   info: (
     <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
       <circle cx="12" cy="12" r="9" />
@@ -299,25 +301,10 @@ const TAB_ICONS: Record<PanelTabKey, ReactNode> = {
       <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
     </svg>
   ),
-  // A list whose items start at points: a chapter is a title at a time.
-  chapters: (
-    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
-      <path strokeLinecap="round" d="M9 6h11M9 12h11M9 18h11" />
-      <circle cx="4.5" cy="6" r="1" fill="currentColor" />
-      <circle cx="4.5" cy="12" r="1" fill="currentColor" />
-      <circle cx="4.5" cy="18" r="1" fill="currentColor" />
-    </svg>
-  ),
   // The bookmark button's own shape, outlined.
   bookmarks: (
     <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
       <path strokeLinejoin="round" d="M17 3H7a2 2 0 0 0-2 2v16l7-3.5 7 3.5V5a2 2 0 0 0-2-2z" />
-    </svg>
-  ),
-  // The repeat button's arrows, outlined.
-  loops: (
-    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3" />
     </svg>
   ),
   // A page with a pencil: what you write about the video.
@@ -360,7 +347,7 @@ const PANEL_THUMB_W = 96
  * A row being written on (`editing` — a bookmark's note) shows its editor in
  * place of the line, and stops seeking until it's done.
  */
-export function PanelRows({ rows, activeRow, onSeek, busy = false, leading, trailing, line, editing, empty }: {
+export function PanelRows({ rows, activeRow, onSeek, busy = false, follow = true, leading, trailing, line, editing, empty }: {
   /** `when` stands in for the time where a row is more than a moment — a
    *  passage's range — and `title` says what pressing it does, where that's
    *  more than seeking. */
@@ -369,6 +356,8 @@ export function PanelRows({ rows, activeRow, onSeek, busy = false, leading, trai
   /** A row pressed: where it starts, and which row it is. */
   onSeek: (seconds: number, row: number) => void
   busy?: boolean
+  /** Whether to follow the play head and offer Sync to video (off while searching). */
+  follow?: boolean
   /** Something drawn ahead of a row's time — a bookmark's picture. */
   leading?: (i: number) => ReactNode
   /** Something to do to a row, beside it — a bookmark's remove button. */
@@ -391,7 +380,7 @@ export function PanelRows({ rows, activeRow, onSeek, busy = false, leading, trai
     const delta = row.getBoundingClientRect().top - box.getBoundingClientRect().top
     box.scrollTo({ top: box.scrollTop + delta - (box.clientHeight - row.clientHeight) / 2 })
   }
-  useEffect(() => { if (following) center() }, [activeRow, following])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (follow && following) center() }, [activeRow, following, follow])  // eslint-disable-line react-hooks/exhaustive-deps
   const onScroll = () => {
     const row = rowRef.current
     const box = boxRef.current
@@ -438,7 +427,7 @@ export function PanelRows({ rows, activeRow, onSeek, busy = false, leading, trai
         )}
         {busy && <p className="px-1.5 py-2 text-xs text-shade-aa">{t('Translating…')}</p>}
       </div>
-      {!following && (
+      {follow && !following && (
         <button
           onClick={() => setFollowing(true)}
           aria-label={t('Sync to video')}
@@ -496,8 +485,16 @@ function markLine(note: string, found: string, aside?: string) {
   )
 }
 
-export default function WatchPage({ videoId, video, nextFilter = '', startAt, initialPanel, onChannelClick, onDownload, isDownloaded, hasLocalFile, downloadsKnown }: Props) {
+export default function WatchPage({ videoId, video, nextFilter = '', startAt, initialPanel, onChannelClick, onDownload, isDownloaded, hasLocalFile, downloadsKnown, rating = 'none', onRate }: Props) {
   const [meta, setMeta] = useState<VideoItem | null>(video ?? null)
+  // Remember the rating when this video first opened so toggling Like locally
+  // adjusts the displayed count by +1 / -1 without double-counting already-liked videos.
+  const baseRatingRef = useRef<{ videoId: string; rating: 'like' | 'dislike' | 'none' }>({ videoId, rating })
+  if (baseRatingRef.current.videoId !== videoId) {
+    baseRatingRef.current = { videoId, rating }
+  }
+  const likeDelta = (rating === 'like' ? 1 : 0) - (baseRatingRef.current.rating === 'like' ? 1 : 0)
+  const shownLikeCount = Math.max(0, (meta?.like_count ?? 0) + likeDelta)
   useDocumentTitle(
     meta?.youtube_id === videoId ? meta.title : null,
     TITLE_RANK.video,
@@ -642,9 +639,19 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // The right-hand panel holds one of two things at a time. A single state
   // rather than a boolean each, because they share the slot: opening one closes
   // the other, and `null` is the page back at its one-column shape.
+  // Desktop (>= 768px, matching App.tsx's mobile boundary) keeps Info,
+  // Comments, Transcript, and Ask AI exclusively in the video side panel,
+  // leaving a slim title + metadata + actions header under the player.
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() => matchMedia('(min-width: 768px)').matches)
+  useEffect(() => {
+    const mq = matchMedia('(min-width: 768px)')
+    const on = () => setIsDesktopViewport(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
   const [sidePanel, setSidePanel] = useState<'transcript' | 'ask' | null>(initialPanel ?? null)
-  const showTranscript = sidePanel === 'transcript'
-  const showAsk = sidePanel === 'ask'
+  const showTranscript = !isDesktopViewport && sidePanel === 'transcript'
+  const showAsk = !isDesktopViewport && sidePanel === 'ask'
   // The left panel's two tabs: everything about the video, or its comments. A
   // tab rather than a section under the description, so reading the comments
   // doesn't start with scrolling past everything else. Back on Info for every
@@ -660,7 +667,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // Off for every new video, like the Comments tab: left on, whatever it opens
   // on would be fetched for every video you opened after it. Each video starts
   // it on the tab Settings names; a tab picked on a video lasts for that video.
-  const [panelOnVideo, setPanelOnVideo] = useState(false)
+  // On desktop, an explicit `initialPanel` (e.g. a summary notification opening
+  // Ask AI) opens the video side panel straight to that tab.
+  const [panelOnVideo, setPanelOnVideo] = useState(() => Boolean(initialPanel && matchMedia('(min-width: 768px)').matches))
   // Shown for a look instead: the pointer rested on the middle of the video's
   // edge on the panel's side, and it goes again when the pointer leaves the
   // panel. Only the bar's button and `g` open it to stay.
@@ -670,7 +679,17 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const panelBoxRef = useRef<HTMLDivElement>(null)
   // Opened to stay, or closed: either way it's no longer a look.
   useEffect(() => { setPanelPeek(false) }, [panelOnVideo])
-  const [panelTab, setPanelTab] = useState<PanelTabKey>(videoPanelDefault)
+  const initialPanelTab = (): PanelTabKey => {
+    if (initialPanel && matchMedia('(min-width: 768px)').matches) return initialPanel
+    const def = videoPanelDefault()
+    return def === 'comments' ? 'info' : def
+  }
+  const initialInfoSubTab = (): 'info' | 'comments' =>
+    videoPanelDefault() === 'comments' ? 'comments' : 'info'
+  const [panelTab, setPanelTab] = useState<PanelTabKey>(initialPanelTab)
+  const [infoSubTab, setInfoSubTab] = useState<'info' | 'comments'>(initialInfoSubTab)
+  const [infoSubKept, setInfoSubKept] = useState<('info' | 'comments')[]>([])
+  const [marksSubTab, setMarksSubTab] = useState<'chapters' | 'bookmarks' | 'loops' | null>(null)
   // The panel's tabs opened so far on this video. Each stays mounted from its
   // first opening — hidden, not thrown away — so switching tabs or closing the
   // panel keeps where you'd scrolled to, the replies you'd opened, a half-typed
@@ -684,9 +703,12 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     setDetailsTab('info')
     setCommentSort('top')
     setShowSortMenu(false)
-    setPanelOnVideo(false)
+    setPanelOnVideo(Boolean(initialPanel && matchMedia('(min-width: 768px)').matches))
     setPanelPeek(false)
-    setPanelTab(videoPanelDefault())
+    setPanelTab(initialPanelTab())
+    setInfoSubTab(initialInfoSubTab())
+    setInfoSubKept([])
+    setMarksSubTab(null)
     setPanelKept([])
   }, [videoId])
   const activeRowRef = useRef<HTMLButtonElement>(null)
@@ -756,6 +778,30 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     if (document.fullscreenElement) document.exitFullscreen()
     else playerBoxRef.current?.requestFullscreen?.()
   }
+  // Chromium can leave an element with `container-type: inline-size` +
+  // `aspect-ratio` holding its stale fullscreen height after leaving the top
+  // layer, pushing the info strip under the video out of view. Resetting
+  // containerType across a forced reflow guarantees the player snaps back.
+  useEffect(() => {
+    let raf = 0
+    const relayout = () => {
+      const box = playerBoxRef.current
+      if (!box || document.fullscreenElement) return
+      box.style.containerType = 'normal'
+      void box.offsetHeight
+      box.style.containerType = 'inline-size'
+    }
+    const onFsChange = () => {
+      if (document.fullscreenElement) return
+      relayout()
+      raf = requestAnimationFrame(relayout)
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      cancelAnimationFrame(raf)
+    }
+  }, [])
   // Which source we're playing. Chosen ONCE, the moment the downloads list is
   // known, and never revisited: swapping players mid-playback would drop the
   // video back to zero, so a download that finishes while you watch applies the
@@ -930,77 +976,60 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // another (and, if that were Comments, fetching them for nothing). Chapters
   // is only ever picked once they've arrived, so it falls back only if the
   // video had none after all.
+  const activeMarksSubTab: 'chapters' | 'bookmarks' | 'loops' =
+    marksSubTab === 'chapters' ? (chapters.length ? 'chapters' : 'bookmarks')
+      : marksSubTab ?? (chapters.length ? 'chapters' : 'bookmarks')
   const panelTabShown: PanelTabKey =
     ((panelTab === 'transcript' || panelTab === 'ask') && captions !== null && !hasCaptions)
-      || (panelTab === 'chapters' && !chapters.length)
       || (panelTab === 'chat' && !hasChat)
       ? 'info' : panelTab
   const panelShows = (tab: PanelTabKey) => panelOpen && panelTabShown === tab
   // Kept once shown. Read as "kept, or showing now" so a tab's first render
   // doesn't wait a frame for the effect that records it.
   const panelKeeps = (tab: PanelTabKey) => panelKept.includes(tab) || panelShows(tab)
+  const infoSubKeeps = (sub: 'info' | 'comments') => infoSubKept.includes(sub) || (panelShows('info') && infoSubTab === sub)
   useEffect(() => {
     if (panelOpen && !panelKept.includes(panelTabShown)) setPanelKept((k) => [...k, panelTabShown])
   }, [panelOpen, panelTabShown])  // eslint-disable-line react-hooks/exhaustive-deps
-  // Every tab, whatever the page's own switch holds at this width. Transcript
-  // and Ask go once the video turns out to have no captions; Chapters comes
-  // once it turns out to have some. Bookmarks is always there — empty, it says
-  // how to make one, and so is Notes. Chat comes only on a finished stream
-  // whose chat was kept. The video's own map of itself, yours, and what you've
-  // written about it follow Info; what other people said (comments, then the
-  // stream's chat), what's said in it, and asking about it come after.
+  useEffect(() => {
+    if (panelShows('info') && !infoSubKept.includes(infoSubTab)) setInfoSubKept((k) => [...k, infoSubTab])
+  }, [panelOpen, panelTabShown, infoSubTab])  // eslint-disable-line react-hooks/exhaustive-deps
+  // Every tab, whatever the page's own switch holds at this width. Info holds
+  // Info and Comments under subtabs; Bookmarks holds Chapters (when the video
+  // has any), Bookmarks, and Repeat under subtabs; Notes is always there.
+  // Chat comes only on a finished stream whose chat was kept; Transcript and
+  // Ask go once the video turns out to have no captions.
+  const marksTabLabel = chapters.length ? t('Chapters, Bookmarks & Repeat') : t('Bookmarks & Repeat')
   const panelTabs: { key: PanelTabKey; label: string; icon: ReactNode }[] = [
-    { key: 'info', label: t('Info'), icon: TAB_ICONS.info },
-    ...(chapters.length ? [{ key: 'chapters' as const, label: t('Chapters'), icon: TAB_ICONS.chapters }] : []),
-    { key: 'bookmarks', label: t('Bookmarks'), icon: TAB_ICONS.bookmarks },
-    { key: 'loops', label: t('Repeat'), icon: TAB_ICONS.loops },
+    { key: 'info', label: t('Info & Comments'), icon: TAB_ICONS.info },
+    { key: 'bookmarks', label: marksTabLabel, icon: TAB_ICONS.bookmarks },
     { key: 'notes', label: t('Notes'), icon: TAB_ICONS.notes },
-    { key: 'comments', label: t('Comments'), icon: TAB_ICONS.comments },
     ...(hasChat ? [{ key: 'chat' as const, label: t('Chat'), icon: TAB_ICONS.chat }] : []),
     ...(captions === null || hasCaptions ? [
       { key: 'transcript' as const, label: t('Transcript'), icon: TAB_ICONS.transcript },
       { key: 'ask' as const, label: t('Ask AI'), icon: TAB_ICONS.ask },
     ] : []),
   ]
-  // One fetch for both places the comments show: asked for by whichever opens
-  // first, and already there for the other.
-  const commentsFeed = useComments(videoId, commentSort, activeTab === 'comments' || panelShows('comments'))
+  // One fetch for both places the comments show: quietly prefetches the fast
+  // top-40 pass once the tab is visible and metadata + captions have settled,
+  // while deferring the slower replies walk until Comments is actually opened.
+  const commentsFeed = useComments(
+    videoId,
+    commentSort,
+    (!isDesktopViewport && activeTab === 'comments') || (panelShows('info') && infoSubTab === 'comments'),
+    tabShown && Boolean(meta) && captions !== null,
+  )
   // Likewise the transcript: its rows, and the play-head tick that moves its
   // highlight, are wanted while either place shows it.
   const transcriptWanted = showTranscript || panelShows('transcript')
   // And the play head, for whichever list of moments is showing.
-  const timeWanted = transcriptWanted || panelShows('chapters') || panelShows('bookmarks') || panelShows('chat') || chatFloats
+  const timeWanted = transcriptWanted
+    || (panelShows('bookmarks') && (activeMarksSubTab === 'chapters' || activeMarksSubTab === 'bookmarks'))
+    || panelShows('chat')
+    || chatFloats
   // One fetch of the chat replay for every place it shows.
   const chatFeed = useChatReplay(videoId, hasChat && (panelShows('chat') || chatFloats || danmakuFlies))
-  const actions: Action[] = !meta ? [] : [
-    ...(hasCaptions && !panelsAsTabs ? [
-      {
-        key: 'transcript',
-        label: t('Transcript'),
-        icon: (
-          <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
-          </svg>
-        ),
-        active: showTranscript,
-        onClick: () => setSidePanel((v) => (v === 'transcript' ? null : 'transcript')),
-      },
-      {
-        // Same gate as the transcript: the answers are read off the captions.
-        key: 'ask',
-        label: t('Ask AI'),
-        // The sparkle every product uses for "a model did this". A speech
-        // bubble would read as chat with a person, and it isn't one.
-        icon: (
-          <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-            <path d="M12 2l1.9 5.2L19 9l-5.1 1.8L12 16l-1.9-5.2L5 9l5.1-1.8L12 2z" />
-            <path d="M18.5 14l.85 2.3 2.15.7-2.15.7-.85 2.3-.85-2.3-2.15-.7 2.15-.7.85-2.3z" />
-          </svg>
-        ),
-        active: showAsk,
-        onClick: () => setSidePanel((v) => (v === 'ask' ? null : 'ask')),
-      },
-    ] : []),
+  const videoActions: Action[] = !meta ? [] : [
     // Share copies the video's own link, from its start: the moment you're at
     // is what "Open on YouTube" carries, and a link to send isn't about that.
     {
@@ -1038,6 +1067,37 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       disabled: isDownloaded,
       onClick: () => onDownload(meta),
     },
+  ]
+  const actions: Action[] = !meta ? [] : [
+    ...(hasCaptions && !panelsAsTabs ? [
+      {
+        key: 'transcript',
+        label: t('Transcript'),
+        icon: (
+          <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+          </svg>
+        ),
+        active: showTranscript,
+        onClick: () => setSidePanel((v) => (v === 'transcript' ? null : 'transcript')),
+      },
+      {
+        // Same gate as the transcript: the answers are read off the captions.
+        key: 'ask',
+        label: t('Ask AI'),
+        // The sparkle every product uses for "a model did this". A speech
+        // bubble would read as chat with a person, and it isn't one.
+        icon: (
+          <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+            <path d="M12 2l1.9 5.2L19 9l-5.1 1.8L12 16l-1.9-5.2L5 9l5.1-1.8L12 2z" />
+            <path d="M18.5 14l.85 2.3 2.15.7-2.15.7-.85 2.3-.85-2.3-2.15-.7 2.15-.7.85-2.3z" />
+          </svg>
+        ),
+        active: showAsk,
+        onClick: () => setSidePanel((v) => (v === 'ask' ? null : 'ask')),
+      },
+    ] : []),
+    ...videoActions,
   ]
   /* The whole stack carries its labels or none of it does, switch and actions
    * alike, and it carries them while the labelled stack still leaves ~220px of
@@ -1808,8 +1868,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // An open transcript on a wide screen turns the details pane into a fixed-height
   // two-column layout. Only while pinned: unpinned, the page itself scrolls and
   // there's no pane height to fill.
-  const twoCol = sidePanel !== null && !!captions?.length
-  const fillsPane = pinned && twoCol
+  const twoCol = !isDesktopViewport && sidePanel !== null && !!captions?.length
+  const effectivePinned = !isDesktopViewport && pinned
+  const fillsPane = effectivePinned && twoCol
 
   // Word-segment tracks (auto captions) reveal word-by-word and split sentences
   // mid-clause across cues, so stitching them into whole sentences reads far
@@ -1835,9 +1896,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // Off a file, each picture is grabbed from the file itself — only once the
   // list it's in is showing, and then kept. A passage's picture is its start.
   const momentFrame = useFileFrames(playLocal ? localSrc : null, [
-    ...(showBookmarkMenu || panelShows('bookmarks') ? marks.bookmarks.map((b) => b.position_seconds) : []),
-    ...(showLoopMenu || panelShows('loops') ? marks.loops.map((l) => l.a ?? 0) : []),
-    ...(showChapterMenu || panelShows('chapters') ? chapters.map((c) => c.start) : []),
+    ...(showBookmarkMenu || (panelShows('bookmarks') && activeMarksSubTab === 'bookmarks') ? marks.bookmarks.map((b) => b.position_seconds) : []),
+    ...(showLoopMenu || (panelShows('bookmarks') && activeMarksSubTab === 'loops') ? marks.loops.map((l) => l.a ?? 0) : []),
+    ...(showChapterMenu || (panelShows('bookmarks') && activeMarksSubTab === 'chapters') ? chapters.map((c) => c.start) : []),
   ])
   const chapterRows = useMemo(
     () => chapters.map((c) => ({ start: c.start, text: c.title, frame: momentFrame(c.start) })),
@@ -1916,6 +1977,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     const rows = transcript.map((s, i) => ({ s, i }))
     return q ? rows.filter(({ s }) => s.text.toLowerCase().includes(q)) : rows
   }, [transcript, transcriptQuery])
+  const panelTranscriptRows = useMemo(
+    () => (searching ? visibleRows.map(({ s }) => s) : transcript),
+    [searching, visibleRows, transcript],
+  )
+  const panelActiveTranscriptRow = searching
+    ? visibleRows.findIndex(({ i }) => i === activeRow)
+    : activeRow
 
   // Follow the play head, unless the reader has scrolled away (see
   // onTranscriptScroll) or is searching — a filtered list is theirs to read.
@@ -2266,6 +2334,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         e.preventDefault()
         setDanmaku((d) => ({ ...d, on: !d.on }))
       } else if (action === 'pin') {
+        if (matchMedia('(min-width: 768px)').matches) return
         // The same toggle the pin button makes: whether the player holds its
         // place while the details scroll, or the whole page scrolls together.
         // Deciding that is a thing you do WHILE reading the comments, which is
@@ -2545,46 +2614,87 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         >
           {panelKeeps('info') && (
             <PanelTab shown={panelTabShown === 'info'}>
-              <PanelScroll>
-                <p className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{shownInfoTitle}</p>
-                {meta && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-shade-aa">
-                    <a
-                      href={`/channel/${meta.channel_id}`}
-                      onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(meta.channel_id) }}
-                      className="font-medium text-white transition-colors hover:text-blue-400"
-                    >
-                      {meta.channel_name || t('Unknown')}
-                    </a>
-                    <span className="text-shade-99">·</span>
-                    <span>{t('{count} views', { count: formatCount(meta.view_count) })}</span>
-                    <span className="text-shade-99">·</span>
-                    <span>{timeAgo(meta.published_at)}</span>
-                  </div>
+              <div className="shrink-0 px-3 pb-1.5 pt-1">
+                <div role="tablist" aria-label={t('Info & Comments')} className="flex items-center rounded-full bg-white/10 p-0.5">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={infoSubTab === 'info'}
+                    title={t('Info')}
+                    onClick={() => setInfoSubTab('info')}
+                    className={`flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-full px-2 py-1 text-xs font-medium transition-colors ${
+                      infoSubTab === 'info' ? 'bg-white text-black' : 'text-shade-cc hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{t('Info')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={infoSubTab === 'comments'}
+                    title={t('Comments')}
+                    onClick={() => setInfoSubTab('comments')}
+                    className={`flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-full px-2 py-1 text-xs font-medium transition-colors ${
+                      infoSubTab === 'comments' ? 'bg-white text-black' : 'text-shade-cc hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{t('Comments')}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="relative min-h-0 flex-1">
+                {infoSubKeeps('info') && (
+                  <PanelTab shown={infoSubTab === 'info'}>
+                    <PanelScroll>
+                      <p className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{shownInfoTitle}</p>
+                      {meta && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-shade-aa">
+                          <a
+                            href={`/channel/${meta.channel_id}`}
+                            onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(meta.channel_id) }}
+                            className="font-medium text-white transition-colors hover:text-blue-400"
+                          >
+                            {meta.channel_name || t('Unknown')}
+                          </a>
+                          <span className="text-shade-99">·</span>
+                          <span>{t('{count} views', { count: formatCount(meta.view_count) })}</span>
+                          <span className="text-shade-99">·</span>
+                          <span>{timeAgo(meta.published_at)}</span>
+                          {meta.view_count > 0 && (
+                            <>
+                              <span className="text-shade-99">·</span>
+                              <span>{t('{count} likes', { count: formatCount(meta.like_count) })}</span>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {infoTranslateButton && (
+                        <div className="mt-2">{infoTranslateButton}</div>
+                      )}
+                      {shownInfoDescription && (
+                        <div className="mt-2 whitespace-pre-wrap text-(length:--panel-body) leading-snug text-shade-dd [overflow-wrap:anywhere]">
+                          {linkify(shownInfoDescription, seekTo)}
+                        </div>
+                      )}
+                    </PanelScroll>
+                  </PanelTab>
                 )}
-                {infoTranslateButton && (
-                  <div className="mt-2">{infoTranslateButton}</div>
+                {infoSubKeeps('comments') && (
+                  <PanelTab shown={infoSubTab === 'comments'}>
+                    <PanelScroll padded={false}>
+                      <CommentList
+                        videoId={videoId}
+                        feed={commentsFeed}
+                        sort={commentSort}
+                        onSortChange={setCommentSort}
+                        onSeek={seekTo}
+                        onChannelClick={onChannelClick}
+                        compact
+                      />
+                    </PanelScroll>
+                  </PanelTab>
                 )}
-                {shownInfoDescription && (
-                  <div className="mt-2 whitespace-pre-wrap text-(length:--panel-body) leading-snug text-shade-dd [overflow-wrap:anywhere]">
-                    {linkify(shownInfoDescription, seekTo)}
-                  </div>
-                )}
-              </PanelScroll>
-            </PanelTab>
-          )}
-          {panelKeeps('comments') && (
-            <PanelTab shown={panelTabShown === 'comments'}>
-              <PanelScroll padded={false}>
-                <CommentList
-                  videoId={videoId}
-                  feed={commentsFeed}
-                  sort={commentSort}
-                  onSeek={seekTo}
-                  onChannelClick={onChannelClick}
-                  compact
-                />
-              </PanelScroll>
+              </div>
             </PanelTab>
           )}
           {panelKeeps('chat') && hasChat && (
@@ -2605,38 +2715,26 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
               />
             </PanelTab>
           )}
-          {panelKeeps('chapters') && (
-            <PanelTab shown={panelTabShown === 'chapters'}>
-              <PanelRows
-                rows={chapterRows}
-                activeRow={activeChapter}
-                onSeek={seekTo}
-                leading={(i) => (
-                  <MomentThumb time={chapterRows[i].start} width={PANEL_THUMB_W} frame={chapterRows[i].frame} storyboard={storyboard} />
-                )}
-              />
-            </PanelTab>
-          )}
           {panelKeeps('transcript') && (
             <PanelTab shown={panelTabShown === 'transcript'}>
-              {(captionLangs.length > 1 || aiTranslateAvailable) && (
-                <div className="shrink-0 px-3 pb-1.5 pt-1">
-                  <div className="relative inline-block" ref={panelTranscriptLangRef}>
+              <div className="flex shrink-0 items-center gap-1.5 px-3 pb-1.5 pt-1">
+                {(captionLangs.length > 1 || aiTranslateAvailable) && (
+                  <div className="relative max-w-[45%] shrink-0" ref={panelTranscriptLangRef}>
                     <button
                       type="button"
                       onClick={() => setShowPanelTranscriptLangMenu((o) => !o)}
                       aria-label={t('Transcript language')}
                       aria-expanded={showPanelTranscriptLangMenu}
                       title={t('Transcript language: {lang}', { lang: transcriptLangLabel })}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
+                      className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
                     >
                       <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
                         <circle cx="12" cy="12" r="9" />
                         <path d="M3 12h18M12 3c2.5 2.7 2.5 15.3 0 18M12 3c-2.5 2.7-2.5 15.3 0 18" />
                       </svg>
-                      <span>{transcriptLangLabel}</span>
+                      <span className="truncate">{transcriptLangLabel}</span>
                       {transcriptIsAI && (
-                        <span className="text-[10px] uppercase tracking-wide text-shade-aa">AI</span>
+                        <span className="shrink-0 text-[10px] uppercase tracking-wide text-shade-aa">AI</span>
                       )}
                       <svg className="h-3 w-3 shrink-0 text-shade-aa" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
@@ -2672,97 +2770,202 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                       </div>
                     )}
                   </div>
+                )}
+                <div className="relative min-w-0 flex-1">
+                  <svg className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-shade-99" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                    <circle cx="11" cy="11" r="7" />
+                    <path strokeLinecap="round" d="M20 20l-3.5-3.5" />
+                  </svg>
+                  <input
+                    value={transcriptQuery}
+                    onChange={(e) => setTranscriptQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Escape') return
+                      e.stopPropagation()
+                      if (searching) setTranscriptQuery('')
+                      else e.currentTarget.blur()
+                    }}
+                    placeholder={t('Search transcript')}
+                    aria-label={t('Search transcript')}
+                    className="w-full rounded-full bg-white/10 py-1 pl-7 pr-6 text-xs text-white placeholder:text-shade-99 focus:bg-white/15 focus:outline-none focus:ring-1 focus:ring-white/25"
+                  />
+                  {searching && (
+                    <button
+                      type="button"
+                      onClick={() => setTranscriptQuery('')}
+                      aria-label={t('Clear search')}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-full p-0.5 text-shade-aa transition-colors hover:bg-white/15 hover:text-white"
+                    >
+                      <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden>
+                        <path strokeLinecap="round" d="M6 6l12 12M18 6L6 18" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
-              )}
-              <PanelRows rows={transcript} activeRow={activeRow} onSeek={seekTo} busy={aiTranscriptBusy} />
+              </div>
+              <PanelRows
+                rows={panelTranscriptRows}
+                activeRow={panelActiveTranscriptRow}
+                follow={!searching}
+                onSeek={seekTo}
+                busy={aiTranscriptBusy}
+                line={searching ? (i) => highlight(panelTranscriptRows[i].text, transcriptQuery) : undefined}
+                empty={searching ? t('No lines match “{q}”.', { q: transcriptQuery.trim() }) : undefined}
+              />
             </PanelTab>
           )}
           {panelKeeps('bookmarks') && (
             <PanelTab shown={panelTabShown === 'bookmarks'}>
-              <PanelRows
-                rows={bookmarkRows}
-                activeRow={activeBookmark}
-                onSeek={seekTo}
-                leading={(i) => (
-                  <MomentThumb time={bookmarkRows[i].start} width={PANEL_THUMB_W} frame={bookmarkRows[i].frame} storyboard={storyboard}>
-                    {PIN_ICON}
-                  </MomentThumb>
-                )}
-                empty={t('No bookmarks yet. Press {key} to mark the moment you’re at.', { key: shortcutLabel('bookmark') })}
-                line={(i) => markLine(bookmarkRows[i].note, bookmarkRows[i].text)}
-                editing={(() => {
-                  const row = bookmarkRows.findIndex((b) => b.id === notingBookmark)
-                  if (row < 0) return undefined
-                  const b = bookmarkRows[row]
-                  return {
-                    row,
-                    editor: (
-                      <NoteBox
-                        note={b.note}
-                        label={t('Bookmark note')}
-                        onDone={(note) => {
-                          if (note !== null && note.trim() !== b.note) marks.setBookmarkNote(b.id, note)
-                          setNotingBookmark(null)
-                        }}
-                      />
-                    ),
-                  }
-                })()}
-                trailing={(i) => (
-                  <PanelMarkActions
-                    noted={Boolean(bookmarkRows[i].note)}
-                    writing={notingBookmark === bookmarkRows[i].id}
-                    onWrite={() => setNotingBookmark(bookmarkRows[i].id)}
-                    removeLabel={t('Remove bookmark')}
-                    onRemove={() => marks.removeBookmark(bookmarkRows[i].id)}
-                  />
-                )}
-              />
-            </PanelTab>
-          )}
-          {panelKeeps('loops') && (
-            <PanelTab shown={panelTabShown === 'loops'}>
-              <PanelRows
-                rows={loopRows}
-                activeRow={activeLoop}
-                onSeek={(_, i) => (marks.loops[i].active ? marks.clearLoop() : marks.useLoop(marks.loops[i].id))}
-                leading={(i) => (
-                  <MomentThumb time={loopRows[i].start} width={PANEL_THUMB_W} frame={loopRows[i].frame} storyboard={storyboard}>
-                    {LOOP_START_ICON}
-                  </MomentThumb>
-                )}
-                empty={t('No passages yet. Press {start} and {end} to mark one.', {
-                  start: shortcutLabel('loopStart'), end: shortcutLabel('loopEnd'),
-                })}
-                line={(i) => markLine(loopRows[i].note, loopRows[i].found, loopRows[i].looping ? undefined : t('not looping'))}
-                editing={(() => {
-                  const row = loopRows.findIndex((l) => l.id === notingLoop)
-                  if (row < 0) return undefined
-                  const l = loopRows[row]
-                  return {
-                    row,
-                    editor: (
-                      <NoteBox
-                        note={l.note}
-                        label={t('Passage note')}
-                        onDone={(note) => {
-                          if (note !== null && note.trim() !== l.note) marks.setLoopNote(l.id, note)
-                          setNotingLoop(null)
-                        }}
-                      />
-                    ),
-                  }
-                })()}
-                trailing={(i) => (
-                  <PanelMarkActions
-                    noted={Boolean(loopRows[i].note)}
-                    writing={notingLoop === loopRows[i].id}
-                    onWrite={() => setNotingLoop(loopRows[i].id)}
-                    removeLabel={t('Delete passage {range}', { range: loopRows[i].when })}
-                    onRemove={() => marks.dropLoop(loopRows[i].id)}
-                  />
-                )}
-              />
+              <div className="shrink-0 px-3 pb-1.5 pt-1">
+                <div role="tablist" aria-label={marksTabLabel} className="flex items-center rounded-full bg-white/10 p-0.5">
+                  {chapters.length > 0 && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeMarksSubTab === 'chapters'}
+                      title={t('Chapters')}
+                      onClick={() => { setMarksSubTab('chapters'); setNotingBookmark(null); setNotingLoop(null) }}
+                      className={`flex min-w-0 flex-auto cursor-pointer items-center justify-center gap-1 rounded-full px-2 py-1 text-xs font-medium transition-colors ${
+                        activeMarksSubTab === 'chapters' ? 'bg-white text-black' : 'text-shade-cc hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{t('Chapters')}</span>
+                      <span className={`shrink-0 tabular-nums text-[0.85em] ${activeMarksSubTab === 'chapters' ? 'text-black/60' : 'text-shade-99'}`}>
+                        {chapters.length}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMarksSubTab === 'bookmarks'}
+                    title={t('Bookmarks')}
+                    onClick={() => { setMarksSubTab('bookmarks'); setNotingLoop(null) }}
+                    className={`flex min-w-0 flex-auto cursor-pointer items-center justify-center gap-1 rounded-full px-2 py-1 text-xs font-medium transition-colors ${
+                      activeMarksSubTab === 'bookmarks' ? 'bg-white text-black' : 'text-shade-cc hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{t('Bookmarks')}</span>
+                    {marks.bookmarks.length > 0 && (
+                      <span className={`shrink-0 tabular-nums text-[0.85em] ${activeMarksSubTab === 'bookmarks' ? 'text-black/60' : 'text-shade-99'}`}>
+                        {marks.bookmarks.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeMarksSubTab === 'loops'}
+                    title={t('Repeat')}
+                    onClick={() => { setMarksSubTab('loops'); setNotingBookmark(null) }}
+                    className={`flex min-w-0 flex-auto cursor-pointer items-center justify-center gap-1 rounded-full px-2 py-1 text-xs font-medium transition-colors ${
+                      activeMarksSubTab === 'loops' ? 'bg-white text-black' : 'text-shade-cc hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{t('Repeat')}</span>
+                    {marks.loops.length > 0 && (
+                      <span className={`shrink-0 tabular-nums text-[0.85em] ${activeMarksSubTab === 'loops' ? 'text-black/60' : 'text-shade-99'}`}>
+                        {marks.loops.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+              {activeMarksSubTab === 'chapters' ? (
+                <PanelRows
+                  key="chapters"
+                  rows={chapterRows}
+                  activeRow={activeChapter}
+                  onSeek={seekTo}
+                  leading={(i) => (
+                    <MomentThumb time={chapterRows[i].start} width={PANEL_THUMB_W} frame={chapterRows[i].frame} storyboard={storyboard} />
+                  )}
+                />
+              ) : activeMarksSubTab === 'bookmarks' ? (
+                <PanelRows
+                  key="bookmarks"
+                  rows={bookmarkRows}
+                  activeRow={activeBookmark}
+                  onSeek={seekTo}
+                  leading={(i) => (
+                    <MomentThumb time={bookmarkRows[i].start} width={PANEL_THUMB_W} frame={bookmarkRows[i].frame} storyboard={storyboard}>
+                      {PIN_ICON}
+                    </MomentThumb>
+                  )}
+                  empty={t('No bookmarks yet. Press {key} to mark the moment you’re at.', { key: shortcutLabel('bookmark') })}
+                  line={(i) => markLine(bookmarkRows[i].note, bookmarkRows[i].text)}
+                  editing={(() => {
+                    const row = bookmarkRows.findIndex((b) => b.id === notingBookmark)
+                    if (row < 0) return undefined
+                    const b = bookmarkRows[row]
+                    return {
+                      row,
+                      editor: (
+                        <NoteBox
+                          note={b.note}
+                          label={t('Bookmark note')}
+                          onDone={(note) => {
+                            if (note !== null && note.trim() !== b.note) marks.setBookmarkNote(b.id, note)
+                            setNotingBookmark(null)
+                          }}
+                        />
+                      ),
+                    }
+                  })()}
+                  trailing={(i) => (
+                    <PanelMarkActions
+                      noted={Boolean(bookmarkRows[i].note)}
+                      writing={notingBookmark === bookmarkRows[i].id}
+                      onWrite={() => setNotingBookmark(bookmarkRows[i].id)}
+                      removeLabel={t('Remove bookmark')}
+                      onRemove={() => marks.removeBookmark(bookmarkRows[i].id)}
+                    />
+                  )}
+                />
+              ) : (
+                <PanelRows
+                  key="loops"
+                  rows={loopRows}
+                  activeRow={activeLoop}
+                  onSeek={(_, i) => (marks.loops[i].active ? marks.clearLoop() : marks.useLoop(marks.loops[i].id))}
+                  leading={(i) => (
+                    <MomentThumb time={loopRows[i].start} width={PANEL_THUMB_W} frame={loopRows[i].frame} storyboard={storyboard}>
+                      {LOOP_START_ICON}
+                    </MomentThumb>
+                  )}
+                  empty={t('No passages yet. Press {start} and {end} to mark one.', {
+                    start: shortcutLabel('loopStart'), end: shortcutLabel('loopEnd'),
+                  })}
+                  line={(i) => markLine(loopRows[i].note, loopRows[i].found, loopRows[i].looping ? undefined : t('not looping'))}
+                  editing={(() => {
+                    const row = loopRows.findIndex((l) => l.id === notingLoop)
+                    if (row < 0) return undefined
+                    const l = loopRows[row]
+                    return {
+                      row,
+                      editor: (
+                        <NoteBox
+                          note={l.note}
+                          label={t('Passage note')}
+                          onDone={(note) => {
+                            if (note !== null && note.trim() !== l.note) marks.setLoopNote(l.id, note)
+                            setNotingLoop(null)
+                          }}
+                        />
+                      ),
+                    }
+                  })()}
+                  trailing={(i) => (
+                    <PanelMarkActions
+                      noted={Boolean(loopRows[i].note)}
+                      writing={notingLoop === loopRows[i].id}
+                      onWrite={() => setNotingLoop(loopRows[i].id)}
+                      removeLabel={t('Delete passage {range}', { range: loopRows[i].when })}
+                      onRemove={() => marks.dropLoop(loopRows[i].id)}
+                    />
+                  )}
+                />
+              )}
             </PanelTab>
           )}
           {panelKeeps('notes') && (
@@ -3169,12 +3372,12 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       <button
         onClick={() => {
           setShowChapterMenu(false)
-          if (panelShows('chapters')) setPanelOnVideo(false)
-          else { setPanelTab('chapters'); setPanelOnVideo(true) }
+          if (panelShows('bookmarks') && activeMarksSubTab === 'chapters') setPanelOnVideo(false)
+          else { setPanelTab('bookmarks'); setMarksSubTab('chapters'); setPanelOnVideo(true) }
         }}
         aria-haspopup="menu"
         aria-expanded={showChapterMenu}
-        aria-pressed={panelShows('chapters')}
+        aria-pressed={panelShows('bookmarks') && activeMarksSubTab === 'chapters'}
         aria-label={t('Chapters')}
         data-testid="chapter-button"
         className="flex h-10 min-w-0 items-center gap-1 rounded-full px-2 text-sm text-white/90 transition-colors hover:bg-white/10 hover:text-white"
@@ -3454,7 +3657,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     </h1>
   )
   const statsEl = (
-    <div hidden={activeTab !== 'info'} className="mt-2">
+    <div hidden={!isDesktopViewport && activeTab !== 'info'} className="mt-2">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-shade-aa">
         {meta && (
           <>
@@ -3660,6 +3863,41 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       )}
     </>
   )
+  const likeDislikePill = meta && onRate && (
+    <div className="inline-flex h-9 shrink-0 items-center rounded-full bg-shade-27">
+      <button
+        type="button"
+        onClick={() => onRate(meta, rating === 'like' ? 'none' : 'like')}
+        aria-pressed={rating === 'like'}
+        aria-label={rating === 'like' ? t('Unlike') : t('Like')}
+        title={rating === 'like' ? t('Unlike') : t('Like')}
+        className={`flex h-full cursor-pointer items-center gap-1.5 rounded-l-full pl-3.5 pr-3 text-sm font-medium transition-colors hover:bg-shade-3f ${
+          rating === 'like' ? 'text-white' : 'text-shade-dd hover:text-white'
+        }`}
+      >
+        <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill={rating === 'like' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={2} aria-hidden>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M14 9V5a3 3 0 00-3-3l-4 9v11h11.28a2 2 0 002-1.7l1.38-9a2 2 0 00-2-2.3H14zM7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3" />
+        </svg>
+        {shownLikeCount > 0 && <span className="tabular-nums">{formatCount(shownLikeCount)}</span>}
+      </button>
+      <span aria-hidden className="h-5 w-px bg-white/15" />
+      <button
+        type="button"
+        onClick={() => onRate(meta, rating === 'dislike' ? 'none' : 'dislike')}
+        aria-pressed={rating === 'dislike'}
+        aria-label={rating === 'dislike' ? t('Remove dislike') : t('Dislike')}
+        title={rating === 'dislike' ? t('Remove dislike') : t('Dislike')}
+        className={`flex h-full cursor-pointer items-center rounded-r-full pl-3 pr-3.5 text-sm font-medium transition-colors hover:bg-shade-3f ${
+          rating === 'dislike' ? 'text-white' : 'text-shade-dd hover:text-white'
+        }`}
+      >
+        <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill={rating === 'dislike' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={2} aria-hidden>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10 15v4a3 3 0 003 3l4-9V2H5.72a2 2 0 00-2 1.7l-1.38 9a2 2 0 002 2.3H10zM17 2h3a2 2 0 012 2v7a2 2 0 01-2 2h-3" />
+        </svg>
+      </button>
+    </div>
+  )
+
   const pinnedStack = (
     <>
       {/* The switch and the video's actions ride along as you scroll, like
@@ -3753,6 +3991,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             shouldn't cover more of what you're reading than it has to. */}
         {meta && (
           <div className="pointer-events-auto flex items-center gap-2">
+            {!stuck && likeDislikePill}
             <div className="relative" ref={saveRef}>
               <button
                 ref={saveMenu.anchorRef}
@@ -3809,12 +4048,14 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   )
 
   return (
-    // Pinned: a fixed column where the player stays put and the details scroll on
-    // their own. Unpinned: a plain block, so the overlay scrolls the whole thing.
-    <div className={pinned ? 'flex h-full flex-col' : 'w-full'}>
+    // Mobile pinned: a fixed column where the player stays put and the details
+    // scroll on their own. Desktop: a min-h-full flex column with the player
+    // capped so the slim title/stats/actions bar stays in view below it.
+    <div className={effectivePinned ? 'flex h-full flex-col' : isDesktopViewport ? 'flex min-h-full flex-col' : 'w-full'}>
       {/* Full-bleed player: full width, square corners, no side padding. Keeps its
-          natural 16:9 height in both modes (shrink-0 so the flex column can't
-          squash it while pinned). Focusable + the fullscreen target (see refs). */}
+          natural 16:9 height (capped on desktop so the header bar underneath
+          stays visible even on 16:9 windows and after exiting fullscreen).
+          Focusable + the fullscreen target (see refs). */}
       <div
         ref={playerBoxRef}
         tabIndex={-1}
@@ -3822,7 +4063,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         // container-type so captions can size by player width (2.5cqw ≈ YouTube's
         // 2.5%-of-player-width caption size), matching at any player scale.
         style={{ containerType: 'inline-size' }}
-        className={`relative w-full bg-black outline-none aspect-video [&:fullscreen]:aspect-auto ${pinned ? 'shrink-0' : ''}`}
+        className={`relative w-full bg-black outline-none aspect-video [&:fullscreen]:aspect-auto [&:fullscreen]:max-h-none ${
+          isDesktopViewport ? 'shrink-0 max-h-[calc(100dvh-8rem)]' : effectivePinned ? 'shrink-0' : ''
+        }`}
         // Drives our control bar (local playback) and, over the embed, when our
         // own overlays fade — see chromeAwake. onMouseMove is what keeps the
         // chrome up while you're using it; over the embed it only fires on our
@@ -4064,15 +4307,85 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         )}
       </div>
 
-      {/* Details. While pinned this is the only scroll region (min-h-0 lets it
+      {/* Desktop: slim header bar under the player (title, channel/stats, topic
+          labels, and Save/Share/Download). Info description, Comments,
+          Transcript, and Ask AI live exclusively in the video side panel.
+          Mobile (< 768px): keeps the tabbed details section under the video. */}
+      {isDesktopViewport ? (
+        <div className="max-w-[1100px] px-4 py-4 md:px-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              {titleEl}
+              {statsEl}
+              {meta?.title_labels && meta.title_labels.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {meta.title_labels.map((label) => (
+                    <span
+                      key={label}
+                      className="inline-flex items-center rounded-full bg-shade-27 px-2.5 py-1 text-xs text-shade-dd"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            {meta && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {likeDislikePill}
+                <div className="relative" ref={saveRef}>
+                  <button
+                    ref={saveMenu.anchorRef}
+                    onClick={() => setShowSavePanel((o) => !o)}
+                    aria-label={saved ? t('Saved') : t('Save')}
+                    title={saved ? t('Saved') : t('Save')}
+                    className="flex h-9 items-center justify-center gap-2 rounded-full bg-shade-27 px-3.5 text-sm font-medium text-white transition-colors hover:bg-shade-3f"
+                  >
+                    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill={saved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={2} aria-hidden>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z" />
+                    </svg>
+                    <span>{saved ? t('Saved') : t('Save')}</span>
+                  </button>
+                  {showSavePanel && inPortal(
+                    <div
+                      ref={saveMenu.menuRef}
+                      style={saveMenu.menuStyle}
+                      className={`${MENU_LAYER} flex flex-col overflow-y-auto overscroll-contain rounded-xl bg-shade-28 py-2 shadow-2xl ring-1 ring-white/10`}
+                    >
+                      <SaveToPlaylist video={meta} onBack={() => setShowSavePanel(false)} />
+                    </div>,
+                  )}
+                </div>
+                {videoActions.map(({ key, label, icon, active, disabled, onClick }) => (
+                  <button
+                    key={key}
+                    onClick={onClick}
+                    disabled={disabled}
+                    aria-pressed={active}
+                    aria-label={label}
+                    title={label}
+                    className={`flex h-9 items-center justify-center gap-2 rounded-full px-3.5 text-sm font-medium transition-colors disabled:cursor-default disabled:text-shade-aa disabled:hover:bg-shade-27 ${
+                      active ? 'bg-white text-black' : 'bg-shade-27 text-white hover:bg-shade-3f'
+                    }`}
+                  >
+                    {icon}
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+      /* Details. While pinned this is the only scroll region (min-h-0 lets it
           shrink inside the flex column); the title, meta row, and description all
           scroll together. Unpinned, it's plain flow and the page scrolls.
 
           fillsPane flips that for an open transcript on a wide screen: the pane
           stops scrolling as a whole and becomes a fixed-height column, so the
           transcript can run its full height beside the description instead of
-          being a short box in the middle of a long scroll. */}
-      <div className={pinned ? `min-h-0 flex-1 overflow-y-auto${fillsPane ? ' lg:overflow-hidden' : ''}` : ''}>
+          being a short box in the middle of a long scroll. */
+      <div className={effectivePinned ? `min-h-0 flex-1 overflow-y-auto${fillsPane ? ' lg:overflow-hidden' : ''}` : ''}>
 
       {/* Metadata — padded + width-limited for readability under the full player.
           With the transcript open this is the two-column split: everything about
@@ -4201,6 +4514,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         )}
         </div>
       </div>
+      )}
     </div>
   )
 }

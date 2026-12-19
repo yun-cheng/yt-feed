@@ -15,6 +15,7 @@ const PAGES: { page: string; label: string }[] = [
   { page: 'channel', label: 'A channel' },
   { page: 'channels', label: 'Channels' },
   { page: 'watchlater', label: 'Watch Later' },
+  { page: 'liked', label: 'Liked' },
   { page: 'imported', label: 'Imported' },
   { page: 'downloads', label: 'Downloads' },
   { page: 'history', label: 'History' },

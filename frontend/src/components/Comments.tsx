@@ -21,7 +21,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../lib/api'
 import { formatCount, linkify } from '../lib/richText'
-import { looksWrittenIn, t, tn, translateTarget } from '../lib/i18n'
+import { looksWrittenIn, t, tc, tn, translateTarget } from '../lib/i18n'
 
 export type Comment = {
   id: string
@@ -280,15 +280,26 @@ export type CommentsFeed = {
   retry: () => void
 }
 
+/* Background prefetch delay after the rest of the watch page has settled. */
+const PREFETCH_DELAY_MS = 1500
+
 /**
  * What was fetched for one video, shared by everything that shows it — the
  * Comments tab and the panel over the video. One owner, so opening the second
  * after the first reads what's already here rather than walking YouTube again.
  *
- * `wanted` is the ask: true while either of them is showing. See the top of the
- * file for why nothing is fetched at any other moment.
+ * `wanted` is the explicit ask (true while either Comments view is showing):
+ * fetches top-level comments and then deepens with replies.
+ * `prefetch` lets the watch page quietly warm the fast top-40 pass once the
+ * rest of the page has finished loading, deferring the slower replies walk
+ * until the user actually opens the Comments tab.
  */
-export function useComments(videoId: string, sort: Sort, wanted: boolean): CommentsFeed {
+export function useComments(
+  videoId: string,
+  sort: Sort,
+  wanted: boolean,
+  prefetch = false,
+): CommentsFeed {
   const [data, setData] = useState<Payload | null>(null)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -298,33 +309,52 @@ export function useComments(videoId: string, sort: Sort, wanted: boolean): Comme
   // flight at once, and they finish out of order — the deep one takes six times
   // as long as the shallow one it followed.
   const turn = useRef(0)
+  const wantedRef = useRef(wanted)
+  wantedRef.current = wanted
+  const loadingRef = useRef(false)
+  const prefetchedRef = useRef(false)
 
-  // A new video starts empty. The watch page puts it back on Info, too: keeping
-  // this tab open across videos would mean fetching on load for every one of
-  // them, which is the thing this component exists to avoid.
+  // A new video starts empty. The watch page puts it back on Info, too.
   useEffect(() => {
     turn.current += 1
+    loadingRef.current = false
+    prefetchedRef.current = false
     setData(null)
+    setLoading(false)
     setFailed(false)
     setDeepening(false)
   }, [videoId])
 
+  const deepen = useCallback(async (nextSort: Sort, mine: number) => {
+    setDeepening(true)
+    try {
+      const deep = await apiFetch(
+        `/api/feed/comments/${videoId}?sort=${nextSort}&replies=1`,
+        { quiet: true },
+      )
+      if (!deep.ok) throw new Error(String(deep.status))
+      const body2: Payload = await deep.json()
+      // Replacing the list is safe mid-read: same sort, same order, and each
+      // comment keeps its identity by id — so nothing jumps under the cursor,
+      // the threads just gain their reply counts.
+      if (turn.current === mine) setData(body2)
+    } catch {
+      // The comments are on screen and readable. A failed replies walk is
+      // worth nothing said about it: there was no promise of replies to break.
+    } finally {
+      if (turn.current === mine) setDeepening(false)
+    }
+  }, [videoId])
+
   /**
-   * Fetch the comments, then quietly fetch them again with their replies.
-   *
-   * Two walks, one action. Opening the panel is the ask, and asking a second
-   * time for the replies would be asking about how this is fetched rather than
-   * about anything on screen. So the comments land in ~2s and are readable
-   * immediately, and the replies fold themselves in when they arrive.
-   *
-   * The second walk is skipped when there's nothing to deepen — a switched-off
-   * or empty section, or a set of comments that already came back with replies
-   * (a sort change reusing the depth already paid for).
+   * Fetch the comments, then quietly fetch them again with their replies when
+   * `wanted` is true (or becomes true before the shallow walk finishes).
    */
-  const load = useCallback(async (nextSort: Sort, replies: boolean) => {
+  const load = useCallback(async (nextSort: Sort, replies: boolean, background = false) => {
     const mine = ++turn.current
+    loadingRef.current = true
     setLoading(true)
-    setFailed(false)
+    if (!background) setFailed(false)
     setDeepening(false)
     try {
       const res = await apiFetch(
@@ -334,44 +364,46 @@ export function useComments(videoId: string, sort: Sort, wanted: boolean): Comme
       if (!res.ok) throw new Error(String(res.status))
       const body: Payload = await res.json()
       if (turn.current !== mine) return
+      loadingRef.current = false
       setData(body)
       setLoading(false)
       if (replies || body.has_replies || !body.threads.length) return
-
-      setDeepening(true)
-      try {
-        const deep = await apiFetch(
-          `/api/feed/comments/${videoId}?sort=${nextSort}&replies=1`,
-          { quiet: true },
-        )
-        if (!deep.ok) throw new Error(String(deep.status))
-        const body2: Payload = await deep.json()
-        // Replacing the list is safe mid-read: same sort, same order, and each
-        // comment keeps its identity by id — so nothing jumps under the cursor,
-        // the threads just gain their reply counts.
-        if (turn.current === mine) setData(body2)
-      } catch {
-        // The comments are on screen and readable. A failed replies walk is
-        // worth nothing said about it: there was no promise of replies to break.
-      } finally {
-        if (turn.current === mine) setDeepening(false)
-      }
+      // Only deepen with replies when the user is actually looking at Comments.
+      if (!wantedRef.current) return
+      await deepen(nextSort, mine)
     } catch {
       if (turn.current !== mine) return
-      setFailed(true)
+      loadingRef.current = false
       setLoading(false)
+      // Background prefetch errors stay silent so opening Comments retries cleanly.
+      if (!background || wantedRef.current) setFailed(true)
     }
-  }, [videoId])
+  }, [videoId, deepen])
 
-  // Fetch on the switch TO showing them, and only then. Keyed on the transition
-  // rather than on "open with nothing loaded", so a failed fetch waits for Try
-  // again instead of retrying itself, and a new video arriving while they're
-  // still showing doesn't count as asking — the page closes them with it.
+  // Quietly prefetch the fast top-40 pass once the rest of the watch page has
+  // loaded, without starting the slower replies walk until Comments is opened.
+  useEffect(() => {
+    if (!prefetch || wanted || data || loadingRef.current || prefetchedRef.current) return
+    const timer = window.setTimeout(() => {
+      if (wantedRef.current || loadingRef.current || prefetchedRef.current) return
+      prefetchedRef.current = true
+      void load(sort, false, true)
+    }, PREFETCH_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [prefetch, videoId, sort, wanted, data, load])
+
+  // On opening Comments: if nothing is loaded yet, fetch; if shallow prefetch
+  // already landed without replies, immediately start the replies walk.
   const wasWanted = useRef(false)
   useEffect(() => {
     const opening = wanted && !wasWanted.current
     wasWanted.current = wanted
-    if (opening && !data && !loading) load(sort, false)
+    if (!opening) return
+    if (!data && !loadingRef.current) {
+      void load(sort, false, false)
+    } else if (data && !data.has_replies && data.threads.length > 0 && !deepening) {
+      void deepen(sort, turn.current)
+    }
   }, [wanted])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new sort re-reads what's on screen — and only that: before anything has
@@ -382,16 +414,17 @@ export function useComments(videoId: string, sort: Sort, wanted: boolean): Comme
   useEffect(() => {
     if (sort === fetchedSort.current) return
     fetchedSort.current = sort
-    if (data || loading) load(sort, !!data?.has_replies)
+    if (data || loadingRef.current) void load(sort, !!data?.has_replies, !wantedRef.current)
   }, [sort])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { data, loading, failed, deepening, retry: () => load(sort, false) }
+  return { data, loading, failed, deepening, retry: () => load(sort, false, false) }
 }
 
 type ListProps = {
   videoId: string
   feed: CommentsFeed
   sort: Sort
+  onSortChange?: (sort: Sort) => void
   onSeek: (seconds: number) => void
   onChannelClick?: (channelId: string) => void
   /** Smaller type and avatars, for the panel over the video. */
@@ -400,7 +433,7 @@ type ListProps = {
 
 /** The comments themselves, with whatever the fetch has to say instead. Also
  * what the panel over the video shows on its Comments tab, `compact`. */
-export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compact = false }: ListProps) {
+export function CommentList({ videoId, feed, sort, onSortChange, onSeek, onChannelClick, compact = false }: ListProps) {
   const { data, loading, failed, deepening } = feed
   const threads = data?.threads ?? []
   const note = compact ? 'py-3 text-xs' : 'py-4 text-sm'
@@ -411,9 +444,27 @@ export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compa
   const [openThreads, setOpenThreads] = useState<Record<string, boolean>>({})
   const [translateAllOn, setTranslateAllOn] = useState(false)
   const [batchState, setBatchState] = useState<'idle' | 'loading' | 'error'>('idle')
+  const [showSortMenu, setShowSortMenu] = useState(false)
+  const sortMenuRef = useRef<HTMLDivElement>(null)
   const byIdRef = useRef(byId)
   byIdRef.current = byId
   const batchTurnRef = useRef(0)
+
+  useEffect(() => {
+    if (!showSortMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (!sortMenuRef.current?.contains(e.target as Node)) setShowSortMenu(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowSortMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [showSortMenu])
 
   useEffect(() => {
     batchTurnRef.current += 1
@@ -421,6 +472,7 @@ export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compa
     setShownMap({})
     setOpenThreads({})
     setTranslateAllOn(false)
+    setShowSortMenu(false)
     setBatchState('idle')
   }, [videoId])
 
@@ -567,8 +619,81 @@ export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compa
 
   const translations: TranslationCtx = { byId, shown: shownMap, toggleOne }
 
+  const showTranslateAll = !loading && !failed && threads.length > 0 && translatable.length > 0
+  const showSortControl = Boolean(onSortChange) && !data?.disabled
+  const showToolbar = showSortControl || showTranslateAll || (!loading && !failed && threads.length > 0 && deepening)
+
   return (
     <div>
+      {showToolbar && (
+        <div className={`${compact ? 'mb-2' : 'mb-3'} flex flex-wrap items-center justify-between gap-2 px-3`}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {showSortControl && onSortChange && (
+              <div className="relative inline-block" ref={sortMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowSortMenu((o) => !o)}
+                  aria-label={t('Sort comments')}
+                  aria-haspopup="menu"
+                  aria-expanded={showSortMenu}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
+                >
+                  <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                    <path strokeLinecap="round" d="M4 7h16M4 12h10M4 17h6" />
+                  </svg>
+                  <span>{sort === 'top' ? t('Top') : tc('sort', 'Newest')}</span>
+                  <svg className="h-3 w-3 shrink-0 text-shade-aa" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+                {showSortMenu && (
+                  <div role="menu" className="absolute left-0 top-full z-40 mt-1.5 min-w-[8rem] rounded-xl bg-shade-28 py-1.5 shadow-2xl ring-1 ring-white/10">
+                    {([['top', t('Top')], ['new', tc('sort', 'Newest')]] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={sort === key}
+                        onClick={() => { onSortChange(key); setShowSortMenu(false) }}
+                        className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-white/10 ${sort === key ? 'text-white' : 'text-shade-cc'}`}
+                      >
+                        <span className="w-3 text-tint-3ea6ff">{sort === key ? '✓' : ''}</span>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {showTranslateAll && (
+              <button
+                type="button"
+                onClick={() => void toggleTranslateAll()}
+                disabled={batchState === 'loading'}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white disabled:cursor-default disabled:opacity-60"
+              >
+                <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
+                </svg>
+                {batchState === 'loading'
+                  ? t('Translating…')
+                  : batchState === 'error'
+                    ? t('Couldn\'t translate all — try again')
+                    : allShowingTranslated
+                      ? t('Show all original')
+                      : t('Translate all')}
+              </button>
+            )}
+          </div>
+          {/* Not a button. The replies are already on their way; this
+              only explains why reply counts appear a few seconds after the
+              comments they belong to. */}
+          {!loading && !failed && threads.length > 0 && deepening && (
+            <p className="text-xs text-shade-99">{t('loading replies…')}</p>
+          )}
+        </div>
+      )}
+
       {loading && (
         <div className={`px-3 ${compact ? 'py-3 text-xs' : 'py-6 text-sm'} text-shade-aa`}>{t('Reading the comments…')}</div>
       )}
@@ -592,34 +717,6 @@ export function CommentList({ videoId, feed, sort, onSeek, onChannelClick, compa
 
       {!loading && !failed && threads.length > 0 && (
         <>
-          {(translatable.length > 0 || deepening) && (
-            <div className={`${compact ? 'mb-2' : 'mb-3'} flex flex-wrap items-center justify-between gap-2 px-3`}>
-              {translatable.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void toggleTranslateAll()}
-                  disabled={batchState === 'loading'}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-shade-dd transition-colors hover:bg-white/20 hover:text-white disabled:cursor-default disabled:opacity-60"
-                >
-                  <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
-                  </svg>
-                  {batchState === 'loading'
-                    ? t('Translating…')
-                    : batchState === 'error'
-                      ? t('Couldn\'t translate all — try again')
-                      : allShowingTranslated
-                        ? t('Show all original')
-                        : t('Translate all')}
-                </button>
-              )}
-              {/* Not a button. The replies are already on their way; this
-                  only explains why reply counts appear a few seconds after the
-                  comments they belong to. */}
-              {deepening && <p className="text-xs text-shade-99">{t('loading replies…')}</p>}
-            </div>
-          )}
-
           <div className={`${compact ? 'space-y-3' : 'space-y-5'} px-3`}>
             {threads.map((c) => (
               <Thread

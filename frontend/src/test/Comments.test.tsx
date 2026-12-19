@@ -65,7 +65,7 @@ function TabAndOverlay({ videoId }: { videoId: string }) {
       <div data-testid="tab"><Comments videoId={videoId} feed={feed} open={open} sort="top" onSeek={vi.fn()} /></div>
       {onVideo && (
         <VideoPanel
-          open tabs={[{ key: 'comments', label: 'Comments', icon: null }]} tab="comments" onTab={vi.fn()}
+          open tabs={[{ key: 'info', label: 'Info & Comments', icon: null }]} tab="info" onTab={vi.fn()}
           onClose={() => setOnVideo(false)} bottom="0px" width="20rem"
           side={side} onSwapSide={() => setSide((v) => (v === 'right' ? 'left' : 'right'))}
         >
@@ -431,5 +431,59 @@ describe('translating a comment', () => {
     expect(screen.getByText('Great video')).toBeInTheDocument()
     expect(screen.getByText('Hidden reply translated')).toBeInTheDocument()
     expect(batchCalls).toHaveLength(2)
+  })
+})
+
+describe('Comments — background prefetch', () => {
+  function PrefetchTabs({ videoId, prefetch }: { videoId: string; prefetch: boolean }) {
+    const [open, setOpen] = useState(false)
+    const feed = useComments(videoId, 'top', open, prefetch)
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>Comments</button>
+        <Comments videoId={videoId} feed={feed} open={open} sort="top" onSeek={vi.fn()} />
+      </>
+    )
+  }
+
+  it('prefetches top-level comments only after settling, then fetches replies on open', async () => {
+    vi.useFakeTimers()
+    try {
+      serve((url) => payload({ has_replies: url.includes('replies=1') }))
+      render(<PrefetchTabs videoId="v1" prefetch />)
+      expect(calls).toEqual([])
+
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(calls).toEqual(['/api/feed/comments/v1?sort=top'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Comments' }))
+      // Top-level comments render immediately, and opening triggers the replies walk.
+      expect(screen.getByText('nice one')).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toEqual([
+        '/api/feed/comments/v1?sort=top',
+        '/api/feed/comments/v1?sort=top&replies=1',
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('switches sort via the side-panel sort control', async () => {
+    serve((url) => payload({
+      has_replies: true,
+      threads: [comment({ id: url.includes('sort=new') ? 'n1' : 't1', text: url.includes('sort=new') ? 'newest comment' : 'top comment' })],
+    }))
+    function PanelComments() {
+      const [sort, setSort] = useState<'top' | 'new'>('top')
+      const feed = useComments('v1', sort, true)
+      return <CommentList videoId="v1" feed={feed} sort={sort} onSortChange={setSort} onSeek={vi.fn()} compact />
+    }
+    render(<PanelComments />)
+    expect(await screen.findByText('top comment')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sort comments' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Newest' }))
+    expect(await screen.findByText('newest comment')).toBeInTheDocument()
   })
 })

@@ -96,6 +96,7 @@ export const DYNAMIC_MESSAGES: string[] = [
   'sort|Subs',
   'sort|A-Z',
   'sort|Saved',
+  'sort|Liked',
   'sort|Added',
   'sort|Watched',
   'sort|Order',
@@ -120,6 +121,7 @@ export const DYNAMIC_MESSAGES: string[] = [
   'In channels',
   'In history',
   'In Watch Later',
+  'In Liked',
   'In downloads',
   'In imported',
   'In this playlist',
@@ -174,4 +176,7 @@ export const DYNAMIC_MESSAGES: string[] = [
   // YouTube history writeback (backend/app/app_settings.py)
   'Sync what you watch back to YouTube',
   "With the Chrome extension installed and signed in to YouTube, videos you watch in YT Feed are reported to your YouTube watch history with your progress so YouTube's recommendations and resume points stay in sync.",
+  // YouTube likes & dislikes sync (backend/app/app_settings.py)
+  'Sync likes & dislikes with YouTube',
+  'With the Chrome extension installed and signed in to YouTube, likes and dislikes you make in YT Feed sync back to YouTube, and videos you like on YouTube stay in sync with your Liked list here.',
 ]

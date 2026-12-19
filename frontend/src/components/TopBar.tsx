@@ -6,7 +6,7 @@ import { apiFetch } from '../lib/api'
 import { getLang, t } from '../lib/i18n'
 
 export type TopBarVariant =
-  | 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'downloads' | 'search'
+  | 'feed' | 'youtubehome' | 'channels' | 'channel' | 'watchlater' | 'liked' | 'downloads' | 'search'
   | 'playlists' | 'playlist' | 'imported' | 'history' | 'local' | 'settings' | 'admin'
 
 export type ContentMode = 'videos' | 'shorts'

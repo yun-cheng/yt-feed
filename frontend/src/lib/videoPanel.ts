@@ -5,11 +5,12 @@
  */
 export type VideoPanelTab = 'info' | 'comments' | 'transcript' | 'ask'
 
-/** Every tab the panel can show. Chapters and Bookmarks are lists of moments in
- *  this video, there to jump between, Repeat its saved passages, and Notes is
- *  what you write about it — each picked on the video rather than opened on.
- *  Chat is a finished stream's chat replay, there only on a stream that had one. */
-export type PanelTabKey = VideoPanelTab | 'chapters' | 'bookmarks' | 'loops' | 'notes' | 'chat'
+/** Every top-level tab the panel can show. Info holds Info and Comments under
+ *  subtabs (the `video_panel_tab` setting still picks which of the two opens
+ *  first), Bookmarks holds the video's chapters, saved moments, and repeat
+ *  passages under subtabs, and Notes is what you write about it. Chat is a
+ *  finished stream's chat replay, there only on a stream that had one. */
+export type PanelTabKey = Exclude<VideoPanelTab, 'comments'> | 'bookmarks' | 'notes' | 'chat'
 
 const TABS: readonly VideoPanelTab[] = ['info', 'comments', 'transcript', 'ask']
 const FALLBACK: VideoPanelTab = 'comments'
