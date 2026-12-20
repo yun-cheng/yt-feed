@@ -884,4 +884,5 @@ export const zhHant: Record<string, string> = {
   'Rows': '橫列',
   'Shown in Tab Manager': '顯示於分頁總覽',
   'Tab Manager': '分頁總覽',
+  'Invalid sign-in URL.': '無效的登入網址。',
 }

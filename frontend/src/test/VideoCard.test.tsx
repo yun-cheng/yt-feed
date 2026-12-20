@@ -441,3 +441,96 @@ describe('VideoCard — labels and fields', () => {
     expect(screen.queryByTestId('labels-badge')).toBeNull()
   })
 })
+
+describe('VideoCard — keyboard, drag listeners, and YT.Player lifecycle', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    delete (window as unknown as { YT?: unknown }).YT
+  })
+
+  function installMockYT() {
+    let lastOnReady: ((e: { target: ReturnType<typeof makePlayer> }) => void) | null = null
+    const makePlayer = () => ({
+      playVideo: vi.fn(),
+      pauseVideo: vi.fn(),
+      seekTo: vi.fn(),
+      mute: vi.fn(),
+      unMute: vi.fn(),
+      isMuted: vi.fn(() => true),
+      setVolume: vi.fn(),
+      getVolume: vi.fn(() => 50),
+      getCurrentTime: vi.fn(() => 0),
+      getDuration: vi.fn(() => 100),
+      getPlayerState: vi.fn(() => 1),
+      loadModule: vi.fn(),
+      unloadModule: vi.fn(),
+      getOptions: vi.fn(() => []),
+      getOption: vi.fn(),
+      setOption: vi.fn(),
+      destroy: vi.fn(),
+    })
+    let lastPlayer: ReturnType<typeof makePlayer> | null = null
+    ;(window as unknown as { YT: unknown }).YT = {
+      Player: vi.fn(function (_el: HTMLElement, cfg: { events?: { onReady?: (e: { target: ReturnType<typeof makePlayer> }) => void } }) {
+        lastPlayer = makePlayer()
+        lastOnReady = cfg.events?.onReady ?? null
+        return lastPlayer
+      }),
+    }
+    return {
+      get player() { return lastPlayer },
+      triggerReady: () => { if (lastOnReady && lastPlayer) lastOnReady({ target: lastPlayer }) },
+    }
+  }
+
+  it('ignores modified shortcut keys (⌘M, Ctrl+C, Alt+M) while hovered', async () => {
+    const yt = installMockYT()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, status: 200, json: async () => ({}), clone: () => ({ text: async () => '' }),
+    })))
+    render(<VideoCard video={mockVideo} isHovered={true} onHover={vi.fn()} onChannelClick={vi.fn()} />)
+    await act(async () => { await Promise.resolve() })
+    act(() => { yt.triggerReady() })
+
+    expect(yt.player).not.toBeNull()
+    yt.player!.unMute.mockClear()
+
+    fireEvent.keyDown(window, { key: 'm', metaKey: true })
+    fireEvent.keyDown(window, { key: 'm', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'm', altKey: true })
+    fireEvent.keyDown(window, { key: 'c', metaKey: true })
+    fireEvent.keyDown(window, { key: 'c', ctrlKey: true })
+    expect(yt.player!.unMute).not.toHaveBeenCalled()
+
+    // Unmodified 'm' still toggles mute on the hovered preview
+    fireEvent.keyDown(window, { key: 'm' })
+    expect(yt.player!.unMute).toHaveBeenCalledOnce()
+    vi.unstubAllGlobals()
+  })
+
+  it('does not attach window mousemove/mouseup listeners until scrubbing begins', () => {
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const { unmount } = render(<VideoCard video={mockVideo} isHovered={false} onHover={vi.fn()} onChannelClick={vi.fn()} />)
+    const dragListeners = addSpy.mock.calls.filter(([type]) => type === 'mousemove' || type === 'mouseup')
+    expect(dragListeners).toHaveLength(0)
+    unmount()
+  })
+
+  it('destroys YT.Player immediately if onReady fires after unmount', async () => {
+    const yt = installMockYT()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, status: 200, json: async () => ({}), clone: () => ({ text: async () => '' }),
+    })))
+    const { unmount } = render(<VideoCard video={mockVideo} isHovered={true} onHover={vi.fn()} onChannelClick={vi.fn()} />)
+    await act(async () => { await Promise.resolve() })
+    expect(yt.player).not.toBeNull()
+
+    // Unmount before YouTube invokes onReady
+    unmount()
+    act(() => { yt.triggerReady() })
+
+    expect(yt.player!.destroy).toHaveBeenCalledOnce()
+    expect(yt.player!.playVideo).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+})

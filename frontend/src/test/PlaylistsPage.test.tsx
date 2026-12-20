@@ -76,4 +76,98 @@ describe('PlaylistsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
     await waitFor(() => expect(screen.queryByTestId('playlists-rows-view')).toBeNull())
   })
+
+  it('fetches each playlist exactly once in Rows view without cancelling sibling requests', async () => {
+    const lists: PlaylistSummary[] = [
+      { id: 1, name: 'One', item_count: 1, thumbnail_url: '' },
+      { id: 2, name: 'Two', item_count: 1, thumbnail_url: '' },
+      { id: 3, name: 'Three', item_count: 1, thumbnail_url: '' },
+    ]
+    const resolvers = new Map<number, () => void>()
+    const calls: number[] = []
+    const aborted: number[] = []
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const m = String(url).match(/\/api\/playlists\/(\d+)/)
+      const id = m ? Number(m[1]) : 0
+      calls.push(id)
+      init?.signal?.addEventListener('abort', () => aborted.push(id))
+      return new Promise<Response>((resolve) => {
+        resolvers.set(id, () => {
+          resolve(new Response(JSON.stringify({
+            id,
+            name: `List ${id}`,
+            videos: [{
+              youtube_id: `vid_${id}`, title: `Video ${id}`, channel_id: 'c1', channel_name: 'Ch',
+              thumbnail_url: '', duration_seconds: 60, published_at: '', view_count: 0, like_count: 0, score: 0,
+            }],
+          }), { status: 200 }))
+        })
+      })
+    }))
+
+    render(<PlaylistsPage playlists={lists} onOpen={vi.fn()} onDelete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Rows' }))
+    await waitFor(() => expect(calls).toEqual([1, 2, 3]))
+
+    // Resolve sequentially — resolving #1 must NOT abort or refetch #2 and #3
+    resolvers.get(1)!()
+    expect(await screen.findByText('Video 1')).toBeInTheDocument()
+    expect(aborted).toEqual([])
+    expect(calls).toEqual([1, 2, 3])
+
+    resolvers.get(2)!()
+    expect(await screen.findByText('Video 2')).toBeInTheDocument()
+    resolvers.get(3)!()
+    expect(await screen.findByText('Video 3')).toBeInTheDocument()
+
+    expect(aborted).toEqual([])
+    expect(calls).toEqual([1, 2, 3])
+  })
+
+  it('aborts in-flight row fetches when switching to Grid and retries only unfinished rows on return', async () => {
+    const resolvers = new Map<number, () => void>()
+    const calls: number[] = []
+    let aborted2 = false
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const m = String(url).match(/\/api\/playlists\/(\d+)/)
+      const id = m ? Number(m[1]) : 0
+      calls.push(id)
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          if (id === 2) aborted2 = true
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
+        resolvers.set(id, () => {
+          resolve(new Response(JSON.stringify({
+            id,
+            name: `List ${id}`,
+            videos: [{
+              youtube_id: `vid_${id}`, title: `Video ${id}`, channel_id: 'c1', channel_name: 'Ch',
+              thumbnail_url: '', duration_seconds: 60, published_at: '', view_count: 0, like_count: 0, score: 0,
+            }],
+          }), { status: 200 }))
+        })
+      })
+    }))
+
+    render(<PlaylistsPage playlists={LISTS} onOpen={vi.fn()} onDelete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Rows' }))
+    await waitFor(() => expect(calls).toEqual([1, 2]))
+
+    // Playlist 1 finishes; playlist 2 is still in flight
+    resolvers.get(1)!()
+    expect(await screen.findByText('Video 1')).toBeInTheDocument()
+
+    // Switch to Grid — aborts playlist 2
+    fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
+    expect(aborted2).toBe(true)
+
+    // Switch back to Rows — only playlist 2 is retried (playlist 1 stays cached)
+    fireEvent.click(screen.getByRole('button', { name: 'Rows' }))
+    await waitFor(() => expect(calls).toEqual([1, 2, 2]))
+    resolvers.get(2)!()
+    expect(await screen.findByText('Video 2')).toBeInTheDocument()
+  })
 })

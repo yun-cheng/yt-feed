@@ -11,7 +11,7 @@
  * Typing here never reaches the player: its shortcuts ignore keys from inputs
  * and textareas. Escape hands the keyboard back, as it does in Ask.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { apiFetch } from '../lib/api'
 import { t } from '../lib/i18n'
@@ -201,11 +201,60 @@ type Props = {
   videoId: string
   /** Current player time in seconds, for one-click timestamp insertion. */
   currentTime?: number
+  /** On-demand getter for player time so playback polling doesn't re-render NotesPanel. */
+  getCurrentTime?: () => number
+  /** Whether the Notes tab is currently visible (drives 1 Hz display refresh when using getCurrentTime). */
+  active?: boolean
   /** Seek callback so timestamps written in the note become jump chips. */
   onSeek?: (seconds: number) => void
 }
 
-export default function NotesPanel({ videoId, currentTime, onSeek }: Props) {
+function TimestampInsertButton({
+  currentTime,
+  getCurrentTime,
+  active = true,
+  onInsert,
+}: {
+  currentTime?: number
+  getCurrentTime?: () => number
+  active?: boolean
+  onInsert: (seconds: number) => void
+}) {
+  const [polledSec, setPolledSec] = useState(() => (getCurrentTime ? Math.floor(getCurrentTime()) : 0))
+
+  useEffect(() => {
+    if (!getCurrentTime || !active) return
+    const sync = () => {
+      const next = Math.floor(getCurrentTime())
+      setPolledSec((prev) => (prev === next ? prev : next))
+    }
+    sync()
+    const id = window.setInterval(sync, 500)
+    return () => window.clearInterval(id)
+  }, [getCurrentTime, active])
+
+  if (currentTime === undefined && !getCurrentTime) return null
+  const shownTime = currentTime !== undefined ? currentTime : polledSec
+
+  return (
+    <button
+      type="button"
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onInsert(getCurrentTime ? getCurrentTime() : (currentTime ?? 0))}
+      title={t('Insert timestamp')}
+      aria-label={t('Insert timestamp')}
+      className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
+    >
+      <svg className="h-3 w-3 text-tint-3ea6ff" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+        <circle cx="12" cy="12" r="9" />
+        <path strokeLinecap="round" strokeLinejoin="round" d="M12 7v5l3 2" />
+      </svg>
+      {formatTime(shownTime)}
+    </button>
+  )
+}
+
+function NotesPanel({ videoId, currentTime, getCurrentTime, active = true, onSeek }: Props) {
   const [notes, setNotes] = useState<VideoNotes | null>(null)
   const [suggestions, setSuggestions] = useState<Suggestions>({ labels: [], fields: {} })
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
@@ -303,9 +352,8 @@ export default function NotesPanel({ videoId, currentTime, onSeek }: Props) {
     setFocusField(name)
   }
 
-  const insertTimestamp = () => {
-    if (currentTime === undefined) return
-    const stamp = formatTime(currentTime)
+  const insertTimestamp = (seconds: number) => {
+    const stamp = formatTime(seconds)
     const el = noteRef.current
     const text = notes.note
     const focused = Boolean(el && document.activeElement === el)
@@ -362,22 +410,12 @@ export default function NotesPanel({ videoId, currentTime, onSeek }: Props) {
                     </>
                   )}
                 </span>
-                {currentTime !== undefined && (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={insertTimestamp}
-                    title={t('Insert timestamp')}
-                    aria-label={t('Insert timestamp')}
-                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] text-shade-dd transition-colors hover:bg-white/20 hover:text-white"
-                  >
-                    <svg className="h-3 w-3 text-tint-3ea6ff" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
-                      <circle cx="12" cy="12" r="9" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 7v5l3 2" />
-                    </svg>
-                    {formatTime(currentTime)}
-                  </button>
-                )}
+                <TimestampInsertButton
+                  currentTime={currentTime}
+                  getCurrentTime={getCurrentTime}
+                  active={active}
+                  onInsert={insertTimestamp}
+                />
               </>
             )}
           />
@@ -519,3 +557,5 @@ export default function NotesPanel({ videoId, currentTime, onSeek }: Props) {
     </PanelScroll>
   )
 }
+
+export default memo(NotesPanel)

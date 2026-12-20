@@ -53,8 +53,12 @@ export async function fetchFolders(): Promise<LocalFolder[]> {
   return res.json()
 }
 
-export async function fetchFolderVideos(folderId: number, rescan = true): Promise<FolderVideos | null> {
-  const res = await apiFetch(`/api/local/folders/${folderId}/videos?rescan=${rescan}`, { quiet: !rescan })
+export async function fetchFolderVideos(
+  folderId: number,
+  rescan = true,
+  signal?: AbortSignal,
+): Promise<FolderVideos | null> {
+  const res = await apiFetch(`/api/local/folders/${folderId}/videos?rescan=${rescan}`, { quiet: !rescan, signal })
   if (!res.ok) return null
   return res.json()
 }

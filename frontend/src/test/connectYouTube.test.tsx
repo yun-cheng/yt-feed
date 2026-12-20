@@ -2,6 +2,8 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ConnectYouTube from '../components/ConnectYouTube'
+import SyncSignIn from '../components/SyncSignIn'
+import { isSafeHttpsUrl } from '../lib/links'
 
 const api = vi.hoisted(() => ({ apiFetch: vi.fn() }))
 vi.mock('../lib/api', () => api)
@@ -69,5 +71,40 @@ describe('ConnectYouTube', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
     expect(await screen.findByText(/leave it ticked/)).toBeTruthy()
     expect(screen.getByText('Connect YouTube')).toBeTruthy()
+  })
+
+  it('rejects non-https OAuth URLs and refuses to open them', async () => {
+    server({
+      '/api/sync/youtube/status': () => ok(status()),
+      '/api/sync/youtube/start': () => ok({ link: 'L1', url: 'javascript:alert(1)' }),
+    })
+    render(<ConnectYouTube compact />)
+    fireEvent.click(await screen.findByText('Connect YouTube'))
+    expect(await screen.findByText('Invalid sign-in URL.')).toBeTruthy()
+    expect(window.open).not.toHaveBeenCalled()
+    expect(screen.queryByRole('link', { name: 'Open it again' })).toBeNull()
+  })
+})
+
+describe('SyncSignIn & isSafeHttpsUrl', () => {
+  it('validates only https:// URLs with a hostname', () => {
+    expect(isSafeHttpsUrl('https://accounts.google.com/o/oauth2/auth')).toBe(true)
+    expect(isSafeHttpsUrl('http://accounts.google.com/o/oauth2/auth')).toBe(false)
+    expect(isSafeHttpsUrl('javascript:alert(1)')).toBe(false)
+    expect(isSafeHttpsUrl('data:text/html,<script>alert(1)</script>')).toBe(false)
+    expect(isSafeHttpsUrl('')).toBe(false)
+    expect(isSafeHttpsUrl(null)).toBe(false)
+    expect(isSafeHttpsUrl(undefined)).toBe(false)
+  })
+
+  it('rejects non-https URLs returned by /api/sync/google/start', async () => {
+    server({
+      '/api/sync/google/start': () => ok({ login: 'G1', url: 'http://insecure.example/auth' }),
+    })
+    render(<SyncSignIn onSignedIn={vi.fn()} />)
+    fireEvent.click(screen.getByText('Sign in with Google'))
+    expect(await screen.findByText('Invalid sign-in URL.')).toBeTruthy()
+    expect(window.open).not.toHaveBeenCalled()
+    expect(screen.queryByRole('link', { name: 'Open it again' })).toBeNull()
   })
 })

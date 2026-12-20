@@ -883,4 +883,5 @@ export const ko: Record<string, string> = {
   'Rows': '가로줄',
   'Shown in Tab Manager': '탭 관리자에 표시됨',
   'Tab Manager': '탭 관리자',
+  'Invalid sign-in URL.': '유효하지 않은 로그인 URL입니다.',
 }

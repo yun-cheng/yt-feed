@@ -666,21 +666,28 @@ describe('LocalControls — unified volume, boost, wheel, and Balanced Volume', 
 })
 
 describe('LocalControls — the boost and Balanced Volume over the embed', () => {
-  function renderWithFrame() {
+  function sendMsg(data: unknown, origin: string, source: unknown) {
+    const ev = new MessageEvent('message', { data, origin })
+    Object.defineProperty(ev, 'source', { value: source })
+    window.dispatchEvent(ev)
+  }
+
+  function renderWithFrame(src = 'https://www.youtube.com/embed/abc') {
     const post = vi.fn()
+    const frameWindow = { postMessage: post }
     const host = document.createElement('div')
     const frame = document.createElement('iframe')
-    frame.src = 'https://www.youtube.com/embed/abc'
-    Object.defineProperty(frame, 'contentWindow', { value: { postMessage: post } })
+    frame.src = src
+    Object.defineProperty(frame, 'contentWindow', { value: frameWindow })
     host.appendChild(frame)
     const hostRef = { current: host as HTMLElement | null }
     const out = renderOverEmbed({ embedHost: hostRef })
-    return { ...out, post }
+    const origin = new URL(src).origin
+    const ready = () => act(() => {
+      sendMsg({ __ytFeed: 'boost', op: 'ready' }, origin, frameWindow)
+    })
+    return { ...out, post, frameWindow, origin, ready }
   }
-
-  const ready = () => act(() => {
-    window.dispatchEvent(new MessageEvent('message', { data: { __ytFeed: 'boost', op: 'ready' } }))
-  })
 
   afterEach(() => {
     setBalancedVolume(false)
@@ -704,14 +711,31 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
   })
 
   it('unlocks boost headroom and Balanced Volume once the frame answers', () => {
-    renderWithFrame()
+    const { ready } = renderWithFrame()
     ready()
     expect(screen.getByLabelText('Volume')).toHaveAttribute('max', String(UNIFIED_MAX))
     expect(screen.getByTestId('balanced-volume-button')).toBeInTheDocument()
   })
 
+  it('accepts messages from youtube-nocookie.com as well', () => {
+    const { ready } = renderWithFrame('https://www.youtube-nocookie.com/embed/abc')
+    ready()
+    expect(screen.getByTestId('balanced-volume-button')).toBeInTheDocument()
+  })
+
+  it('rejects postMessage from untrusted origins or wrong source windows', () => {
+    const { frameWindow, origin } = renderWithFrame()
+    act(() => {
+      sendMsg({ __ytFeed: 'boost', op: 'ready' }, 'https://evil.example', frameWindow)
+      sendMsg({ __ytFeed: 'boost', op: 'ready' }, origin, { postMessage: vi.fn() })
+      sendMsg({ __ytFeed: 'boost', op: 'ready' }, origin, null)
+    })
+    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Volume')).toHaveAttribute('max', '100')
+  })
+
   it('sends boost and Balanced Volume messages into the frame', () => {
-    const { post } = renderWithFrame()
+    const { post, ready } = renderWithFrame()
     ready()
     fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '130' } })
     expect(post).toHaveBeenCalledWith(
@@ -728,23 +752,21 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
   })
 
   it('takes the frame’s word for it when the boost did not happen', () => {
-    renderWithFrame()
+    const { frameWindow, origin, ready } = renderWithFrame()
     ready()
     fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '130' } })
     act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: { __ytFeed: 'boost', op: 'result', ok: false },
-      }))
+      sendMsg({ __ytFeed: 'boost', op: 'result', ok: false }, origin, frameWindow)
     })
     expect(screen.getByTestId('volume-readout')).toHaveTextContent('100%')
     expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
   })
 
   it('ignores messages that are not ours', () => {
-    renderWithFrame()
+    const { frameWindow, origin } = renderWithFrame()
     act(() => {
-      window.dispatchEvent(new MessageEvent('message', { data: { op: 'ready' } }))
-      window.dispatchEvent(new MessageEvent('message', { data: 'ready' }))
+      sendMsg({ op: 'ready' }, origin, frameWindow)
+      sendMsg('ready', origin, frameWindow)
     })
     expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
   })

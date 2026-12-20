@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { VideoItem, WatchProgress } from '../App'
 import AskPanel from './AskPanel'
@@ -322,23 +322,31 @@ export default function SummariesPage({
     return () => window.cancelAnimationFrame(raf)
   }, [focusVideo, items])
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => { resizeCleanupRef.current?.() }, [])
+
   const startResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault()
+    resizeCleanupRef.current?.()
     const onMove = (ev: PointerEvent) => {
       const maxW = Math.max(460, Math.floor(window.innerWidth * 0.65))
       const next = Math.min(maxW, Math.max(380, window.innerWidth - ev.clientX))
       setPanelWidth(next)
     }
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null
     }
+    resizeCleanupRef.current = cleanup
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
   }, [])
 
   const closeChat = useCallback(() => {
@@ -346,15 +354,18 @@ export default function SummariesPage({
     onRefresh()
   }, [onRefresh])
 
+  const chatItemRef = useRef(chatItem)
+  chatItemRef.current = chatItem
+
   const toggleChat = useCallback((item: SummaryFeedItem) => {
-    setChatItem(prev => {
-      if (prev?.youtube_id === item.youtube_id) {
-        onRefresh()
-        return null
-      }
-      if (prev) onRefresh()
-      return item
-    })
+    const prev = chatItemRef.current
+    if (prev?.youtube_id === item.youtube_id) {
+      setChatItem(null)
+      onRefresh()
+      return
+    }
+    setChatItem(item)
+    if (prev) onRefresh()
   }, [onRefresh])
 
   useEffect(() => {

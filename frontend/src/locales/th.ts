@@ -883,4 +883,5 @@ export const th: Record<string, string> = {
   'Rows': 'แถว',
   'Shown in Tab Manager': 'แสดงในตัวจัดการแท็บ',
   'Tab Manager': 'ตัวจัดการแท็บ',
+  'Invalid sign-in URL.': 'URL เข้าสู่ระบบไม่ถูกต้อง',
 }

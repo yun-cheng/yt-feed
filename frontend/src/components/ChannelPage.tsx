@@ -107,6 +107,8 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
   const pollTimerRef = useRef<number | undefined>(undefined)
   const requestedRef = useRef<Set<string>>(new Set())  // video ids already sent to assign
   const fetchPageRef = useRef<(offset: number, replace: boolean) => Promise<void>>(async () => {})
+  const pageSeqRef = useRef(0)
+  const pageAbortRef = useRef<AbortController | null>(null)
 
   // Phase 1: report the vocabulary up to App, and build it (once) if missing.
   const initChannelLabels = useCallback((chan: ChannelInfo) => {
@@ -153,6 +155,13 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
   // Fetch one page; append unless replacing. The selected label is filtered
   // server-side so it spans the whole channel, not just loaded videos.
   const fetchPage = useCallback(async (offset: number, replace: boolean) => {
+    if (replace) {
+      pageAbortRef.current?.abort()
+      loadingMoreRef.current = false
+    }
+    const controller = new AbortController()
+    pageAbortRef.current = controller
+    const seq = ++pageSeqRef.current
     const params = new URLSearchParams({
       age: formatAge(age), sort,
       shorts: String(shorts),
@@ -167,13 +176,25 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     // A 404 here isn't a failure any more — it's how this page finds out the
     // channel isn't one of ours, and it answers by offering to add it. Toasting
     // it as an error would be shouting about the page's own normal path.
-    const res = await apiFetch(`/api/channels/${channelId}/videos?${params}`, { quietStatuses: [404] })
-    if (!res.ok) throw new Error('Not found')
-    const d: ChannelResponse = await res.json()
-    setChannel(d.channel)
-    setTotal(d.total || 0)
-    setVideos((prev) => replace ? (d.videos || []) : [...prev, ...(d.videos || [])])
-    if (replace) initChannelLabels(d.channel)
+    try {
+      const res = await apiFetch(`/api/channels/${channelId}/videos?${params}`, {
+        quietStatuses: [404],
+        signal: controller.signal,
+      })
+      if (seq !== pageSeqRef.current || controller.signal.aborted) return
+      if (!res.ok) throw new Error('Not found')
+      const d: ChannelResponse = await res.json()
+      if (seq !== pageSeqRef.current || controller.signal.aborted) return
+      setChannel(d.channel)
+      setTotal(d.total || 0)
+      setVideos((prev) => replace ? (d.videos || []) : [...prev, ...(d.videos || [])])
+      if (replace) initChannelLabels(d.channel)
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
+      throw err
+    } finally {
+      if (pageAbortRef.current === controller) pageAbortRef.current = null
+    }
   }, [channelId, age, sort, shorts, labelFilter, q, watchStatuses, summarisedOnly, lengths, initChannelLabels])
   fetchPageRef.current = fetchPage
 
@@ -231,7 +252,11 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     fetchPage(0, true)
       .catch(() => { if (!cancelled) setNotFound(true) })
       .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      pageSeqRef.current += 1
+      pageAbortRef.current?.abort()
+    }
   }, [fetchPage])
 
   // We don't hold this channel — ask YouTube who it is, so the page can show
@@ -277,10 +302,11 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || videos.length >= total) return
+    const mySeq = pageSeqRef.current + 1
     loadingMoreRef.current = true
     try { await fetchPage(videos.length, false) }
     catch (e) { console.error('Failed to load more:', e) }
-    finally { loadingMoreRef.current = false }
+    finally { if (pageSeqRef.current === mySeq) loadingMoreRef.current = false }
   }, [videos.length, total, fetchPage])
 
   if (loading) {

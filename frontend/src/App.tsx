@@ -757,8 +757,8 @@ const PAGE_TITLES: Partial<Record<Page, string>> = {
 }
 
 export default function App() {
-  // Init from URL
-  const init = stateFromUrl()
+  // Init from URL once on mount (reads localStorage + parses URL).
+  const init = useMemo(() => stateFromUrl(), [])
   const [page, setPageRaw] = useState<Page>(init.page)
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(init.playlistId)
   // In-app watch page: the video id from the URL, plus the VideoItem we arrived
@@ -1368,16 +1368,32 @@ export default function App() {
 
   // Load the open folder. `rescan` walks the directory first (the files are the
   // source of truth); the poll below re-reads without walking.
+  const localReqSeqRef = useRef(0)
+  const localAbortRef = useRef<AbortController | null>(null)
   const loadLocalVideos = useCallback(async (folderId: number, rescan = true) => {
-    const data = await fetchFolderVideos(folderId, rescan)
-    if (!data) return
-    setLocalFolderMeta(data.folder)
-    setLocalVideos(data.videos)
-    setLocalScanning(data.scanning)
+    localAbortRef.current?.abort()
+    const controller = new AbortController()
+    localAbortRef.current = controller
+    const seq = ++localReqSeqRef.current
+    try {
+      const data = await fetchFolderVideos(folderId, rescan, controller.signal)
+      if (seq !== localReqSeqRef.current || controller.signal.aborted || !data) return
+      setLocalFolderMeta(data.folder)
+      setLocalVideos(data.videos)
+      setLocalScanning(data.scanning)
+    } catch {
+      // Aborted or failed; apiFetch already surfaced non-abort errors.
+    } finally {
+      if (localAbortRef.current === controller) localAbortRef.current = null
+    }
   }, [])
 
   useEffect(() => {
-    if (localFolderId === null) return
+    if (localFolderId === null) {
+      localReqSeqRef.current += 1
+      localAbortRef.current?.abort()
+      return
+    }
     let cancelled = false
     setLocalLoading(true)
     setLocalVideos([])
@@ -1385,7 +1401,11 @@ export default function App() {
       await loadLocalVideos(localFolderId)
       if (!cancelled) setLocalLoading(false)
     })()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      localReqSeqRef.current += 1
+      localAbortRef.current?.abort()
+    }
   }, [localFolderId, loadLocalVideos])
 
   // Durations are measured in the background (reading a file on a cloud-synced
@@ -1969,7 +1989,18 @@ export default function App() {
   // Named off `views.feed` rather than the page in front, so a sort chosen on
   // another page can't leak into the feed's query.
   const feedView = views.feed
+  const feedSeqRef = useRef(0)
+  const feedAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => { feedAbortRef.current?.abort() }, [])
+
   const fetchFeedPage = useCallback(async (offset: number, replace: boolean, size = FEED_PAGE_SIZE) => {
+    if (replace) {
+      feedAbortRef.current?.abort()
+      feedLoadingMoreRef.current = false
+    }
+    const controller = new AbortController()
+    feedAbortRef.current = controller
+    const seq = ++feedSeqRef.current
     const params = new URLSearchParams({
       age: formatAge(feedView.age), sort: feedView.sort,
       shorts: String(contentMode === 'shorts'),
@@ -1982,20 +2013,29 @@ export default function App() {
     // leave `total` promising videos that were then dropped.
     if (summarisedOnly) params.set('summarised', 'true')
     if (modeLengths.length > 0) params.set('length', modeLengths.join(','))
-    const res = await apiFetch(`/api/tags/feed?${params}`)
-    const data = await res.json()
-    setFeedTotal(data.total || 0)
-    setFeed((prev) => {
-      const existing = replace || !prev ? [] : prev.groups[0].videos
-      return {
-        categories: [],
-        groups: [{ name: 'Feed', icon: '', sort_order: 0, videos: [...existing, ...(data.videos || [])] }],
-        age: data.age,
-      }
-    })
+    try {
+      const res = await apiFetch(`/api/tags/feed?${params}`, { signal: controller.signal })
+      const data = await res.json()
+      if (seq !== feedSeqRef.current || controller.signal.aborted) return
+      setFeedTotal(data.total || 0)
+      setFeed((prev) => {
+        const existing = replace || !prev ? [] : prev.groups[0].videos
+        return {
+          categories: [],
+          groups: [{ name: 'Feed', icon: '', sort_order: 0, videos: [...existing, ...(data.videos || [])] }],
+          age: data.age,
+        }
+      })
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
+      throw err
+    } finally {
+      if (feedAbortRef.current === controller) feedAbortRef.current = null
+    }
   }, [feedView, selectedTags, contentMode, showHidden, watchStatuses, summarisedOnly, modeLengths])
 
   const fetchFeed = useCallback(async (background = false) => {
+    const mySeq = feedSeqRef.current + 1
     if (!background) {
       setLoading(true)
       setFeed(null)
@@ -2008,21 +2048,23 @@ export default function App() {
       await fetchFeedPage(0, true, size)
     } catch (e) {
       console.error('Failed to fetch feed:', e)
+    } finally {
+      if (!background && feedSeqRef.current === mySeq) setLoading(false)
     }
-    if (!background) setLoading(false)
   }, [fetchFeedPage])
 
   const loadMoreFeed = useCallback(async () => {
     if (feedLoadingMoreRef.current) return
     const current = feed?.groups[0]?.videos.length ?? 0
     if (current >= feedTotal) return
+    const mySeq = feedSeqRef.current + 1
     feedLoadingMoreRef.current = true
     try {
       await fetchFeedPage(current, false)
     } catch (e) {
       console.error('Failed to load more:', e)
     } finally {
-      feedLoadingMoreRef.current = false
+      if (feedSeqRef.current === mySeq) feedLoadingMoreRef.current = false
     }
   }, [feed, feedTotal, fetchFeedPage])
 

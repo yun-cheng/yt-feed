@@ -42,25 +42,100 @@ export default function DownloadsPage({ downloads, totalCount, onDelete, onRetry
   // connection would block. (Opening the video hands off to the watch page,
   // which streams the same file from the server.)
   const [blobUrls, setBlobUrls] = useState<Record<string, string>>({})
-  const fetchingRef = useRef<Set<string>>(new Set())
-  const blobUrlsRef = useRef(blobUrls)
-  blobUrlsRef.current = blobUrls
+  const controllersRef = useRef<Map<string, AbortController>>(new Map())
+  const ownedUrlsRef = useRef<Map<string, string>>(new Map())
+  const mountedRef = useRef(true)
+
+  const revokeBlob = useCallback((id: string) => {
+    const ctrl = controllersRef.current.get(id)
+    if (ctrl) {
+      ctrl.abort()
+      controllersRef.current.delete(id)
+    }
+    const existing = ownedUrlsRef.current.get(id)
+    if (existing) {
+      URL.revokeObjectURL(existing)
+      ownedUrlsRef.current.delete(id)
+    }
+    setBlobUrls((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }, [])
 
   const ensureBlob = useCallback((id: string) => {
-    if (blobUrlsRef.current[id] || fetchingRef.current.has(id)) return
-    fetchingRef.current.add(id)
-    apiFetch(`/api/downloads/${id}/file`)
-      .then((r) => r.blob())
-      .then((b) => setBlobUrls((prev) => prev[id] ? prev : { ...prev, [id]: URL.createObjectURL(b) }))
+    if (ownedUrlsRef.current.has(id) || controllersRef.current.has(id)) return
+    const controller = new AbortController()
+    controllersRef.current.set(id, controller)
+    apiFetch(`/api/downloads/${id}/file`, { signal: controller.signal })
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((b) => {
+        if (!mountedRef.current || controller.signal.aborted || ownedUrlsRef.current.has(id)) return
+        const objectUrl = URL.createObjectURL(b)
+        ownedUrlsRef.current.set(id, objectUrl)
+        setBlobUrls((prev) => (prev[id] ? prev : { ...prev, [id]: objectUrl }))
+      })
       .catch(() => {})
-      .finally(() => fetchingRef.current.delete(id))
+      .finally(() => {
+        if (controllersRef.current.get(id) === controller) {
+          controllersRef.current.delete(id)
+        }
+      })
   }, [])
 
   // Fetch the file into memory the moment a card is hovered (for the preview).
   useEffect(() => { if (hoveredId) ensureBlob(hoveredId) }, [hoveredId, ensureBlob])
 
-  // Release blob URLs on unmount to free the memory.
-  useEffect(() => () => { Object.values(blobUrlsRef.current).forEach(URL.revokeObjectURL) }, [])
+  // Abort fetches and revoke Blob URLs for downloads removed from the list.
+  useEffect(() => {
+    const activeIds = new Set(downloads.map((d) => d.youtube_id))
+    for (const [id, ctrl] of controllersRef.current.entries()) {
+      if (!activeIds.has(id)) {
+        ctrl.abort()
+        controllersRef.current.delete(id)
+      }
+    }
+    const removed: string[] = []
+    for (const [id, url] of ownedUrlsRef.current.entries()) {
+      if (!activeIds.has(id)) {
+        URL.revokeObjectURL(url)
+        ownedUrlsRef.current.delete(id)
+        removed.push(id)
+      }
+    }
+    if (removed.length > 0) {
+      setBlobUrls((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const id of removed) {
+          if (id in next) {
+            delete next[id]
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [downloads])
+
+  // Abort all in-flight fetches and release blob URLs on unmount.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      for (const ctrl of controllersRef.current.values()) ctrl.abort()
+      controllersRef.current.clear()
+      for (const url of ownedUrlsRef.current.values()) URL.revokeObjectURL(url)
+      ownedUrlsRef.current.clear()
+    }
+  }, [])
+
+  const handleDelete = useCallback((videoId: string) => {
+    revokeBlob(videoId)
+    onDelete(videoId)
+  }, [revokeBlob, onDelete])
 
   if (totalCount === 0) {
     return (
@@ -103,7 +178,7 @@ export default function DownloadsPage({ downloads, totalCount, onDelete, onRetry
               isHovered={hoveredId === d.youtube_id}
               onHover={setHoveredId}
               onChannelClick={(id) => window.open(`https://www.youtube.com/channel/${id}`, '_blank')}
-              onRemoveDownload={() => onDelete(d.youtube_id)}
+              onRemoveDownload={() => handleDelete(d.youtube_id)}
               localOnly
               localSrc={blobUrls[d.youtube_id]}
             />
@@ -139,7 +214,7 @@ export default function DownloadsPage({ downloads, totalCount, onDelete, onRetry
                 </div>
                 <button
                   className="flex-shrink-0 p-1.5 -mr-1 self-start rounded-full text-shade-aa hover:bg-white/10 hover:text-white transition-colors"
-                  onClick={() => onDelete(d.youtube_id)}
+                  onClick={() => handleDelete(d.youtube_id)}
                   title={t('Remove download')}
                   aria-label={t('Remove download')}
                 >

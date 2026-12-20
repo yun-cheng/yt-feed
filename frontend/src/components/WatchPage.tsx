@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '../lib/api'
 import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react'
 import type { VideoItem } from '../App'
@@ -348,7 +348,7 @@ const PANEL_THUMB_W = 96
  * A row being written on (`editing` — a bookmark's note) shows its editor in
  * place of the line, and stops seeking until it's done.
  */
-export function PanelRows({ rows, activeRow, onSeek, busy = false, follow = true, leading, trailing, line, editing, empty }: {
+export const PanelRows = memo(function PanelRows({ rows, activeRow, onSeek, busy = false, follow = true, leading, trailing, line, editing, empty }: {
   /** `when` stands in for the time where a row is more than a moment — a
    *  passage's range — and `title` says what pressing it does, where that's
    *  more than seeking. */
@@ -440,7 +440,7 @@ export function PanelRows({ rows, activeRow, onSeek, busy = false, follow = true
       )}
     </div>
   )
-}
+})
 
 const PANEL_ROW_ACTION = 'flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-shade-aa transition-colors hover:bg-white/10 hover:text-white'
 
@@ -559,6 +559,9 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const [captions, setCaptions] = useState<Cue[] | null>(null)
   const [showCaptions, setShowCaptions] = useState(savedPrefs.on)
   const [curTime, setCurTime] = useState(0)
+  const curTimeRef = useRef(0)
+  curTimeRef.current = curTime
+  const getCurrentTime = useCallback(() => curTimeRef.current, [])
   // Language switcher for our captions. `captionLangs` = what this video offers
   // (empty until fetched / when none); `captionLang` = the user's pick ('' =
   // native default); `activeLang` = the base code the backend actually served,
@@ -576,6 +579,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // model installed, which is the only reason to hide the offer entirely.
   const [gen, setGen] = useState<GenState | null>(null)
   const genPoll = useRef<number | undefined>(undefined)
+  const genTokenRef = useRef(0)
   // Dual subtitles: an optional SECOND track rendered stacked under the main one
   // (e.g. original + translation, for language learning). '' = none.
   const [captions2, setCaptions2] = useState<Cue[] | null>(null)
@@ -602,6 +606,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // One request at a time, so the 120ms play-head tick can't pile up duplicates.
   // A ref: this must not trigger a re-render.
   const aiBusy = useRef(false)
+  const aiGenRef = useRef(0)
+  const aiAbortRef = useRef<AbortController | null>(null)
   // Play-head positions already asked about, so an uncoverable one is tried once.
   const aiTried = useRef<Set<number>>(new Set())
   const aiErrorShown = useRef<string | null>(null)
@@ -851,17 +857,19 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   }, [downloadsKnown, sourceChosen, hasLocalFile])
 
   // Jump to a description timestamp and play from there.
-  const seekTo = (seconds: number) => {
+  const seekTo = useCallback((seconds: number) => {
     const p = playerRef.current
     if (!p) return
     p.seekTo(seconds, true)
     p.playVideo()
-  }
+  }, [])
 
   // Bookmarks (`b`) and the A–B repeat loop (`[`, `]`, `\`). Owns its own key
   // handler and drives the player through the same PlayerApi as everything else
   // here, so it works over the embed and over a downloaded file alike.
   const marks = usePlayerMarks(videoId, playerRef)
+  const marksRef = useRef(marks)
+  marksRef.current = marks
 
   // Our chrome — the control bar over a local file, and the caption button and
   // mark rail over the embed — goes away after a few seconds of stillness,
@@ -1368,12 +1376,15 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // Report progress on a timer while the video plays, and once more on the way
   // out (closing the overlay, switching video, navigating away). The backend
   // ignores anything under a few seconds, so a misclick never lands in history.
+  const metaRef = useRef(meta)
+  metaRef.current = meta
   useEffect(() => {
     const report = (keepalive = false) => {
       const p = playerRef.current
       if (!p) return
+      const m = metaRef.current
       const position = p.getCurrentTime()
-      const duration = p.getDuration?.() || meta?.duration_seconds || 0
+      const duration = p.getDuration?.() || m?.duration_seconds || 0
       if (!position) return
       // A broadcast's position is saved like any other, and means the same
       // thing: this far in from the start of the stream, which is a fixed point
@@ -1400,16 +1411,16 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           position_seconds: position,
           duration_seconds: Math.round(duration),
           live,
-          title: meta?.title ?? '',
-          channel_id: meta?.channel_id ?? '',
-          channel_name: meta?.channel_name ?? '',
-          channel_thumbnail: meta?.channel_thumbnail ?? '',
-          thumbnail_url: meta?.thumbnail_url ?? '',
-          published_at: meta?.published_at ?? '',
-          view_count: meta?.view_count ?? 0,
-          like_count: meta?.like_count ?? 0,
-          is_short: meta?.is_short ?? false,
-          score: meta?.score ?? 0,
+          title: m?.title ?? '',
+          channel_id: m?.channel_id ?? '',
+          channel_name: m?.channel_name ?? '',
+          channel_thumbnail: m?.channel_thumbnail ?? '',
+          thumbnail_url: m?.thumbnail_url ?? '',
+          published_at: m?.published_at ?? '',
+          view_count: m?.view_count ?? 0,
+          like_count: m?.like_count ?? 0,
+          is_short: m?.is_short ?? false,
+          score: m?.score ?? 0,
         }),
       }).catch(() => { /* progress is best-effort */ })
     }
@@ -1439,7 +1450,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       document.removeEventListener('visibilitychange', onHide)
       report(true)
     }
-  }, [videoId, meta])
+  }, [videoId])
 
   // ── Up next ───────────────────────────────────────────
   // The channel's next video FORWARD IN TIME, offered when this one ends. Asked
@@ -1538,7 +1549,15 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // Once we have started (or adopted) a job, the poll below is the only thing
   // that may touch `gen` — see the probe effect for what it is guarding against.
   const genOwned = useRef(false)
-  useEffect(() => { genOwned.current = false; setGen(null) }, [videoId])
+  useEffect(() => {
+    genTokenRef.current += 1
+    genOwned.current = false
+    setGen(null)
+    return () => {
+      genTokenRef.current += 1
+      window.clearInterval(genPoll.current)
+    }
+  }, [videoId])
 
   // Follow a job that is already running, rendering cues as they land rather
   // than at the end: at ~8.6x realtime the transcript runs away from the play
@@ -1547,8 +1566,10 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const followJob = useCallback(() => {
     window.clearInterval(genPoll.current)
     genOwned.current = true
+    const token = ++genTokenRef.current
 
     const read = (d: GenState & { cues?: Cue[] }) => {
+      if (genTokenRef.current !== token) return
       setGen(d)
       if (d.cues?.length) {
         setCaptions(d.cues)
@@ -1562,6 +1583,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           apiFetch(`/api/feed/caption-langs/${videoId}`, { quiet: true })
             .then((r) => r.json())
             .then((l) => {
+              if (genTokenRef.current !== token) return
               setCaptionLangs(Array.isArray(l?.langs) ? l.langs : [])
               setNativeLang(l?.native ?? '')
             })
@@ -1573,23 +1595,30 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     // Two seconds: a window lands every five to ten, so this is responsive
     // without being a request per frame of progress.
     genPoll.current = window.setInterval(() => {
+      if (genTokenRef.current !== token) {
+        window.clearInterval(genPoll.current)
+        return
+      }
       apiFetch(`/api/feed/captions-generate/${videoId}`, { quiet: true })
         .then((r) => r.json())
         .then(read)
         .catch(() => { /* transient; the next tick tries again */ })
     }, 2000)
-    return read
+    return { read, token }
   }, [videoId])
 
   const startGenerating = useCallback(() => {
     setShowCaptions(true)
     setGen((g) => ({ status: 'running', covered: 0, duration: g?.duration ?? 0,
                      lang: '', error: '', supported: true }))
-    const read = followJob()
+    const { read, token } = followJob()
     apiFetch(`/api/feed/captions-generate/${videoId}`, { method: 'POST', quiet: true })
       .then((r) => r.json())
       .then(read)
-      .catch(() => setGen((g) => g && { ...g, status: 'error', error: t('Could not start') }))
+      .catch(() => {
+        if (genTokenRef.current !== token) return
+        setGen((g) => g && { ...g, status: 'error', error: t('Could not start') })
+      })
   }, [videoId, followJob])
 
   // Is there anything to offer here? Only asked when the video turned out to
@@ -1616,11 +1645,6 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     return () => { cancelled = true }
   }, [videoId, captions, captionLangs.length, followJob])
 
-  // Stop polling when the video changes — a job left running on the server is
-  // fine (it finishes, and the cues are waiting next time), but this page has
-  // stopped being the one asking.
-  useEffect(() => () => { window.clearInterval(genPoll.current) }, [videoId])
-
   // The second (dual-subtitle) track, for a real language the video provides.
   // AI translation doesn't come through here — it streams in blocks below.
   useEffect(() => {
@@ -1640,11 +1664,19 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
 
   // Reset the translation buffer whenever the video or the source track changes.
   useEffect(() => {
+    aiGenRef.current += 1
+    aiAbortRef.current?.abort()
+    aiAbortRef.current = null
     setAiSents([])
     aiBusy.current = false
     aiTried.current = new Set()
     aiErrorShown.current = null
     setTranslating(false)
+    return () => {
+      aiGenRef.current += 1
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
+    }
   }, [videoId, effCaptionLang])
 
   // Translate ahead of the play head, like a video buffering. Runs on the caption
@@ -1676,14 +1708,18 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
     if (aiTried.current.has(spot)) return
     aiTried.current.add(spot)
 
+    const gen = aiGenRef.current
+    const controller = new AbortController()
+    aiAbortRef.current = controller
     aiBusy.current = true
     setTranslating(true)
     apiFetch(
       `/api/feed/captions-translate/${videoId}?lang=${effCaptionLang}&at=${at}&count=${AI_SENTENCES}`,
-      { quiet: true }
+      { quiet: true, signal: controller.signal }
     )
       .then((r) => r.json())
       .then((d) => {
+        if (aiGenRef.current !== gen || controller.signal.aborted) return
         const got = Array.isArray(d?.sentences) ? d.sentences : []
         if (got.length) {
           aiErrorShown.current = null
@@ -1701,8 +1737,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         // real second track owns activeLang2.
         if (captionLang2 === AI_ZH) setActiveLang2(d?.lang ?? null)
       })
-      .catch(() => { aiTried.current.delete(spot) /* transient — let a later tick retry */ })
+      .catch(() => {
+        if (aiGenRef.current !== gen || controller.signal.aborted) return
+        aiTried.current.delete(spot) /* transient — let a later tick retry */
+      })
       .finally(() => {
+        if (aiGenRef.current !== gen) return
+        if (aiAbortRef.current === controller) aiAbortRef.current = null
         aiBusy.current = false
         setTranslating(false)
       })
@@ -2577,6 +2618,120 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       ? infoTranslation.description
       : description
 
+  const linkedInfoDescription = useMemo(
+    () => (shownInfoDescription ? linkify(shownInfoDescription, seekTo) : null),
+    [shownInfoDescription, seekTo],
+  )
+
+  const panelTranscriptLine = useMemo(
+    () => (searching ? (i: number) => highlight(panelTranscriptRows[i].text, transcriptQuery) : undefined),
+    [searching, panelTranscriptRows, transcriptQuery],
+  )
+
+  const chapterLeading = useCallback(
+    (i: number) => (
+      <MomentThumb time={chapterRows[i].start} width={PANEL_THUMB_W} frame={chapterRows[i].frame} storyboard={storyboard} />
+    ),
+    [chapterRows, storyboard],
+  )
+
+  const bookmarkLeading = useCallback(
+    (i: number) => (
+      <MomentThumb time={bookmarkRows[i].start} width={PANEL_THUMB_W} frame={bookmarkRows[i].frame} storyboard={storyboard}>
+        {PIN_ICON}
+      </MomentThumb>
+    ),
+    [bookmarkRows, storyboard],
+  )
+
+  const bookmarkLine = useCallback(
+    (i: number) => markLine(bookmarkRows[i].note, bookmarkRows[i].text),
+    [bookmarkRows],
+  )
+
+  const bookmarkEditing = useMemo(() => {
+    const row = bookmarkRows.findIndex((b) => b.id === notingBookmark)
+    if (row < 0) return undefined
+    const b = bookmarkRows[row]
+    return {
+      row,
+      editor: (
+        <NoteBox
+          note={b.note}
+          label={t('Bookmark note')}
+          onDone={(note) => {
+            if (note !== null && note.trim() !== b.note) marksRef.current.setBookmarkNote(b.id, note)
+            setNotingBookmark(null)
+          }}
+        />
+      ),
+    }
+  }, [bookmarkRows, notingBookmark])
+
+  const bookmarkTrailing = useCallback(
+    (i: number) => (
+      <PanelMarkActions
+        noted={Boolean(bookmarkRows[i].note)}
+        writing={notingBookmark === bookmarkRows[i].id}
+        onWrite={() => setNotingBookmark(bookmarkRows[i].id)}
+        removeLabel={t('Remove bookmark')}
+        onRemove={() => marksRef.current.removeBookmark(bookmarkRows[i].id)}
+      />
+    ),
+    [bookmarkRows, notingBookmark],
+  )
+
+  const loopOnSeek = useCallback(
+    (_: number, i: number) => (marksRef.current.loops[i].active ? marksRef.current.clearLoop() : marksRef.current.useLoop(marksRef.current.loops[i].id)),
+    [],
+  )
+
+  const loopLeading = useCallback(
+    (i: number) => (
+      <MomentThumb time={loopRows[i].start} width={PANEL_THUMB_W} frame={loopRows[i].frame} storyboard={storyboard}>
+        {LOOP_START_ICON}
+      </MomentThumb>
+    ),
+    [loopRows, storyboard],
+  )
+
+  const loopLine = useCallback(
+    (i: number) => markLine(loopRows[i].note, loopRows[i].found, loopRows[i].looping ? undefined : t('not looping')),
+    [loopRows],
+  )
+
+  const loopEditing = useMemo(() => {
+    const row = loopRows.findIndex((l) => l.id === notingLoop)
+    if (row < 0) return undefined
+    const l = loopRows[row]
+    return {
+      row,
+      editor: (
+        <NoteBox
+          note={l.note}
+          label={t('Passage note')}
+          onDone={(note) => {
+            if (note !== null && note.trim() !== l.note) marksRef.current.setLoopNote(l.id, note)
+            setNotingLoop(null)
+          }}
+        />
+      ),
+    }
+  }, [loopRows, notingLoop])
+
+  const loopTrailing = useCallback(
+    (i: number) => (
+      <PanelMarkActions
+        noted={Boolean(loopRows[i].note)}
+        writing={notingLoop === loopRows[i].id}
+        onWrite={() => setNotingLoop(loopRows[i].id)}
+        removeLabel={t('Delete passage {range}', { range: loopRows[i].when })}
+        onRemove={() => marksRef.current.dropLoop(loopRows[i].id)}
+      />
+    ),
+    [loopRows, notingLoop],
+  )
+
   const infoTranslateButton = offerInfoTranslate ? (
     <button
       type="button"
@@ -2740,7 +2895,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                       )}
                       {shownInfoDescription && (
                         <div className="mt-2 whitespace-pre-wrap text-(length:--panel-body) leading-snug text-shade-dd [overflow-wrap:anywhere]">
-                          {linkify(shownInfoDescription, seekTo)}
+                          {linkedInfoDescription}
                         </div>
                       )}
                     </PanelScroll>
@@ -2876,7 +3031,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                 follow={!searching}
                 onSeek={seekTo}
                 busy={aiTranscriptBusy}
-                line={searching ? (i) => highlight(panelTranscriptRows[i].text, transcriptQuery) : undefined}
+                line={panelTranscriptLine}
                 empty={searching ? t('No lines match “{q}”.', { q: transcriptQuery.trim() }) : undefined}
               />
             </PanelTab>
@@ -2944,9 +3099,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                   rows={chapterRows}
                   activeRow={activeChapter}
                   onSeek={seekTo}
-                  leading={(i) => (
-                    <MomentThumb time={chapterRows[i].start} width={PANEL_THUMB_W} frame={chapterRows[i].frame} storyboard={storyboard} />
-                  )}
+                  leading={chapterLeading}
                 />
               ) : activeMarksSubTab === 'bookmarks' ? (
                 <PanelRows
@@ -2954,97 +3107,45 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                   rows={bookmarkRows}
                   activeRow={activeBookmark}
                   onSeek={seekTo}
-                  leading={(i) => (
-                    <MomentThumb time={bookmarkRows[i].start} width={PANEL_THUMB_W} frame={bookmarkRows[i].frame} storyboard={storyboard}>
-                      {PIN_ICON}
-                    </MomentThumb>
-                  )}
+                  leading={bookmarkLeading}
                   empty={t('No bookmarks yet. Press {key} to mark the moment you’re at.', { key: shortcutLabel('bookmark') })}
-                  line={(i) => markLine(bookmarkRows[i].note, bookmarkRows[i].text)}
-                  editing={(() => {
-                    const row = bookmarkRows.findIndex((b) => b.id === notingBookmark)
-                    if (row < 0) return undefined
-                    const b = bookmarkRows[row]
-                    return {
-                      row,
-                      editor: (
-                        <NoteBox
-                          note={b.note}
-                          label={t('Bookmark note')}
-                          onDone={(note) => {
-                            if (note !== null && note.trim() !== b.note) marks.setBookmarkNote(b.id, note)
-                            setNotingBookmark(null)
-                          }}
-                        />
-                      ),
-                    }
-                  })()}
-                  trailing={(i) => (
-                    <PanelMarkActions
-                      noted={Boolean(bookmarkRows[i].note)}
-                      writing={notingBookmark === bookmarkRows[i].id}
-                      onWrite={() => setNotingBookmark(bookmarkRows[i].id)}
-                      removeLabel={t('Remove bookmark')}
-                      onRemove={() => marks.removeBookmark(bookmarkRows[i].id)}
-                    />
-                  )}
+                  line={bookmarkLine}
+                  editing={bookmarkEditing}
+                  trailing={bookmarkTrailing}
                 />
               ) : (
                 <PanelRows
                   key="loops"
                   rows={loopRows}
                   activeRow={activeLoop}
-                  onSeek={(_, i) => (marks.loops[i].active ? marks.clearLoop() : marks.useLoop(marks.loops[i].id))}
-                  leading={(i) => (
-                    <MomentThumb time={loopRows[i].start} width={PANEL_THUMB_W} frame={loopRows[i].frame} storyboard={storyboard}>
-                      {LOOP_START_ICON}
-                    </MomentThumb>
-                  )}
+                  onSeek={loopOnSeek}
+                  leading={loopLeading}
                   empty={t('No passages yet. Press {start} and {end} to mark one.', {
                     start: shortcutLabel('loopStart'), end: shortcutLabel('loopEnd'),
                   })}
-                  line={(i) => markLine(loopRows[i].note, loopRows[i].found, loopRows[i].looping ? undefined : t('not looping'))}
-                  editing={(() => {
-                    const row = loopRows.findIndex((l) => l.id === notingLoop)
-                    if (row < 0) return undefined
-                    const l = loopRows[row]
-                    return {
-                      row,
-                      editor: (
-                        <NoteBox
-                          note={l.note}
-                          label={t('Passage note')}
-                          onDone={(note) => {
-                            if (note !== null && note.trim() !== l.note) marks.setLoopNote(l.id, note)
-                            setNotingLoop(null)
-                          }}
-                        />
-                      ),
-                    }
-                  })()}
-                  trailing={(i) => (
-                    <PanelMarkActions
-                      noted={Boolean(loopRows[i].note)}
-                      writing={notingLoop === loopRows[i].id}
-                      onWrite={() => setNotingLoop(loopRows[i].id)}
-                      removeLabel={t('Delete passage {range}', { range: loopRows[i].when })}
-                      onRemove={() => marks.dropLoop(loopRows[i].id)}
-                    />
-                  )}
+                  line={loopLine}
+                  editing={loopEditing}
+                  trailing={loopTrailing}
                 />
               )}
             </PanelTab>
           )}
           {panelKeeps('notes') && (
             <PanelTab shown={panelTabShown === 'notes'}>
-              <NotesPanel key={videoId} videoId={videoId} currentTime={curTime} onSeek={seekTo} />
+              <NotesPanel
+                key={videoId}
+                videoId={videoId}
+                getCurrentTime={getCurrentTime}
+                active={panelOpen && panelTabShown === 'notes'}
+                onSeek={seekTo}
+              />
             </PanelTab>
           )}
           {panelKeeps('ask') && (
             <PanelTab shown={panelTabShown === 'ask'}>
               <AskPanel
                 videoId={videoId}
-                currentTime={curTime}
+                getCurrentTime={getCurrentTime}
                 onSeek={seekTo}
                 fillsPane={false}
                 inPanel
@@ -3931,7 +4032,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       {showAsk && (
         <AskPanel
           videoId={videoId}
-          currentTime={curTime}
+          getCurrentTime={getCurrentTime}
           onSeek={seekTo}
           fillsPane={fillsPane}
           autoShortSummary={captions !== null && hasCaptions}
@@ -4544,7 +4645,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             )}
             {shownInfoDescription && (
               <div className="whitespace-pre-wrap text-sm leading-relaxed text-shade-cc [overflow-wrap:anywhere]">
-                {linkify(shownInfoDescription, seekTo)}
+                {linkedInfoDescription}
               </div>
             )}
           </div>

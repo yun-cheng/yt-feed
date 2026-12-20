@@ -373,4 +373,39 @@ describe('AskPanel', () => {
     expect(secondPost.question).toBe('How much does it cost?')
     expect(secondPost.suggest_followups).toBe(true)
   })
+
+  it('aborts an in-flight SSE stream on unmount and reads live playback time via getCurrentTime', async () => {
+    let postSignal: AbortSignal | undefined
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      calls.push({ url: String(input), method, body: init?.body as string | undefined })
+      if (method === 'GET') {
+        return { ok: true, status: 200, json: async () => ({ messages: [] }) } as Response
+      }
+      postSignal = init?.signal ?? undefined
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream({
+          start() { /* stays open until cancelled/aborted */ },
+        }),
+        clone() { return this },
+        text: async () => '',
+      } as unknown as Response
+    }))
+
+    const { unmount } = render(
+      <AskPanel videoId="v1" getCurrentTime={() => 95} onSeek={vi.fn()} fillsPane={false} />,
+    )
+    await screen.findByText('Short summary')
+    ask('streaming question')
+
+    await waitFor(() => expect(postSignal).toBeDefined())
+    expect(postSignal!.aborted).toBe(false)
+    const sent = JSON.parse(calls.find((c) => c.method === 'POST')!.body!)
+    expect(sent.at).toBe(95)
+
+    unmount()
+    expect(postSignal!.aborted).toBe(true)
+  })
 })

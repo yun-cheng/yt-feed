@@ -120,6 +120,56 @@ describe('ChannelPage — searching inside the channel', () => {
     expect(await screen.findByText('Pasta tonight')).toBeInTheDocument()
     expect(screen.getByText('Pasta again')).toBeInTheDocument()
   })
+
+  it('ignores out-of-order responses when search query changes rapidly', async () => {
+    const resolvers: Record<string, () => void> = {}
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/videos?')) {
+        const q = new URLSearchParams(url.split('?')[1]).get('q') ?? ''
+        return new Promise<Response>((resolve) => {
+          resolvers[q] = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              channel: CHANNEL,
+              window: '0-all',
+              sort: 'likes',
+              videos: [video(`v_${q}`, `Result for ${q}`)],
+              total: 1,
+            }),
+            clone: () => ({ text: async () => '' }),
+          } as unknown as Response)
+        })
+      }
+      if (url.includes('/archive')) {
+        return Promise.resolve({
+          ok: true, status: 200,
+          json: async () => ({ held: 1, lifetime: 1, reachable: 1, capped_by_api: false, remaining: 0, oldest_held: null, exhausted: true, started: true, filling: false }),
+          clone: () => ({ text: async () => '' }),
+        } as unknown as Response)
+      }
+      if (url.includes('/api/tags')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => [], clone: () => ({ text: async () => '' }) } as unknown as Response)
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}), clone: () => ({ text: async () => '' }) } as unknown as Response)
+    }))
+
+    const { rerender } = show('slow')
+    await waitFor(() => expect(resolvers['slow']).toBeDefined())
+
+    rerender(<ChannelPage channelId="chan1" age={ALL_RANGE} sort="likes" onSortChange={() => {}} q="fast" />)
+    await waitFor(() => expect(resolvers['fast']).toBeDefined())
+
+    // Newer response arrives first, then stale slower response arrives later
+    resolvers['fast']()
+    expect(await screen.findByText('Result for fast')).toBeInTheDocument()
+
+    resolvers['slow']()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByText('Result for fast')).toBeInTheDocument()
+    expect(screen.queryByText('Result for slow')).toBeNull()
+  })
 })
 
 describe('ChannelPage — the length filter', () => {

@@ -191,4 +191,36 @@ describe('SummariesPage', () => {
     const card = container.querySelector('[data-summary-video-id="vid2"]')
     expect(card?.className).toMatch(/border-tint-3ea6ff/)
   })
+
+  it('cleans up resize listeners and body styles when unmounted mid-drag', () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ thread_id: '', threads: [], messages: [] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const { container, unmount } = render(
+      <SummariesPage
+        items={ITEMS}
+        loading={false}
+        onRefresh={vi.fn()}
+        onOpenVideo={vi.fn()}
+        onChannelClick={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Ask AI/i })[0])
+    const handle = container.querySelector('.cursor-col-resize') as HTMLElement
+    expect(handle).toBeTruthy()
+    fireEvent.pointerDown(handle, { clientX: 800 })
+
+    expect(document.body.style.cursor).toBe('col-resize')
+    expect(document.body.style.userSelect).toBe('none')
+
+    unmount()
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.style.userSelect).toBe('')
+    expect(removeSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(true)
+    expect(removeSpy.mock.calls.some(([type]) => type === 'pointerup')).toBe(true)
+  })
 })

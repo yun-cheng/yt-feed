@@ -883,4 +883,5 @@ export const vi: Record<string, string> = {
   'Rows': 'Hàng ngang',
   'Shown in Tab Manager': 'Đang hiện trong Trình quản lý tab',
   'Tab Manager': 'Trình quản lý tab',
+  'Invalid sign-in URL.': 'URL đăng nhập không hợp lệ.',
 }

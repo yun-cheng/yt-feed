@@ -18,7 +18,7 @@
  * back for, and not something to make anyone press a button for either. They
  * run behind the comments and fold in when they land.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiFetch } from '../lib/api'
 import { formatCount, linkify } from '../lib/richText'
 import { looksWrittenIn, t, tc, tn, translateTarget } from '../lib/i18n'
@@ -417,7 +417,8 @@ export function useComments(
     if (data || loadingRef.current) void load(sort, !!data?.has_replies, !wantedRef.current)
   }, [sort])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { data, loading, failed, deepening, retry: () => load(sort, false, false) }
+  const retry = useCallback(() => { void load(sort, false, false) }, [load, sort])
+  return useMemo(() => ({ data, loading, failed, deepening, retry }), [data, loading, failed, deepening, retry])
 }
 
 type ListProps = {
@@ -433,7 +434,7 @@ type ListProps = {
 
 /** The comments themselves, with whatever the fetch has to say instead. Also
  * what the panel over the video shows on its Comments tab, `compact`. */
-export function CommentList({ videoId, feed, sort, onSortChange, onSeek, onChannelClick, compact = false }: ListProps) {
+export const CommentList = memo(function CommentList({ videoId, feed, sort, onSortChange, onSeek, onChannelClick, compact = false }: ListProps) {
   const { data, loading, failed, deepening } = feed
   const threads = data?.threads ?? []
   const note = compact ? 'py-3 text-xs' : 'py-4 text-sm'
@@ -742,7 +743,7 @@ export function CommentList({ videoId, feed, sort, onSortChange, onSeek, onChann
       )}
     </div>
   )
-}
+})
 
 type Props = ListProps & {
   /** Whether the tab is showing. The fetch is `useComments`'s; this only draws. */
@@ -751,7 +752,9 @@ type Props = ListProps & {
 
 /** The Comments tab. Closed, it renders nothing; what was fetched lives in the
  * feed, so it's still there when the tab comes back. */
-export default function Comments({ open, ...list }: Props) {
+const Comments = memo(function Comments({ open, ...list }: Props) {
   if (!open) return null
   return <CommentList {...list} />
-}
+})
+
+export default Comments

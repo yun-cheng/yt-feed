@@ -207,4 +207,15 @@ describe('NotesPanel', () => {
     await settle()
     expect(puts(calls).at(-1)!.body!.note).toBe('Intro\n2:05 ')
   })
+
+  it('inserts live playback time via getCurrentTime without needing reactive currentTime', async () => {
+    serve({ labels: [], fields: [], note: '' })
+    let now = 65
+    render(<NotesPanel videoId="vid1" getCurrentTime={() => now} active onSeek={vi.fn()} />)
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    now = 185
+    fireEvent.click(screen.getByRole('button', { name: 'Insert timestamp' }))
+    expect(screen.getByLabelText('Note')).toHaveValue('3:05 ')
+  })
 })

@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react'
+import { memo, useRef, useState, useEffect, useCallback, useMemo } from 'react'
 import { apiFetch } from '../lib/api'
 import { timeAgo } from '../lib/time'
 import type { VideoItem, WatchProgress } from '../App'
@@ -182,7 +182,7 @@ const ccPrefByVideo = new Map<string, boolean>()
 // idle players (and their audio) don't linger.
 const PLAYER_IDLE_TEARDOWN_MS = 600
 
-export default function VideoCard({ video, isHovered, onHover, onChannelClick, sort, isWatchLater, onToggleWatchLater, onDownload, isDownloaded, onOpen, onRemoveDownload, onRemoveFromPlaylist, onRemoveImported, onRemoveHistory, playlistId, watchProgress, onHideChannel, localSrc, localOnly }: Props) {
+function VideoCard({ video, isHovered, onHover, onChannelClick, sort, isWatchLater, onToggleWatchLater, onDownload, isDownloaded, onOpen, onRemoveDownload, onRemoveFromPlaylist, onRemoveImported, onRemoveHistory, playlistId, watchProgress, onHideChannel, localSrc, localOnly }: Props) {
   const videoUrl = `https://www.youtube.com/watch?v=${video.youtube_id}`
   // Shorts render as a vertical (9:16) card — YouTube's native Shorts ratio —
   // instead of 16:9 landscape.
@@ -205,8 +205,10 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
   const playerReadyRef = useRef(false)
   const playerWrapperRef = useRef<HTMLDivElement>(null)
   const playerCreatedRef = useRef(false)
+  const playerGenRef = useRef(0)
   const progressBarRef = useRef<HTMLDivElement>(null)
   const isDraggingRef = useRef(false)
+  const stopDragRef = useRef<(() => void) | null>(null)
   const scrubVideoRef = useRef<HTMLVideoElement>(null)  // local-file scrubbing thumbnail
 
   // Volume is shared+persisted; MUTE is per-video (see audioStore). Every preview
@@ -287,6 +289,8 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
   const createPlayer = useCallback((seekTime?: number) => {
     if (!playerWrapperRef.current) return
     playerCreatedRef.current = true
+    const gen = ++playerGenRef.current
+    const isDisposed = () => playerGenRef.current !== gen
 
     // ALWAYS start muted. Muted autoplay is the only kind browsers reliably allow
     // (an unmuted autoplay without a fresh gesture just wedges buffering). The
@@ -310,7 +314,10 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
       playerWrapperRef.current.appendChild(v)
       const adapter = makeVideoAdapter(v)
       const onReady = () => {
-        if (!playerWrapperRef.current || !playerWrapperRef.current.contains(v)) return
+        if (isDisposed() || !playerWrapperRef.current || !playerWrapperRef.current.contains(v)) {
+          adapter.destroy()
+          return
+        }
         playerRef.current = adapter
         playerReadyRef.current = true
         if (v.duration) setDuration(v.duration)
@@ -322,7 +329,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
       v.addEventListener('playing', () => {
         // Same race guard as the YouTube path: if playback begins after the
         // cursor already left, pause instead of leaking audio.
-        if (!isHoveredRef.current) { v.pause(); return }
+        if (isDisposed() || !isHoveredRef.current) { v.pause(); return }
         setPlaying(true)  // reveal video over thumbnail (starts muted; click to unmute)
       })
       return
@@ -333,8 +340,8 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
     container.style.height = '100%'
     playerWrapperRef.current.appendChild(container)
     ensureYTApi().then(() => {
-      // If cleanup removed container from DOM (StrictMode double-mount), skip
-      if (!playerWrapperRef.current || !playerWrapperRef.current.contains(container)) return
+      // If cleanup removed container from DOM (StrictMode double-mount) or disposed, skip
+      if (isDisposed() || !playerWrapperRef.current || !playerWrapperRef.current.contains(container)) return
       new window.YT.Player(container, {
         videoId: video.youtube_id,
         width: '100%',
@@ -357,6 +364,10 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
         },
         events: {
           onReady: (e) => {
+            if (isDisposed()) {
+              try { e.target.destroy() } catch { /* already gone */ }
+              return
+            }
             // Only expose the player after it's fully initialized
             playerRef.current = e.target
             playerReadyRef.current = true
@@ -376,8 +387,12 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
             if (isHoveredRef.current) e.target.playVideo()
             else e.target.pauseVideo()
           },
-          onApiChange: (e) => { hideYouTubeCaptions(e.target) },
+          onApiChange: (e) => { if (!isDisposed()) hideYouTubeCaptions(e.target) },
           onStateChange: (e) => {
+            if (isDisposed()) {
+              try { e.target.destroy() } catch { /* already gone */ }
+              return
+            }
             // 1 === PLAYING.
             if (e.data === 1) {
               // Race guard: pauseVideo() issued while the player is still buffering
@@ -429,6 +444,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
   // recreates it cleanly. Called on unmount, after the idle window below, and by
   // the stall watchdog before a muted rebuild.
   const teardownPlayer = useCallback(() => {
+    playerGenRef.current += 1
     try { playerRef.current?.destroy() } catch { /* already gone */ }
     playerRef.current = null
     playerReadyRef.current = false
@@ -497,6 +513,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
   useEffect(() => {
     if (!isHovered) return
     const handleKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       const p = playerRef.current
       if (!p) return
@@ -535,14 +552,24 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
     if (isHovered && !localOnly) fetchStoryboard()
   }, [isHovered, localOnly, fetchStoryboard])
 
-  // Global drag listeners for progress scrubbing
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => { if (isDraggingRef.current) seekFromXRef.current(e.clientX) }
-    const onUp = () => { isDraggingRef.current = false }
+  // Attach global drag listeners only while actively scrubbing, and clean up on unmount.
+  const startDrag = useCallback((clientX: number) => {
+    stopDragRef.current?.()
+    isDraggingRef.current = true
+    seekFromXRef.current(clientX)
+    const onMove = (ev: MouseEvent) => { if (isDraggingRef.current) seekFromXRef.current(ev.clientX) }
+    const stop = () => {
+      isDraggingRef.current = false
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', stop)
+      if (stopDragRef.current === stop) stopDragRef.current = null
+    }
+    stopDragRef.current = stop
     window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp) }
+    window.addEventListener('mouseup', stop)
   }, [])
+
+  useEffect(() => () => { stopDragRef.current?.() }, [])
 
   // Reset controls when preview closes. Volume (shared + persisted) and caption
   // on/off (remembered per video) are intentionally NOT reset here. Mute always
@@ -697,8 +724,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
   const handleProgressMouseDown = (e: React.MouseEvent) => {
     e.stopPropagation()
     e.preventDefault()
-    isDraggingRef.current = true
-    seekFromX(e.clientX)
+    startDrag(e.clientX)
   }
 
   const handleProgressMouseMove = (e: React.MouseEvent) => {
@@ -1007,8 +1033,7 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
               if (!progressBarRef.current) return
               e.stopPropagation()
               e.preventDefault()
-              isDraggingRef.current = true
-              seekFromX(e.clientX)
+              startDrag(e.clientX)
             }}
             onMouseLeave={() => setHoverRatio(null)}
           >
@@ -1419,3 +1444,5 @@ export default function VideoCard({ video, isHovered, onHover, onChannelClick, s
     </div>
   )
 }
+
+export default memo(VideoCard)

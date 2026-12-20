@@ -192,6 +192,11 @@ export function useBoost(
   return { boost, setBoost: apply }
 }
 
+const ALLOWED_EMBED_ORIGINS = new Set([
+  'https://www.youtube.com',
+  'https://www.youtube-nocookie.com',
+])
+
 /**
  * Embedded YouTube boost + Balanced Volume, routed through `embed-boost.js`
  * inside the iframe over postMessage.
@@ -213,6 +218,7 @@ export function useRemoteBoost(
     } catch {
       return false
     }
+    if (!ALLOWED_EMBED_ORIGINS.has(origin)) return false
     frame.contentWindow.postMessage({ __ytFeed: 'boost', ...msg }, origin)
     return true
   }, [hostRef])
@@ -221,6 +227,9 @@ export function useRemoteBoost(
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
+      if (!ALLOWED_EMBED_ORIGINS.has(e.origin)) return
+      const frameWindow = hostRef.current?.querySelector('iframe')?.contentWindow
+      if (!frameWindow || e.source !== frameWindow) return
       const d = e.data as { __ytFeed?: string; op?: string; ok?: boolean; value?: number } | null
       if (!d || d.__ytFeed !== 'boost') return
       if (d.op === 'ready') setAvailable(true)
@@ -228,7 +237,7 @@ export function useRemoteBoost(
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [])
+  }, [hostRef])
 
   useEffect(() => {
     if (available) return

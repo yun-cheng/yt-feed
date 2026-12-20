@@ -180,6 +180,8 @@ export default function PlaylistsPage({ playlists, onOpen, onDelete, progressByI
   const [pinnedIds, setPinnedIds] = useState<number[]>(loadTabManagerPlaylists)
   const [rowVideos, setRowVideos] = useState<Record<number, { count: number; videos: VideoItem[] }>>({})
   const [loadingRows, setLoadingRows] = useState<Set<number>>(new Set())
+  const startedRowsRef = useRef<Set<number>>(new Set())
+  const fetchedCountsRef = useRef<Map<number, number>>(new Map())
 
   const onImport = () => setImporting(true)
 
@@ -200,31 +202,50 @@ export default function PlaylistsPage({ playlists, onOpen, onDelete, progressByI
 
   // In Rows view, fetch each playlist's videos once (or again when its item_count changes).
   useEffect(() => {
-    if (viewMode !== 'rows') return
-    let cancelled = false
+    if (viewMode !== 'rows') {
+      setLoadingRows((prev) => (prev.size === 0 ? prev : new Set()))
+      return
+    }
     const toFetch = playlists.filter((p) => {
-      const cached = rowVideos[p.id]
-      return !cached || cached.count !== p.item_count
+      const prevCount = fetchedCountsRef.current.get(p.id)
+      if (prevCount !== undefined && prevCount !== p.item_count) {
+        startedRowsRef.current.delete(p.id)
+      }
+      return !startedRowsRef.current.has(p.id)
     })
     if (toFetch.length === 0) return
 
+    const controller = new AbortController()
+    const { signal } = controller
+    const batchIds = toFetch.map((p) => p.id)
+    const finished = new Set<number>()
+
+    for (const p of toFetch) {
+      startedRowsRef.current.add(p.id)
+      fetchedCountsRef.current.set(p.id, p.item_count)
+    }
+
     setLoadingRows((prev) => {
       const next = new Set(prev)
-      for (const p of toFetch) next.add(p.id)
+      for (const id of batchIds) next.add(id)
       return next
     })
 
     for (const p of toFetch) {
-      void apiFetch(`/api/playlists/${p.id}`, { quiet: true })
-        .then((r) => (r.ok ? r.json() : null))
+      void apiFetch(`/api/playlists/${p.id}`, { quiet: true, signal })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((d) => {
-          if (cancelled || !d) return
+          if (signal.aborted || !d) return
           const vids: VideoItem[] = Array.isArray(d.videos) ? d.videos : []
+          finished.add(p.id)
           setRowVideos((prev) => ({ ...prev, [p.id]: { count: p.item_count, videos: vids } }))
         })
-        .catch(() => {})
+        .catch(() => {
+          startedRowsRef.current.delete(p.id)
+          fetchedCountsRef.current.delete(p.id)
+        })
         .finally(() => {
-          if (cancelled) return
+          if (signal.aborted) return
           setLoadingRows((prev) => {
             if (!prev.has(p.id)) return prev
             const next = new Set(prev)
@@ -234,8 +255,25 @@ export default function PlaylistsPage({ playlists, onOpen, onDelete, progressByI
         })
     }
 
-    return () => { cancelled = true }
-  }, [viewMode, playlists, rowVideos])
+    return () => {
+      controller.abort()
+      for (const id of batchIds) {
+        if (!finished.has(id)) {
+          startedRowsRef.current.delete(id)
+          fetchedCountsRef.current.delete(id)
+        }
+      }
+      setLoadingRows((prev) => {
+        if (prev.size === 0) return prev
+        let changed = false
+        const next = new Set(prev)
+        for (const id of batchIds) {
+          if (next.delete(id)) changed = true
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [viewMode, playlists])
 
   const handleTogglePin = useCallback((id: number) => {
     setPinnedIds(toggleTabManagerPlaylist(id))

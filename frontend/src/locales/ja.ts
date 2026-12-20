@@ -883,4 +883,5 @@ export const ja: Record<string, string> = {
   'Rows': '行',
   'Shown in Tab Manager': 'タブ一覧に表示中',
   'Tab Manager': 'タブ一覧',
+  'Invalid sign-in URL.': '無効なサインイン URL です。',
 }

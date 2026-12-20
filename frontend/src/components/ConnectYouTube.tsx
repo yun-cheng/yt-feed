@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../lib/api'
 import { t } from '../lib/i18n'
+import { isSafeHttpsUrl } from '../lib/links'
 
 const POLL_MS = 2000
 const GIVE_UP_MS = 10 * 60 * 1000
@@ -61,6 +62,7 @@ export default function ConnectYouTube({ onConnected, compact, heading }: {
     const res = await apiFetch('/api/sync/youtube/start', { method: 'POST', quiet: true })
     const body = await res.json().catch(() => ({}))
     if (!res.ok) { setError(body?.detail || `HTTP ${res.status}`); return }
+    if (!isSafeHttpsUrl(body?.url)) { setError(t('Invalid sign-in URL.')); return }
     setUrl(body.url)
     setWaiting(true)
     window.open(body.url, '_blank', 'noopener')
@@ -99,9 +101,11 @@ export default function ConnectYouTube({ onConnected, compact, heading }: {
       {waiting ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-shade-aa">
           <span>{t('Allow YouTube in your browser…')}</span>
-          <a href={url} target="_blank" rel="noopener noreferrer" className="text-shade-dd underline">
-            {t('Open it again')}
-          </a>
+          {isSafeHttpsUrl(url) && (
+            <a href={url} target="_blank" rel="noopener noreferrer" className="text-shade-dd underline">
+              {t('Open it again')}
+            </a>
+          )}
           <button
             onClick={() => { stop.current(); setWaiting(false) }}
             className="cursor-pointer text-shade-99 hover:text-white"

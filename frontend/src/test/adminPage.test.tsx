@@ -121,7 +121,7 @@ describe('signing in with Google', () => {
 
   it('says so when the email is not on the list', async () => {
     server({
-      'POST /api/sync/google/start': () => ok({ login: 'L2', url: 'u' }),
+      'POST /api/sync/google/start': () => ok({ login: 'L2', url: 'https://accounts.google.com/x' }),
       'POST /api/sync/google/finish': () => ok({ detail: { text: "stranger@example.com isn't on this sync server's list", not_listed: 'stranger@example.com' } }, 403),
     })
     vi.stubGlobal('open', vi.fn())
@@ -137,7 +137,7 @@ describe('signing in with Google', () => {
 
   it('shows any other refusal as it came', async () => {
     server({
-      'POST /api/sync/google/start': () => ok({ login: 'L3', url: 'u' }),
+      'POST /api/sync/google/start': () => ok({ login: 'L3', url: 'https://accounts.google.com/x' }),
       'POST /api/sync/google/finish': () => ok({ detail: 'sign-in was cancelled' }, 403),
     })
     vi.stubGlobal('open', vi.fn())
