@@ -30,11 +30,11 @@ RUN npm run build
 # --- Run ---------------------------------------------------------------------
 FROM python:3.14-slim
 
-# ffmpeg is not optional: the download path muxes audio and video with it, and
-# the local-folder feature reads durations and poster frames through ffprobe.
-# ca-certificates for TLS to YouTube, Google and OpenRouter.
+# ffmpeg muxes audio and video on downloads and reads local-folder metadata via ffprobe;
+# ca-certificates verifies TLS to YouTube, Google, and OpenRouter;
+# nodejs provides the JavaScript runtime yt-dlp-ejs needs to solve YouTube player challenges.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates nodejs \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -45,14 +45,16 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 COPY backend/ backend/
 COPY --from=frontend /build/dist frontend/dist
 
-# Everything the app writes. A single volume, which is also the answer to "what
-# do I back up". Created here (not just declared) so the named volume inherits
-# an ownership the app user can actually write to.
+# Everything the app writes lives in /data, while /app stays owned by root and
+# read-only to the runtime user. FORWARDED_ALLOW_IPS can be narrowed to the
+# reverse proxy's address at runtime.
 ENV DATA_DIR=/data \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    YTDLP_NODE_PATH=/usr/bin/node \
+    FORWARDED_ALLOW_IPS=*
 RUN useradd --create-home --uid 1000 ytfeed \
  && mkdir -p /data \
- && chown -R ytfeed:ytfeed /data /app
+ && chown -R ytfeed:ytfeed /data
 USER ytfeed
 
 WORKDIR /app/backend
@@ -65,4 +67,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 # One worker, deliberately. The scan scheduler and the daily resync are in-process
 # singletons guarded by a module-level flag (`_refreshing` in app/main.py), and a
 # second worker would run a second copy of both against the same SQLite file.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]

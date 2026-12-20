@@ -48,6 +48,15 @@ jobs:
           cache-dependency-path: |
             frontend/package-lock.json
             desktop/package-lock.json
+            sync/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       # Python and Meilisearch, pinned and checksummed by build-resources.mjs.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -77,9 +86,27 @@ jobs:
           # React 18 as its peer, and a plain npm ci refuses the tree.
           npm ci --prefix frontend --legacy-peer-deps
           npm ci --prefix desktop
+          npm ci --prefix sync
+          python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
           npm version "${{ steps.version.outputs.semver }}" --prefix desktop --no-git-tag-version --allow-same-version
 
-      - name: Test
+      - name: Test backend
+        working-directory: backend
+        run: pytest
+
+      - name: Test frontend
+        working-directory: frontend
+        env:
+          NODE_OPTIONS: --no-experimental-webstorage
+        run: |
+          npx tsc -b --noEmit
+          npx vitest run
+
+      - name: Test sync worker
+        working-directory: sync
+        run: npm test
+
+      - name: Test desktop
         working-directory: desktop
         run: npm test
 
