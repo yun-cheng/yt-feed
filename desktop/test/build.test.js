@@ -22,3 +22,13 @@ test("the backend app never imports it, which is what makes leaving it out safe"
     assert.doesNotMatch(fs.readFileSync(path.join(appDir, f), 'utf8'), /googleapiclient/, f)
   }
 })
+
+test('packaged resources include every file player.js expects in the player extension', async () => {
+  const { PLAYER_FILES } = await import('../scripts/build-resources.mjs')
+  const { SOURCES } = require('../player')
+  assert.deepEqual(PLAYER_FILES, SOURCES)
+  const extDir = path.join(__dirname, '..', '..', 'extension')
+  for (const name of PLAYER_FILES) {
+    assert.ok(fs.existsSync(path.join(extDir, name)), `extension/${name} exists`)
+  }
+})

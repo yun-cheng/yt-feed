@@ -16,8 +16,12 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const { SOURCES: PLAYER_SOURCES } = require('../player.js')
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO = path.resolve(DESKTOP, '..')
@@ -47,8 +51,8 @@ export function appRequirements(text) {
     .join('\n')
 }
 
-// The player half of the extension: what player.js builds the app's copy from.
-export const PLAYER_FILES = ['embed.css', 'embed-boost.js']
+// The player half of the extension: kept in sync with player.js's SOURCES.
+export const PLAYER_FILES = [...PLAYER_SOURCES]
 
 const step = (s) => console.log(`- ${s}`)
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts })
