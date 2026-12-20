@@ -169,8 +169,10 @@ function createUpdater({
     fs.rmSync(stageRoot, { recursive: true, force: true })
     fs.mkdirSync(stageRoot, { recursive: true })
     const zip = path.join(stageRoot, `yt-feed-${safeName}.zip`)
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(new Error(`download timed out after ${downloadTimeoutMs}ms`)), downloadTimeoutMs)
     try {
-      const res = await fetchImpl(m.url, { signal: AbortSignal.timeout(downloadTimeoutMs) })
+      const res = await fetchImpl(m.url, { signal: ctrl.signal })
       if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status}`)
       const hash = crypto.createHash('sha256')
       let size = 0
@@ -201,6 +203,8 @@ function createUpdater({
     } catch (err) {
       fs.rmSync(stageRoot, { recursive: true, force: true })
       throw err
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -213,11 +217,14 @@ function createUpdater({
     const hadStaged = Boolean(staged)
     busy = (async () => {
       if (!hadStaged) set({ phase: 'checking' })
+      const feedCtrl = new AbortController()
+      const feedTimer = setTimeout(() => feedCtrl.abort(new Error(`feed check timed out after ${feedTimeoutMs}ms`)), feedTimeoutMs)
       try {
         const res = await fetchImpl(feedUrl, {
           cache: 'no-store',
-          signal: AbortSignal.timeout(feedTimeoutMs),
+          signal: feedCtrl.signal,
         })
+        clearTimeout(feedTimer)
         // No manifest yet (a release made without the signing key): nothing to do.
         if (res.status === 404) {
           if (!hadStaged) set({ phase: 'idle' })
@@ -250,6 +257,7 @@ function createUpdater({
           set({ phase: 'error', error: String(e && e.message ? e.message : e) })
         }
       } finally {
+        clearTimeout(feedTimer)
         busy = null
       }
       return state

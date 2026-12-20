@@ -31,7 +31,7 @@ jobs:
 
       - name: Test backend
         working-directory: backend
-        run: pytest
+        run: python -m pytest -q
 
   frontend:
     runs-on: ubuntu-latest
