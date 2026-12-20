@@ -13,7 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable, Optional, TypeVar
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+import httpx
 from pydantic import BaseModel
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -2160,3 +2162,333 @@ async def get_feed_statistics(
         select(func.count()).select_from(Video).where(Video.channel_id.in_(held))
     )).scalar_one()
     return {"channels": len(held), "videos": vid_count}
+
+
+# ── Direct stream fallback (for embed-disabled videos, errors 101 / 150) ────
+
+_FORMAT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+_stream_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+_STREAM_TTL = 1500  # 25 minutes (YouTube signed stream URLs last ~6h)
+_STREAM_CACHE_MAX = 32
+
+
+def _video_codec_rank(vcodec: str) -> int:
+    low = (vcodec or "").lower()
+    if low.startswith("avc1"):
+        return 3
+    if low.startswith(("vp09", "vp9")):
+        return 2
+    if low.startswith("av01"):
+        return 1
+    return 0
+
+
+def _audio_codec_rank(acodec: str, ext: str) -> int:
+    low = (acodec or "").lower()
+    if low.startswith("mp4a") or ext == "m4a":
+        return 2
+    if low.startswith("opus") or ext == "webm":
+        return 1
+    return 0
+
+
+def _clean_audio_label(note: str, lang: str) -> str:
+    """Turn yt-dlp format_note like 'Chinese (Traditional) original (default), medium' into a clean track name."""
+    cleaned = re.sub(r",\s*(low|medium|high|ultralow)\s*$", "", (note or "").strip(), flags=re.I)
+    cleaned = re.sub(r"\s*\(default\)\s*", " ", cleaned, flags=re.I).strip()
+    if cleaned and cleaned.lower() not in ("low", "medium", "high", "ultralow", "default"):
+        return cleaned
+    return lang or "Original"
+
+
+def _select_stream_formats(video_id: str, info: dict) -> dict | None:
+    """Pick browser-playable direct HTTP byte-range tracks from a yt-dlp info dict."""
+    formats = info.get("formats") or []
+    direct = [
+        f for f in formats
+        if f.get("url") and f.get("protocol") in ("https", "http")
+    ]
+
+    # Pick best video-only track per height (mp4/webm with browser-native codecs).
+    by_height: dict[int, tuple[tuple[int, float], dict]] = {}
+    for f in direct:
+        vcodec = f.get("vcodec") or "none"
+        acodec = f.get("acodec") or "none"
+        ext = (f.get("ext") or "").lower()
+        height = f.get("height")
+        if vcodec == "none" or acodec != "none" or ext not in ("mp4", "webm"):
+            continue
+        if not isinstance(height, int) or height < 144:
+            continue
+        rank = _video_codec_rank(vcodec)
+        if rank <= 0:
+            continue
+        tbr = float(f.get("tbr") or 0)
+        score = (rank, tbr)
+        prev = by_height.get(height)
+        if prev is None or score > prev[0]:
+            by_height[height] = (score, f)
+
+    # Pick best audio-only track PER language/original/auto-dub variant.
+    audio_by_key: dict[tuple[str, bool, bool], tuple[tuple[int, float], dict]] = {}
+    for f in direct:
+        vcodec = f.get("vcodec") or "none"
+        acodec = f.get("acodec") or "none"
+        ext = (f.get("ext") or "").lower()
+        if acodec == "none" or vcodec != "none":
+            continue
+        rank = _audio_codec_rank(acodec, ext)
+        if rank <= 0:
+            continue
+        note = str(f.get("format_note") or "")
+        low_note = note.lower()
+        lang = str(f.get("language") or "").strip()
+        lang_pref = f.get("language_preference")
+        is_auto_dub = "auto-dub" in low_note or "auto dub" in low_note or "autodub" in low_note
+        is_original = (
+            not is_auto_dub
+            and (
+                "original" in low_note
+                or "(default)" in low_note
+                or (isinstance(lang_pref, (int, float)) and lang_pref >= 5)
+            )
+        )
+        key = (lang.lower(), is_original, is_auto_dub)
+        abr = float(f.get("abr") or f.get("tbr") or 0)
+        score = (rank, abr)
+        prev = audio_by_key.get(key)
+        if prev is None or score > prev[0]:
+            audio_by_key[key] = (score, f)
+
+    media: dict[str, dict] = {}
+    tracks: list[dict] = []
+    audio_tracks: list[dict] = []
+    audio_meta: dict | None = None
+    progressive = False
+
+    if by_height and audio_by_key:
+        for height in sorted(by_height.keys(), reverse=True):
+            f = by_height[height][1]
+            fid = str(f.get("format_id") or f"v{height}")
+            ext = (f.get("ext") or "mp4").lower()
+            mime = "video/webm" if ext == "webm" else "video/mp4"
+            media[fid] = {
+                "url": f["url"],
+                "headers": dict(f.get("http_headers") or {}),
+                "mime": mime,
+            }
+            tracks.append({
+                "id": fid,
+                "height": height,
+                "label": f"{height}p",
+                "mime": mime,
+            })
+
+        # If no track explicitly marked original, treat single track (or highest language_preference) as default.
+        has_any_orig = any(k[1] for k in audio_by_key)
+        for (lang_low, is_orig, is_auto_dub), (_, af) in audio_by_key.items():
+            afid = str(af.get("format_id") or f"audio-{lang_low or 'default'}")
+            aext = (af.get("ext") or "m4a").lower()
+            amime = "audio/webm" if aext == "webm" else "audio/mp4"
+            lang = str(af.get("language") or "").strip()
+            note = str(af.get("format_note") or "")
+            eff_orig = is_orig or (not has_any_orig and len(audio_by_key) == 1)
+            media[afid] = {
+                "url": af["url"],
+                "headers": dict(af.get("http_headers") or {}),
+                "mime": amime,
+            }
+            audio_tracks.append({
+                "id": afid,
+                "lang": lang,
+                "name": _clean_audio_label(note, lang),
+                "isDefault": eff_orig,
+                "isOriginal": eff_orig,
+                "isAutoDubbed": is_auto_dub,
+                "mime": amime,
+            })
+
+        audio_tracks.sort(key=lambda t: (not t["isOriginal"], t["isAutoDubbed"], t["name"].lower()))
+        first_audio = audio_tracks[0]
+        audio_meta = {"id": first_audio["id"], "mime": first_audio["mime"]}
+    else:
+        # Fallback: progressive mp4/webm formats (both video + audio in one stream).
+        prog_by_h: dict[int, tuple[tuple[int, float], dict]] = {}
+        for f in direct:
+            vcodec = f.get("vcodec") or "none"
+            acodec = f.get("acodec") or "none"
+            ext = (f.get("ext") or "").lower()
+            height = f.get("height")
+            if vcodec == "none" or acodec == "none" or ext not in ("mp4", "webm"):
+                continue
+            if not isinstance(height, int) or height < 144:
+                continue
+            score = (_video_codec_rank(vcodec), float(f.get("tbr") or 0))
+            prev = prog_by_h.get(height)
+            if prev is None or score > prev[0]:
+                prog_by_h[height] = (score, f)
+        if not prog_by_h:
+            return None
+        progressive = True
+        for height in sorted(prog_by_h.keys(), reverse=True):
+            f = prog_by_h[height][1]
+            fid = str(f.get("format_id") or f"p{height}")
+            ext = (f.get("ext") or "mp4").lower()
+            mime = "video/webm" if ext == "webm" else "video/mp4"
+            media[fid] = {
+                "url": f["url"],
+                "headers": dict(f.get("http_headers") or {}),
+                "mime": mime,
+            }
+            tracks.append({
+                "id": fid,
+                "height": height,
+                "label": f"{height}p",
+                "mime": mime,
+            })
+
+    return {
+        "public": {
+            "video_id": video_id,
+            "duration": int(info.get("duration") or 0),
+            "tracks": tracks,
+            "audio": audio_meta,
+            "audio_tracks": audio_tracks,
+            "progressive": progressive,
+        },
+        "media": media,
+    }
+
+
+def _extract_stream_sync(video_id: str) -> dict | None:
+    import yt_dlp
+
+    opts = ytdl.opts(skip_download=True, noplaylist=True)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    if not isinstance(info, dict):
+        return None
+    return _select_stream_formats(video_id, info)
+
+
+async def _get_stream_entry(video_id: str, force_refresh: bool = False) -> dict | None:
+    now = time.time()
+    if not force_refresh:
+        cached = _stream_cache.get(video_id)
+        if cached and now - cached[0] < _STREAM_TTL:
+            _stream_cache.move_to_end(video_id)
+            return cached[1]
+    loop = asyncio.get_running_loop()
+    try:
+        entry = await loop.run_in_executor(_preview_pool, _extract_stream_sync, video_id)
+    except Exception:
+        return None
+    if entry is None:
+        return None
+    _stream_cache[video_id] = (time.time(), entry)
+    _stream_cache.move_to_end(video_id)
+    while len(_stream_cache) > _STREAM_CACHE_MAX:
+        _stream_cache.popitem(last=False)
+    return entry
+
+
+@router.get("/stream/{video_id}")
+async def get_direct_stream(
+    video_id: str,
+    user: User = Depends(auth.account),
+):
+    """Extract browser-playable direct stream metadata for videos whose uploader disabled embedding."""
+    _validate_video_id(video_id)
+    entry = await _get_stream_entry(video_id)
+    if not entry:
+        raise HTTPException(404, "Direct stream unavailable for this video.")
+    return entry["public"]
+
+
+@router.get("/stream/{video_id}/media/{format_id}")
+async def proxy_direct_stream_media(
+    video_id: str,
+    format_id: str,
+    request: Request,
+    user: User = Depends(auth.account),
+):
+    """Stream a cached video or audio track with HTTP Range support so seeking is instant."""
+    _validate_video_id(video_id)
+    if not _FORMAT_ID_RE.match(format_id or ""):
+        raise HTTPException(400, "Invalid format id")
+
+    entry = await _get_stream_entry(video_id)
+    track = (entry or {}).get("media", {}).get(format_id)
+    if not track:
+        raise HTTPException(404, "Stream format not found")
+
+    range_header = request.headers.get("range")
+
+    async def _open_upstream(media_track: dict) -> tuple[httpx.AsyncClient, httpx.Response]:
+        headers = {
+            k: v for k, v in (media_track.get("headers") or {}).items()
+            if k.lower() not in ("host", "range", "accept-encoding")
+        }
+        headers["Accept-Encoding"] = "identity"
+        if range_header:
+            headers["Range"] = range_header
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0),
+            follow_redirects=True,
+        )
+        try:
+            req = client.build_request("GET", media_track["url"], headers=headers)
+            resp = await client.send(req, stream=True)
+            return client, resp
+        except Exception:
+            await client.aclose()
+            raise
+
+    try:
+        client, upstream = await _open_upstream(track)
+    except httpx.HTTPError:
+        raise HTTPException(502, "Could not reach upstream media stream") from None
+
+    # YouTube signed URLs can expire before TTL; refresh once on 403/410.
+    if upstream.status_code in (403, 410):
+        await upstream.aclose()
+        await client.aclose()
+        refreshed = await _get_stream_entry(video_id, force_refresh=True)
+        track = (refreshed or {}).get("media", {}).get(format_id)
+        if not track:
+            raise HTTPException(404, "Stream format not found")
+        try:
+            client, upstream = await _open_upstream(track)
+        except httpx.HTTPError:
+            raise HTTPException(502, "Could not reach upstream media stream") from None
+
+    if upstream.status_code not in (200, 206):
+        status = upstream.status_code
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(502 if status >= 500 else status, "Upstream media rejected request")
+
+    out_headers = {
+        "Accept-Ranges": upstream.headers.get("accept-ranges", "bytes"),
+        "Cache-Control": "private, max-age=300",
+    }
+    if "content-length" in upstream.headers:
+        out_headers["Content-Length"] = upstream.headers["content-length"]
+    if "content-range" in upstream.headers:
+        out_headers["Content-Range"] = upstream.headers["content-range"]
+    media_type = upstream.headers.get("content-type") or track["mime"]
+
+    async def _body():
+        try:
+            async for chunk in upstream.aiter_bytes(65536):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _body(),
+        status_code=upstream.status_code,
+        media_type=media_type,
+        headers=out_headers,
+    )

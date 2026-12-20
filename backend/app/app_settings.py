@@ -331,6 +331,37 @@ SPEC: tuple[Spec, ...] = (
         group="Language",
     ),
     Spec(
+        key="audio_lang",
+        type="choice",
+        options=(("", "Original audio"), *CAPTION_LANG_OPTIONS),
+        default=lambda: "",
+        scope="user",
+        label="Audio track opens in",
+        description=(
+            "The audio language every video starts with, when the video offers "
+            "multiple tracks. Original audio avoids YouTube's auto-dubbing. "
+            "Switching audio on a video lasts for that video."
+        ),
+        group="Language",
+    ),
+    Spec(
+        key="audio_memory",
+        type="choice",
+        options=(
+            ("default", "Use default audio language"),
+            ("channel", "Per channel"),
+        ),
+        default=lambda: "default",
+        scope="user",
+        label="Audio track remembers",
+        description=(
+            "Per channel, a video opens with the audio language you last picked "
+            "on that channel. A channel you haven't set yet uses your default "
+            "audio language."
+        ),
+        group="Language",
+    ),
+    Spec(
         key="translate_lang",
         type="choice",
         options=tuple(TRANSLATE_LANG_OPTIONS),
