@@ -169,8 +169,17 @@ class _FakeFlow:
     def __init__(self):
         self.credentials = _FakeCredentials()
 
+    def authorization_url(self, **kwargs):
+        return ("https://accounts.google.com/o/oauth2/auth?state=test-state", "test-state")
+
     def fetch_token(self, code=None):
         return {}
+
+
+async def _oauth_callback(client, code="x"):
+    login_resp = await client.get("/api/auth/login")
+    assert login_resp.status_code in (302, 307)
+    return await client.get("/api/auth/callback", params={"code": code, "state": "test-state"})
 
 
 @pytest.fixture
@@ -190,14 +199,14 @@ def google(monkeypatch):
 
 async def test_signing_in_lands_back_in_the_app(client, google, allowed, open_signup):
     allowed("")
-    r = await client.get("/api/auth/callback", params={"code": "x"})
+    r = await _oauth_callback(client)
     assert r.status_code in (302, 307)
     assert r.headers["location"] == settings.app_origin
 
 
 async def test_signing_in_leaves_you_signed_in(client, google, allowed, open_signup):
     allowed("")
-    await client.get("/api/auth/callback", params={"code": "x"})
+    await _oauth_callback(client)
 
     me = (await client.get("/api/auth/me")).json()
     assert me["signed_in"] is True
@@ -214,7 +223,7 @@ async def test_signing_in_claims_the_seat_the_migration_seeded(
     await db.commit()
     seeded_id, seeded_key = seeded.id, seeded.api_key
 
-    await client.get("/api/auth/callback", params={"code": "x"})
+    await _oauth_callback(client)
 
     assert (await client.get("/api/auth/me")).json()["id"] == seeded_id
     assert (await db.execute(select(func.count()).select_from(User))).scalar_one() == 1
@@ -237,7 +246,7 @@ async def test_signing_in_keeps_the_refresh_token(
     client, db, google, allowed, open_signup
 ):
     allowed("")
-    await client.get("/api/auth/callback", params={"code": "x"})
+    await _oauth_callback(client)
     user = (await db.execute(select(User))).scalars().first()
     assert user.refresh_token == "the-durable-half"
 
@@ -246,7 +255,7 @@ async def test_a_refused_account_is_told_why_and_gets_no_row(client, db, google,
     """Refused on an unclaimed deployment, so the message points at /setup — the
     only thing that can help when there is no owner to ask for an invite."""
     allowed("someone-else@example.test")
-    r = await client.get("/api/auth/callback", params={"code": "x"})
+    r = await _oauth_callback(client)
 
     assert r.status_code == 400
     assert "/setup" in r.text
@@ -266,7 +275,7 @@ async def test_a_refusal_on_a_claimed_deployment_points_at_the_owner(
     await users.ensure_local_user(db)   # somebody owns this one
     await db.commit()
 
-    r = await client.get("/api/auth/callback", params={"code": "x"})
+    r = await _oauth_callback(client)
 
     assert r.status_code == 400
     assert "invite link" in r.text
@@ -275,7 +284,7 @@ async def test_a_refusal_on_a_claimed_deployment_points_at_the_owner(
 
 async def test_logging_out_ends_the_session(client, google, allowed, open_signup):
     allowed("")
-    await client.get("/api/auth/callback", params={"code": "x"})
+    await _oauth_callback(client)
     assert (await client.post("/api/auth/logout")).json() == {"signed_in": False}
     # Still `resolved` — one account on the machine, so the app answers as them.
     assert (await client.get("/api/auth/me")).json()["signed_in"] is False
@@ -287,7 +296,7 @@ async def test_logging_out_leaves_the_api_key_working(
     """Signing out of the browser shouldn't stop the extension recording what
     you watch — they're separate credentials for separate callers."""
     allowed("")
-    await client.get("/api/auth/callback", params={"code": "x"})
+    await _oauth_callback(client)
     await client.post("/api/auth/logout")
 
     user = (await db.execute(select(User))).scalars().first()

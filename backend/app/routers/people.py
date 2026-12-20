@@ -70,6 +70,11 @@ async def list_people(
     return [_serialize(u, me=user.id) for u in rows]
 
 
+async def _require_owner(user: User) -> None:
+    if not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can manage people.")
+
+
 @router.post("")
 async def add_person(
     body: NewPerson,
@@ -85,6 +90,7 @@ async def add_person(
     the moment that fallback stops applying. Without this, creating the first
     family account would log the owner out of their own app, mid-click.
     """
+    await _require_owner(user)
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "Give them a name.")
@@ -119,6 +125,7 @@ async def reset_link(
     survive — the cookie was already issued — so this stops a link being reused,
     not a person being logged in. Removing the account is the other lever.
     """
+    await _require_owner(user)
     person = await db.get(User, user_id)
     if person is None:
         raise HTTPException(404, "No such person")
@@ -144,14 +151,19 @@ async def remove_person(
     reclaiming them is the resync's job, and it has guards this doesn't.
     """
     from app.models import (
-        Bookmark, ChannelTag, ChannelTagRejection, HiddenChannel, Playlist,
-        PlaylistItem, UserChannel, UserImport, UserSetting, VideoNote, WatchHistory,
-        WatchLater,
+        Bookmark, ChannelTag, ChannelTagRejection, ChatMessage, FilterPreset,
+        HiddenChannel, Notification, Playlist, PlaylistItem, SummaryJob,
+        UserChannel, UserImport, UserSetting, VideoLoop, VideoNote, VideoRating,
+        WatchHistory, WatchLater, YouTubeHistoryWriteback, YouTubeHomeItem,
     )
     from sqlalchemy import delete as sa_delete
 
+    await _require_owner(user)
     if user_id == user.id:
         raise HTTPException(400, "You can't remove your own account.")
+    owner = await users.owner_id(db)
+    if owner is not None and user_id == owner:
+        raise HTTPException(403, "The owner account can't be removed.")
     person = await db.get(User, user_id)
     if person is None:
         raise HTTPException(404, "No such person")
@@ -169,6 +181,8 @@ async def remove_person(
     for model in (
         WatchHistory, WatchLater, Bookmark, HiddenChannel, Playlist, ChannelTag,
         ChannelTagRejection, UserChannel, UserImport, UserSetting, VideoNote,
+        FilterPreset, VideoLoop, ChatMessage, SummaryJob, Notification,
+        YouTubeHomeItem, VideoRating, YouTubeHistoryWriteback,
     ):
         await db.execute(sa_delete(model).where(model.user_id == user_id))
     await db.delete(person)

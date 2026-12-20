@@ -11,6 +11,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Awaitable, Callable, Optional, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -956,6 +957,29 @@ def _parse_numbered(raw: str, count: int) -> dict[int, str] | None:
 # reaches them, so serializing keeps two overlapping requests from paying for the
 # same lines twice and from clobbering each other's merge into `lines`.
 _tr_locks: dict[str, asyncio.Lock] = {}
+_TR_LOCKS_MAX = 256
+
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _validate_video_id(video_id: str) -> str:
+    if not _VIDEO_ID_RE.match(video_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid video id")
+    return video_id
+
+
+def _get_tr_lock(key: str) -> asyncio.Lock:
+    lock = _tr_locks.get(key)
+    if lock is not None:
+        return lock
+    if len(_tr_locks) >= _TR_LOCKS_MAX:
+        for k in [k for k, v in _tr_locks.items() if not v.locked()]:
+            _tr_locks.pop(k, None)
+            if len(_tr_locks) < _TR_LOCKS_MAX:
+                break
+    lock = asyncio.Lock()
+    _tr_locks[key] = lock
+    return lock
 
 
 async def get_db():
@@ -1003,9 +1027,15 @@ async def get_feed(
     if not held:
         return {"categories": categories, "groups": [], "age": format_range(date_range)}
 
+    older, newer = range_cutoffs(date_range, datetime.utcnow())
+    conds = [Video.channel_id.in_(held)]
+    if older is not None:
+        conds.append(Video.published_at >= older)
+    if newer is not None:
+        conds.append(Video.published_at < newer)
     stmt = (
         select(Video)
-        .where(Video.channel_id.in_(held))
+        .where(*conds)
         .order_by(Video.published_at.desc())
         .limit(2000)
     )
@@ -1398,8 +1428,12 @@ async def _spoken_track(video_id: str) -> str:
 
 @router.get("/captions-translate/{video_id}")
 async def get_translated_captions(
-    video_id: str, lang: str = "", at: float = 0.0, count: int = 10,
+    video_id: str,
+    lang: str = "",
+    at: float = 0.0,
+    count: int = Query(default=10, ge=1, le=50),
     db: AsyncSession = Depends(get_db),
+    _user: User = Depends(auth.account),
 ):
     """Translate a run of SENTENCES around playback position `at`.
 
@@ -1418,6 +1452,7 @@ async def get_translated_captions(
     free. `lang` is the SOURCE track (empty = native); the video's title and
     channel go to the model as context for domain wording.
     """
+    _validate_video_id(video_id)
     src = await _captions_cached(video_id, lang or await _spoken_track(video_id))
     cues = (src or {}).get("cues") or []
     sents = _to_sentences(cues)
@@ -1430,7 +1465,7 @@ async def get_translated_captions(
     # and 'en' are the same track on an English video, and keying by the request
     # translated — and paid for — the same sentences twice.
     src_key = (src or {}).get("lang") or ""
-    lock = _tr_locks.setdefault(f"{video_id}::{src_key}", asyncio.Lock())
+    lock = _get_tr_lock(f"{video_id}::{src_key}")
 
     async with lock:
         stored = await db.get(CaptionTranslation, (video_id, src_key, _TRANSLATE_TARGET))
@@ -1532,7 +1567,12 @@ _asr_jobs: dict[str, asyncio.Task] = {}
 
 
 def _asr_audio_path(video_id: str) -> str:
-    return os.path.join(settings.asr_audio_dir, f"{video_id}.m4a")
+    _validate_video_id(video_id)
+    base = Path(settings.asr_audio_dir).resolve()
+    target = (base / f"{video_id}.m4a").resolve()
+    if not target.is_relative_to(base):
+        raise HTTPException(status_code=400, detail="Invalid audio path")
+    return str(target)
 
 
 def _asr_fetch_audio(video_id: str) -> str:
@@ -1637,11 +1677,13 @@ async def _run_asr_job(video_id: str) -> None:
         _asr_jobs.pop(video_id, None)
         # The cues are the keepsake; the audio is ten megabytes of nothing once
         # they exist, and a resumed job re-fetches it in about a second.
-        if path and path.startswith(settings.asr_audio_dir):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        if path:
+            resolved = Path(path).resolve()
+            if resolved.is_relative_to(Path(settings.asr_audio_dir).resolve()):
+                try:
+                    os.remove(resolved)
+                except OSError:
+                    pass
 
 
 async def _asr_row(video_id: str) -> dict:
@@ -1668,7 +1710,10 @@ async def _asr_row(video_id: str) -> dict:
 
 
 @router.post("/captions-generate/{video_id}")
-async def start_generated_captions(video_id: str):
+async def start_generated_captions(
+    video_id: str,
+    _user: User = Depends(auth.account),
+):
     """Transcribe this video locally. Idempotent, and resumes where it stopped.
 
     Explicit, never implicit: it spends the GPU and pulls ten megabytes down, so
@@ -1676,6 +1721,7 @@ async def start_generated_captions(video_id: str):
     transcript panel, Ask, the summaries — gets it for free once it exists, but
     none of them may start one.
     """
+    _validate_video_id(video_id)
     if not asr.available():
         raise HTTPException(501, "This server has no local speech-to-text installed")
     if video_id not in _asr_jobs:
@@ -1684,8 +1730,12 @@ async def start_generated_captions(video_id: str):
 
 
 @router.get("/captions-generate/{video_id}")
-async def get_generated_captions(video_id: str):
+async def get_generated_captions(
+    video_id: str,
+    _user: User = Depends(auth.account),
+):
     """Progress and whatever cues have landed so far."""
+    _validate_video_id(video_id)
     return {**await _asr_row(video_id), "supported": asr.available()}
 
 
@@ -1868,7 +1918,11 @@ class CommentTranslateBody(BaseModel):
 
 
 @router.post("/comments-translate")
-async def translate_comment(body: CommentTranslateBody, db: AsyncSession = Depends(get_db)):
+async def translate_comment(
+    body: CommentTranslateBody,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(auth.account),
+):
     """One comment, translated into the app's language: `{"text": ...}`.
 
     Asked for one comment at a time, when someone presses Translate under it —
@@ -2009,7 +2063,9 @@ def _translate_chunk_sync(
 
 @router.post("/comments-translate-batch")
 async def translate_comments_batch(
-    body: BatchTranslateBody, db: AsyncSession = Depends(get_db)
+    body: BatchTranslateBody,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(auth.account),
 ):
     """Translate multiple comments (or video info title/description) in batches."""
     target = _COMMENT_TARGETS.get(body.target)

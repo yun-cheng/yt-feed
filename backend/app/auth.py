@@ -19,6 +19,8 @@ alongside a rewrite of every query in the app.
 
 from __future__ import annotations
 
+import ipaddress
+
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -148,22 +150,44 @@ async def require_user(user: User | None = Depends(optional_user)) -> User:
     return user
 
 
+def _is_loopback_request(request: Request) -> bool:
+    """True only for direct loopback/testclient requests without proxy headers.
+
+    A request arriving from a non-loopback address or carrying X-Forwarded-For /
+    Forwarded headers came over a LAN or reverse proxy and must authenticate
+    explicitly rather than inheriting the sole local account.
+    """
+    if request.headers.get("x-forwarded-for") or request.headers.get("forwarded"):
+        return False
+    host = (request.client.host if request.client else "") or ""
+    if host in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 async def user_or_sole(
-    user: User | None = Depends(optional_user), db: AsyncSession = Depends(get_db)
+    request: Request,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> User | None:
-    """The caller — or, on a machine with exactly one account, that account.
+    """The caller — or, on a direct local loopback request to a machine with
+    exactly one account, that account.
 
     A transition. The endpoints that own per-user data are being moved over a
-    stage at a time, and until the frontend grows a sign-in screen the browser
-    is anonymous while the app is very much still one person's. Falling back to
-    the sole account keeps that person's app working exactly as it did.
+    stage at a time, and until the frontend grows a sign-in screen the local
+    browser is anonymous while the app is very much still one person's. Falling
+    back to the sole account keeps that person's local app working seamlessly.
 
-    It stops applying the moment a second account exists, which is the only case
-    where guessing would be wrong. Replaced by `require_user` in the stage that
-    gives the frontend somewhere to sign in.
+    It stops applying the moment a second account exists, and never applies to
+    remote or reverse-proxied requests.
     """
     if user is not None:
         return user
+    if not _is_loopback_request(request):
+        return None
     rows = (await db.execute(select(User).limit(2))).scalars().all()
     return rows[0] if len(rows) == 1 else None
 
@@ -182,12 +206,14 @@ async def account(user: User | None = Depends(user_or_sole)) -> User:
 
 async def is_owner(user: User | None) -> bool:
     """Whether `user` runs this install: the first account, the one that
-    claimed it. Before anyone has (`user` None on an empty database), whoever
-    passed the setup check is setting it up, which is the owner's job.
+    claimed it. Before anyone has (`user` None on an empty database), `first is
+    None` is True so the fresh-deployment setup flow works — write endpoints
+    must always gate with `routers.setup.authorize_write(request, user)` first
+    so an anonymous stranger cannot act before presenting the setup token.
 
-    The app-wide keys (Settings → Services and Sync) and the Admin page are the
-    owner's alone: on a household server, a family member changing the
-    OpenRouter key would change whose account pays.
+    The app-wide keys (Settings → Services and Sync), app-scoped switches, and
+    the Admin page are the owner's alone: on a household server, a family member
+    changing the OpenRouter key would change whose account pays.
     """
     async with async_session() as session:
         first = await session.scalar(select(func.min(User.id)))

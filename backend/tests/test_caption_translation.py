@@ -64,7 +64,7 @@ async def test_the_translation_starts_from_the_language_spoken(client, monkeypat
     monkeypatch.setattr(feed, "_captions_cached", _cached)
     monkeypatch.setattr(feed, "_caption_tracks", _tracks)
     translator(monkeypatch, lambda lines: [f"zh {t}" for t in lines])
-    await client.get("/api/feed/captions-translate/vid1?at=0&count=3")
+    await client.get("/api/feed/captions-translate/vid12345678?at=0&count=3")
     assert asked == [source]
 
 
@@ -81,7 +81,7 @@ async def test_a_track_asked_for_is_the_source(client, monkeypatch):
     monkeypatch.setattr(feed, "_captions_cached", _cached)
     monkeypatch.setattr(feed, "_caption_tracks", _tracks)
     translator(monkeypatch, lambda lines: [f"zh {t}" for t in lines])
-    await client.get("/api/feed/captions-translate/vid1?lang=en&at=0&count=3")
+    await client.get("/api/feed/captions-translate/vid12345678?lang=en&at=0&count=3")
     assert asked == ["en"]
 
 
@@ -98,13 +98,13 @@ def translator(monkeypatch, reply):
 
 
 async def translate(client):
-    r = await client.get("/api/feed/captions-translate/vid1?at=0&count=3")
+    r = await client.get("/api/feed/captions-translate/vid12345678?at=0&count=3")
     return [(s["start"], s["text"]) for s in r.json()["sentences"]]
 
 
 async def stored(db):
     db.expire_all()
-    return await db.get(CaptionTranslation, ("vid1", "en", "zh-Hant"))
+    return await db.get(CaptionTranslation, ("vid12345678", "en", "zh-Hant"))
 
 
 async def test_a_translation_is_kept_against_its_sentence(client, db, captions, monkeypatch):
@@ -127,7 +127,7 @@ async def test_a_line_the_model_didnt_return_is_shown_but_not_kept(client, db, c
 
 async def test_a_row_keyed_by_position_is_read_by_its_sentences(client, db, captions, monkeypatch):
     db.add(CaptionTranslation(
-        video_id="vid1", src_lang="en", target_lang="zh-Hant",
+        video_id="vid12345678", src_lang="en", target_lang="zh-Hant",
         lines=json.dumps({"0": "zh One.", "1": "zh Two.", "2": "zh Three."}),
     ))
     await db.commit()
@@ -140,7 +140,7 @@ async def test_a_row_keyed_by_position_with_a_source_line_is_dropped(client, db,
     """A source line in an old row is a reply that came back short, most often
     one where every line after a join is a sentence late."""
     db.add(CaptionTranslation(
-        video_id="vid1", src_lang="en", target_lang="zh-Hant",
+        video_id="vid12345678", src_lang="en", target_lang="zh-Hant",
         lines=json.dumps({"0": "zh One.", "1": "zh Three.", "2": "Three."}),
     ))
     await db.commit()
@@ -217,7 +217,7 @@ async def test_caption_translation_surfaces_error_when_all_models_fail(client, c
         "main/model": [LLMError("no OpenRouter key — add one under Settings → Services")],
         "spare/model": [LLMError("no OpenRouter key — add one under Settings → Services")],
     })
-    r = await client.get("/api/feed/captions-translate/vid1?at=0&count=3")
+    r = await client.get("/api/feed/captions-translate/vid12345678?at=0&count=3")
     assert r.status_code == 200
     body = r.json()
     assert body["sentences"] == []

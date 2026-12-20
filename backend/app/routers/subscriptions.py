@@ -297,7 +297,8 @@ async def resync_subscriptions(
         raise HTTPException(
             401, "YouTube auth expired. Re-authenticate at /api/auth/login, then retry."
         )
-    live_ids = {c["youtube_id"] for c in live if c.get("youtube_id")}
+    live_by_id = {c["youtube_id"]: c for c in live if c.get("youtube_id")}
+    live_ids = set(live_by_id)
     # Guard against an API hiccup returning an empty list and wiping everything.
     if not live_ids:
         raise HTTPException(400, "YouTube returned no subscriptions; refusing to prune.")
@@ -339,10 +340,19 @@ async def resync_subscriptions(
 
     pruned = await _prune_channels(db, user, stale_ids)
 
-    # Take the memberships first, so a metadata fetch that dies halfway leaves a
-    # complete list of what you follow rather than a partial one. Everything
-    # `sync_all` does after this is refresh, not membership.
+    # Ensure catalog rows exist and take memberships first, so a metadata fetch
+    # that dies halfway leaves every new subscription present, scannable, and
+    # ready for sync_all_from_subscriptions to enrich with stats/topics.
     for channel_id in new_ids:
+        if await db.get(Channel, channel_id) is None:
+            meta = live_by_id.get(channel_id, {})
+            db.add(Channel(
+                youtube_id=channel_id,
+                title=meta.get("title", "") or "",
+                description=meta.get("description", "") or "",
+                thumbnail_url=meta.get("thumbnail_url", "") or "",
+                source="subscription",
+            ))
         await users.hold(db, user, channel_id, source="subscription")
     # A channel you added by hand and have since subscribed to on YouTube is a
     # subscription now, so unsubscribing later prunes it like any other.

@@ -5,6 +5,8 @@ for in-app playback, like YouTube's "Downloads" library.
 
 import asyncio
 import os
+import re
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -12,14 +14,22 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import ytdl
+from app import auth, ytdl
 from app.config import settings
 from app.database import async_session
-from app.models import Download
+from app.models import Download, User
 # See watch_later.py — the module, not the function, so a monkeypatch reaches it.
 from app.routers import imported
 
 router = APIRouter(prefix="/downloads")
+
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _validate_video_id(video_id: str) -> str:
+    if not _VIDEO_ID_RE.match(video_id or ""):
+        raise HTTPException(status_code=400, detail="Invalid video id")
+    return video_id
 
 
 async def get_db():
@@ -42,7 +52,12 @@ class DownloadRequest(BaseModel):
 
 
 def _file_path(video_id: str) -> str:
-    return os.path.join(settings.downloads_dir, f"{video_id}.mp4")
+    _validate_video_id(video_id)
+    base = Path(settings.downloads_dir).resolve()
+    target = (base / f"{video_id}.mp4").resolve()
+    if not target.is_relative_to(base):
+        raise HTTPException(status_code=400, detail="Invalid download path")
+    return str(target)
 
 
 def _serialize(d: Download) -> dict:
@@ -104,13 +119,21 @@ async def _run_download(video_id: str):
 
 
 @router.get("")
-async def list_downloads(db: AsyncSession = Depends(get_db)):
+async def list_downloads(
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     result = await db.execute(select(Download).order_by(Download.created_at.desc()))
     return [_serialize(d) for d in result.scalars().all()]
 
 
 @router.post("")
-async def create_download(req: DownloadRequest, db: AsyncSession = Depends(get_db)):
+async def create_download(
+    req: DownloadRequest,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
+    _validate_video_id(req.youtube_id)
     existing = await db.get(Download, req.youtube_id)
     if existing and existing.status in ("downloading", "ready"):
         return _serialize(existing)  # already downloading or done — idempotent
@@ -143,16 +166,23 @@ async def create_download(req: DownloadRequest, db: AsyncSession = Depends(get_d
 
 
 @router.get("/{video_id}/file")
-async def get_download_file(video_id: str):
+async def get_download_file(video_id: str, _user: User = Depends(auth.account)):
     """Serve the downloaded file (FileResponse supports range requests for seeking)."""
     path = _file_path(video_id)
-    if not os.path.exists(path):
+    resolved = Path(path).resolve()
+    if not resolved.is_relative_to(Path(settings.downloads_dir).resolve()):
+        raise HTTPException(status_code=400, detail="Invalid download path")
+    if not resolved.exists():
         raise HTTPException(status_code=404, detail="Not downloaded")
-    return FileResponse(path, media_type="video/mp4")
+    return FileResponse(str(resolved), media_type="video/mp4")
 
 
 @router.delete("/{video_id}")
-async def delete_download(video_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_download(
+    video_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Delete the file and forget it.
 
     `removed` is the receipt: the row as the Downloads page saw it, which is
@@ -160,15 +190,17 @@ async def delete_download(video_id: str, db: AsyncSession = Depends(get_db)):
     the file itself is gone from disk and no bookkeeping can bring it back, but
     the click that fetches it again costs you nothing to find.
     """
+    _validate_video_id(video_id)
     rec = await db.get(Download, video_id)
     receipt = _serialize(rec) if rec else None
     if rec:
         await db.delete(rec)
         await db.commit()
     path = _file_path(video_id)
-    if os.path.exists(path):
+    resolved = Path(path).resolve()
+    if resolved.is_relative_to(Path(settings.downloads_dir).resolve()) and resolved.exists():
         try:
-            os.remove(path)
+            os.remove(resolved)
         except OSError:
             pass
     return {"ok": True, "removed": receipt}

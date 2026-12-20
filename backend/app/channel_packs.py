@@ -18,6 +18,7 @@ import gzip
 import json
 import re
 import time
+import zlib
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,6 +31,8 @@ CHECK_EVERY = 24 * 3600
 # counts and titles don't go stale (the server takes it from 30 days).
 REFRESH_AFTER = 30 * 24 * 3600
 TIMEOUT = 60.0
+# Upper bound on decompressed pack size so a malformed/bomb payload cannot exhaust RAM.
+MAX_PACK_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 CHANNEL_ID = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
@@ -89,10 +92,22 @@ def _clean(v: Any, channel_id: str) -> dict[str, Any] | None:
     }
 
 
+def _decompress_bounded(data: bytes, max_bytes: int = MAX_PACK_UNCOMPRESSED_BYTES) -> bytes:
+    """Decompress gzip bytes up to `max_bytes`; raise ValueError if exceeded."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(data, max_bytes + 1)
+    if len(out) > max_bytes or d.unconsumed_tail:
+        raise ValueError(f"channel pack exceeds {max_bytes} bytes uncompressed")
+    tail = d.flush(max_bytes + 1 - len(out))
+    if len(out) + len(tail) > max_bytes:
+        raise ValueError(f"channel pack exceeds {max_bytes} bytes uncompressed")
+    return out + tail
+
+
 def take(conn, client: httpx.Client, channel_id: str, parts: int) -> int:
     """Add the videos of a channel's pack this Mac doesn't have. Returns how many."""
     data = b"".join(client.get(f"/v1/packs/{channel_id}/{i}").raise_for_status().content for i in range(parts))
-    pack = json.loads(gzip.decompress(data))
+    pack = json.loads(_decompress_bounded(data))
     if not isinstance(pack, dict) or pack.get("channel_id") != channel_id:
         return 0
     videos = [c for c in (_clean(v, channel_id) for v in pack.get("videos") or []) if c]

@@ -6,6 +6,10 @@ Uses the existing Google Cloud project (ai-agent-260615) + OAuth credentials.
 
 from __future__ import annotations
 
+import asyncio
+import hmac
+import html
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -48,6 +52,8 @@ USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 # Where to send the browser after a successful sign-in, stashed for the round
 # trip through Google.
 _RETURN_KEY = "post_login"
+# OAuth CSRF state bound to the browser's session across the redirect round trip.
+_STATE_KEY = "oauth_state"
 
 # Where an OAuth client file used to be looked for, and still is if it's there.
 # That path exists on exactly one computer, which is the whole reason the client
@@ -118,6 +124,7 @@ def _make_flow(redirect_uri: str | None = None) -> Flow:
 # PKCE: the code_verifier generated in /login must be reused in /callback to
 # exchange the code. Stashed here by `state` (short-lived, popped on callback).
 _pending_verifiers: dict[str, str] = {}
+_MAX_PENDING_VERIFIERS = 128
 
 
 def _get_token() -> Credentials | None:
@@ -178,22 +185,52 @@ def _redirect_uri(request: Request) -> str:
     return f"{base}/api/auth/callback"
 
 
+def _is_local_host(host: str | None) -> bool:
+    """True for localhost, mDNS .local names, private LAN IPs, and ASGI test hosts."""
+    if not host:
+        return False
+    h = host.lower()
+    if h in ("localhost", "test", "testclient") or h.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
+
+
 def _return_to(request: Request) -> str:
     """Where to land after signing in — the app the login was started from.
 
     Taken from the `Referer` the app's own link carries, so someone signing in
-    at 192.168.1.50 isn't returned to the owner's `localhost`. Anything that
-    isn't a plain origin falls back to the configured one rather than being
-    trusted: this value becomes a redirect, and an open one is worth avoiding
-    even on a home network.
+    at 192.168.1.50 isn't returned to the owner's `localhost`. Only origins
+    matching the configured app origin, the request host, or (on a local/LAN
+    server) a local/LAN host are accepted; arbitrary external origins fall back
+    to `settings.app_origin`.
     """
     referer = request.headers.get("referer", "")
     try:
         parsed = urlparse(referer)
     except ValueError:
         return settings.app_origin
-    if parsed.scheme in ("http", "https") and parsed.netloc:
-        return f"{parsed.scheme}://{parsed.netloc}"
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return settings.app_origin
+
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    if origin.rstrip("/") == settings.app_origin.rstrip("/"):
+        return origin
+
+    ref_host = (parsed.hostname or "").lower()
+    req_host = (request.url.hostname or "").lower()
+    if ref_host and req_host and ref_host == req_host:
+        return origin
+    if _is_local_host(req_host) and _is_local_host(ref_host):
+        return origin
     return settings.app_origin
 
 
@@ -216,7 +253,10 @@ async def login(request: Request):
     )
     # remember the PKCE verifier for this login so /callback can exchange the code
     if getattr(flow, "code_verifier", None):
+        if len(_pending_verifiers) >= _MAX_PENDING_VERIFIERS:
+            _pending_verifiers.pop(next(iter(_pending_verifiers)))
         _pending_verifiers[state] = flow.code_verifier
+    request.session[_STATE_KEY] = state
     # Remembered rather than passed through Google, which would put it in a URL
     # and in the console's registered-URI list.
     request.session[_RETURN_KEY] = _return_to(request)
@@ -224,11 +264,12 @@ async def login(request: Request):
 
 
 def _error_page(message: str) -> HTMLResponse:
+    safe_message = html.escape(message)
     return HTMLResponse(f"""
     <html><body style="background:#0f0f0f;color:white;display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;">
     <div style="text-align:center;max-width:520px">
       <h1>⚠️ Sign-in failed</h1>
-      <p style="color:#f87171">{message}</p>
+      <p style="color:#f87171">{safe_message}</p>
       <p style="color:#aaa">Close this tab and click “Re-authenticate” in the app to try again.</p>
     </div>
     </body></html>
@@ -263,16 +304,22 @@ async def callback(code: str, request: Request, state: str | None = None):
     silently repoint the background scan, the archive fill and everyone's resync
     at their YouTube account and quota.
     """
+    expected_state = request.session.pop(_STATE_KEY, None)
+    if not state or not expected_state or not hmac.compare_digest(state, expected_state):
+        if state:
+            _pending_verifiers.pop(state, None)
+        return _error_page("Invalid or expired sign-in state. Please try signing in again.")
+
     redirect_uri = _redirect_uri(request)
     try:
         flow = _make_flow(redirect_uri)
     except OAuthNotConfigured as e:
         # Reachable if the client was cleared between /login and here.
         return _error_page(str(e))
-    if state and state in _pending_verifiers:
+    if state in _pending_verifiers:
         flow.code_verifier = _pending_verifiers.pop(state)
     try:
-        flow.fetch_token(code=code)
+        await asyncio.to_thread(flow.fetch_token, code=code)
     except Exception as e:
         return _error_page(str(e)[:300])
 

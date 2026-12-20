@@ -50,9 +50,14 @@ class _AvatarRow:
         self.channel_thumbnail = d.get("channel_thumbnail") or ""
 
 
-def _parse_iso(raw: str) -> datetime | None:
+def _parse_iso(raw: datetime | str | None) -> datetime | None:
     if not raw:
         return None
+    if isinstance(raw, datetime):
+        dt = raw
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
     try:
         dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if dt.tzinfo is not None:
@@ -249,7 +254,8 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
             if st.get("duration_seconds") and not v.get("duration_seconds"):
                 v["duration_seconds"] = st["duration_seconds"]
             if st.get("published_at"):
-                v["published_at"] = st["published_at"]
+                pub_val = st["published_at"]
+                v["published_at"] = pub_val.isoformat() if isinstance(pub_val, datetime) else str(pub_val)
             if st.get("view_count"):
                 v["view_count"] = st["view_count"]
             if st.get("like_count"):
@@ -261,12 +267,14 @@ async def _enrich(db: AsyncSession, user_id: int, videos: list[dict]) -> list[di
         if ad.channel_thumbnail:
             v["channel_thumbnail"] = ad.channel_thumbnail
 
-    now = datetime.utcnow()
     for v in videos:
         if not v.get("thumbnail_url"):
             v["thumbnail_url"] = f"https://i.ytimg.com/vi/{v['youtube_id']}/hqdefault.jpg"
+        raw_pub = v.get("published_at")
+        if isinstance(raw_pub, datetime):
+            v["published_at"] = raw_pub.isoformat()
         pub = _parse_iso(v.get("published_at") or "")
-        v["score"] = score_video(v.get("view_count") or 0, pub, now=now) if pub else 0.0
+        v["score"] = score_video(v.get("view_count") or 0, pub) if pub else 0.0
 
     return videos
 
@@ -374,14 +382,16 @@ async def sync_liked_from_youtube(
 
     cleaned: list[dict] = []
     seen: set[str] = set()
+    truncated = False
     for item in body.videos:
         vid = (item.youtube_id or "").strip()
         if not _VIDEO_ID_RE.match(vid) or vid in seen:
             continue
+        if len(cleaned) >= _MAX_SYNC_ITEMS:
+            truncated = True
+            break
         seen.add(vid)
         cleaned.append(item.model_dump())
-        if len(cleaned) >= _MAX_SYNC_ITEMS:
-            break
 
     enriched = await _enrich(db, user.id, cleaned)
     now = datetime.utcnow()
@@ -444,9 +454,10 @@ async def sync_liked_from_youtube(
         if v.get("score"):
             row.score = v["score"]
 
-    # If the extension read the complete LL playlist, any previously synced like
-    # no longer present in `seen` was unliked on YouTube.
-    if body.complete:
+    # If the extension read the complete LL playlist (and the payload was not
+    # truncated by _MAX_SYNC_ITEMS), any previously synced like no longer
+    # present in `seen` was unliked on YouTube.
+    if body.complete and not truncated:
         for vid, row in existing_rows.items():
             if vid in seen:
                 continue

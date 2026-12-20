@@ -620,8 +620,10 @@ async def remove_channel_tag(
             )
         )
         if was_auto:
-            db.add(ChannelTagRejection(user_id=user.id, channel_id=channel_id,
-                                       tag_name=tag_name))
+            existing_rej = await db.get(ChannelTagRejection, (user.id, channel_id, tag_name))
+            if existing_rej is None:
+                db.add(ChannelTagRejection(user_id=user.id, channel_id=channel_id,
+                                           tag_name=tag_name))
         await db.commit()
 
     return {"status": "ok", "suggested": await channel_suggestions(db, channel, user.id)}
@@ -642,6 +644,9 @@ async def set_channel_tags(
     if not result.scalar_one_or_none():
         raise HTTPException(404, "Channel not found")
 
+    # Deduplicate while preserving order and dropping blank names.
+    unique_tags = list(dict.fromkeys(t.strip() for t in tag_names if t and t.strip()))
+
     # Remove existing manual tags for this channel
     from sqlalchemy import delete as sa_delete
     await db.execute(
@@ -652,17 +657,33 @@ async def set_channel_tags(
         )
     )
 
-    # Add new tags
-    for tag in tag_names:
-        db.add(ChannelTag(
-            user_id=user.id,
-            channel_id=channel_id,
-            tag_name=tag,
-            auto_assigned=0,
-        ))
+    # Check remaining (auto-assigned) tags so we promote rather than colliding on PK.
+    existing_auto = {
+        r.tag_name: r
+        for r in (
+            await db.execute(
+                select(ChannelTag).where(
+                    ChannelTag.user_id == user.id,
+                    ChannelTag.channel_id == channel_id,
+                )
+            )
+        ).scalars().all()
+    }
+
+    for tag in unique_tags:
+        row = existing_auto.get(tag)
+        if row is not None:
+            row.auto_assigned = 0
+        else:
+            db.add(ChannelTag(
+                user_id=user.id,
+                channel_id=channel_id,
+                tag_name=tag,
+                auto_assigned=0,
+            ))
 
     await db.commit()
-    return {"status": "ok", "channel_id": channel_id, "tags": tag_names}
+    return {"status": "ok", "channel_id": channel_id, "tags": unique_tags}
 
 
 @router.get("/feed")
@@ -761,10 +782,12 @@ async def feed_by_tags(
         date_range = resolve_range(age)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
-    older, _newer = range_cutoffs(date_range, datetime.utcnow())
+    older, newer = range_cutoffs(date_range, datetime.utcnow())
     conds = [Video.channel_id.in_(channel_ids), Video.is_short == shorts]
     if older is not None:
         conds.append(Video.published_at >= older)
+    if newer is not None:
+        conds.append(Video.published_at < newer)
     # In the WHERE rather than a pass afterwards: the runtime is a column, and
     # keeping it here means the cap below is spent on videos you asked for.
     lengths = wanted_lengths(length)

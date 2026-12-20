@@ -217,6 +217,7 @@ async def _channel_summary(db: AsyncSession, info: dict) -> dict:
 @router.get("/lookup")
 async def lookup_channel(
     q: str = Query(description="channel URL, @handle, or id"),
+    _user: User = Depends(auth.account),
     db: AsyncSession = Depends(get_db),
 ):
     """Who is this channel, and do we already have it? Writes nothing.
@@ -250,14 +251,10 @@ def _scanning(channel_id: str) -> bool:
 def _first_scan(channel_id: str, user_id: int) -> None:
     """Fetch a newly-added channel's recent uploads, in the background.
 
-    Not awaited by the request, and that isn't only about the wait: the scan is
-    yt-dlp, which is blocking, and `scan_channel_videos` calls it straight from
-    async code — so for the twenty-odd seconds it runs, the whole event loop
-    stops. Awaited inside the handler, that freeze lands between the response
-    being made and its being written, and the browser sits on a request the
-    server has already finished. Everything downstream of the scan (stats, the
-    search index, the Shorts flag) is slow for its own reasons and rides along
-    behind it. The page polls `scanning` and fills in when they're done.
+    Not awaited by the request: the scan, stats lookup, search indexing, Shorts
+    labelling, and LLM auto-tagging run off the request lifecycle while yt-dlp
+    and Data API calls execute in worker threads via `asyncio.to_thread`. The
+    page polls `scanning` and fills in when they're done.
     """
     from app.cron_update import batch_update_stats, label_channel_shorts, scan_channel_videos
 
@@ -601,7 +598,12 @@ def _vocab_counts(built: bool, ranked: list[dict]):
 
 
 @router.post("/{channel_id}/labels/build")
-async def build_video_labels(channel_id: str, force: bool = False, db: AsyncSession = Depends(get_db)):
+async def build_video_labels(
+    channel_id: str,
+    force: bool = False,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Kick off (in the background) building this channel's video-label vocabulary.
 
     No-ops if it's already built (unless `force`) or already running. The channel
@@ -618,7 +620,11 @@ async def build_video_labels(channel_id: str, force: bool = False, db: AsyncSess
 
 
 @router.get("/{channel_id}/labels/status")
-async def video_labels_status(channel_id: str, db: AsyncSession = Depends(get_db)):
+async def video_labels_status(
+    channel_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     from app import video_labels
 
     channel = (await db.execute(select(Channel).where(Channel.youtube_id == channel_id))).scalar_one_or_none()
@@ -635,7 +641,12 @@ class AssignLabelsBody(BaseModel):
 
 
 @router.post("/{channel_id}/labels/assign")
-async def assign_video_labels(channel_id: str, body: AssignLabelsBody, db: AsyncSession = Depends(get_db)):
+async def assign_video_labels(
+    channel_id: str,
+    body: AssignLabelsBody,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Label the given (rendered) videos against the fixed vocabulary.
 
     Returns {video_id: [labels]} for those it labeled. No-ops until the
@@ -653,7 +664,7 @@ _archive_jobs: dict[str, asyncio.Task] = {}
 
 
 @router.get("/archive/summary")
-async def archive_summary():
+async def archive_summary(_user: User = Depends(auth.account)):
     """One line on how much of the library is still unfetched.
 
     Declared before the `/{channel_id}/...` routes so "archive" is never read as
@@ -684,7 +695,11 @@ async def archive_summary():
 
 
 @router.get("/{channel_id}/archive")
-async def archive_status(channel_id: str, db: AsyncSession = Depends(get_db)):
+async def archive_status(
+    channel_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """How much of this channel's history we hold, and whether a fill is running.
 
     The UI polls this while a fill runs, the same shape the label build uses.
@@ -719,6 +734,7 @@ async def archive_status(channel_id: str, db: AsyncSession = Depends(get_db)):
 async def archive_fill(
     channel_id: str,
     units: int = Query(default=0, description="quota units to spend; 0 = as many as it takes"),
+    _user: User = Depends(auth.account),
     db: AsyncSession = Depends(get_db),
 ):
     """Fetch this channel's remaining history, in the background.
@@ -773,19 +789,26 @@ async def archive_fill(
 
 
 @router.post("/{channel_id}/group")
-async def set_group(channel_id: str, group_name: str):
+async def set_group(
+    channel_id: str,
+    group_name: str,
+    _user: User = Depends(auth.account),
+):
     """Manually assign a channel to a group."""
     all_groups = get_categories()
     valid_names = {c["name"] for c in all_groups}
     if group_name not in valid_names:
         raise HTTPException(400, f"Invalid group. Valid: {', '.join(valid_names)}")
 
-    set_channel_group(channel_id, group_name, auto=False)
+    await asyncio.to_thread(set_channel_group, channel_id, group_name, auto=False)
     return {"status": "ok", "channel_id": channel_id, "group": group_name}
 
 
 @router.post("/auto-categorize")
-async def auto_categorize(db: AsyncSession = Depends(get_db)):
+async def auto_categorize(
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Run auto-categorization on all channels."""
     from app.categorizer import auto_categorize as _auto_cat
 
@@ -795,5 +818,5 @@ async def auto_categorize(db: AsyncSession = Depends(get_db)):
         {"youtube_id": ch.youtube_id, "title": ch.title, "description": ""}
         for ch in channels_data
     ]
-    groups = _auto_cat(channels_list)
+    groups = await asyncio.to_thread(_auto_cat, channels_list)
     return {"status": "ok", "groups": {k: len(v) for k, v in groups.items()}}

@@ -283,7 +283,11 @@ async def library_summary() -> dict:
     }
 
 
-async def run_archive_fill(budget_units: int | None = None) -> dict:
+async def run_archive_fill(
+    budget_units: int | None = None,
+    *,
+    respect_setting: bool | None = None,
+) -> dict:
     """One pass of the budgeted sweep across every channel that still owes videos.
 
     Stops when the budget is spent, the API refuses, or nothing is left to fetch.
@@ -292,6 +296,7 @@ async def run_archive_fill(budget_units: int | None = None) -> dict:
     """
     from app.cron_update import batch_update_stats, label_channel_shorts
 
+    check_setting = (budget_units is None) if respect_setting is None else respect_setting
     budget = budget_units if budget_units is not None else await quota.archive_budget()
     if budget <= 0:
         return {"channels": 0, "added": 0, "spent": 0, "stopped": "budget"}
@@ -313,7 +318,7 @@ async def run_archive_fill(budget_units: int | None = None) -> dict:
         # Re-read between channels rather than trusting the value we started
         # with: switching the fill off has to actually stop it, not stop the
         # next one. A sweep can run for many minutes.
-        if not await app_settings.get("archive_fill_enabled") and budget_units is None:
+        if check_setting and not await app_settings.get("archive_fill_enabled"):
             stopped = "disabled"
             break
         result = await fill_channel(channel_id, budget - spent)
@@ -365,7 +370,7 @@ async def archive_phase() -> dict | None:
         print("[archive] no quota budget left today; skipping")
         return None
     print(f"[archive] filling with up to {budget} units...")
-    result = await run_archive_fill(budget)
+    result = await run_archive_fill(budget, respect_setting=True)
     print(f"[archive] +{result['added']} videos across {result['channels']} channels, "
           f"{result['finished']} finished, ~{result['spent']} units ({result['stopped']})")
     return result

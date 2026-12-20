@@ -29,9 +29,10 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import auth
 from app.config import settings
 from app.database import async_session
-from app.models import LocalFolder, LocalVideo
+from app.models import LocalFolder, LocalVideo, User
 
 router = APIRouter(prefix="/local")
 
@@ -83,16 +84,17 @@ def _abs_path(folder: LocalFolder, rel_path: str) -> str:
     one place a stored value turns into a filesystem read, and a stale row plus
     a symlinked tree shouldn't be able to serve /etc/passwd.
     """
-    root = os.path.realpath(folder.path)
-    full = os.path.realpath(os.path.join(root, rel_path))
-    if full != root and not full.startswith(root + os.sep):
+    root = Path(folder.path).resolve()
+    full = (root / rel_path).resolve()
+    if not full.is_relative_to(root):
         raise HTTPException(status_code=400, detail="Path escapes its folder")
-    return full
+    return str(full)
 
 
 def _walk(root: str) -> list[tuple[str, os.stat_result]]:
     """Every video file under `root`, as (path relative to root, stat)."""
     found: list[tuple[str, os.stat_result]] = []
+    root_resolved = Path(root).resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         # Skip dotfolders (and, on a synced drive, their sync metadata).
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
@@ -101,7 +103,10 @@ def _walk(root: str) -> list[tuple[str, os.stat_result]]:
                 continue
             full = os.path.join(dirpath, name)
             try:
-                st = os.stat(full)
+                resolved = Path(full).resolve()
+                if not resolved.is_relative_to(root_resolved):
+                    continue
+                st = os.stat(resolved)
             except OSError:
                 continue  # vanished mid-walk, or a cloud placeholder we can't read
             found.append((os.path.relpath(full, root), st))
@@ -277,11 +282,20 @@ async def _probe_folder(folder_id: int) -> None:
                 )).scalars().all()
                 if not batch:
                     return
-                durations = await asyncio.gather(*(
-                    loop.run_in_executor(_media_pool, _probe_duration,
-                                         os.path.join(folder.path, row.rel_path))
-                    for row in batch
-                ))
+                root_resolved = Path(folder.path).resolve()
+                safe_paths: list[str | None] = []
+                for row in batch:
+                    try:
+                        resolved = (root_resolved / row.rel_path).resolve()
+                        safe_paths.append(str(resolved) if resolved.is_relative_to(root_resolved) else None)
+                    except OSError:
+                        safe_paths.append(None)
+                async def _probe_one(p: str | None) -> int:
+                    if p is None:
+                        return 0
+                    return await loop.run_in_executor(_media_pool, _probe_duration, p)
+
+                durations = await asyncio.gather(*(_probe_one(p) for p in safe_paths))
                 for row, duration in zip(batch, durations):
                     row.duration_seconds = duration
                     row.probed = True
@@ -293,7 +307,10 @@ async def _probe_folder(folder_id: int) -> None:
 
 
 @router.get("/folders")
-async def list_folders(db: AsyncSession = Depends(get_db)):
+async def list_folders(
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Every folder added, newest first, with the video count we last scanned."""
     folders = (await db.execute(
         select(LocalFolder).order_by(LocalFolder.created_at.desc())
@@ -305,7 +322,11 @@ async def list_folders(db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/folders")
-async def add_folder(req: FolderRequest, db: AsyncSession = Depends(get_db)):
+async def add_folder(
+    req: FolderRequest,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Add a directory and scan it. Idempotent: re-adding one rescans it."""
     raw = req.path.strip()
     if not raw:
@@ -333,7 +354,11 @@ async def add_folder(req: FolderRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/folders/{folder_id}")
-async def get_folder(folder_id: int, db: AsyncSession = Depends(get_db)):
+async def get_folder(
+    folder_id: int,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     folder = await db.get(LocalFolder, folder_id)
     if folder is None:
         raise HTTPException(status_code=404, detail="No such folder")
@@ -344,7 +369,12 @@ async def get_folder(folder_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/folders/{folder_id}/videos")
-async def list_folder_videos(folder_id: int, rescan: bool = True, db: AsyncSession = Depends(get_db)):
+async def list_folder_videos(
+    folder_id: int,
+    rescan: bool = True,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """The folder's videos. Rescans by default — the directory is the source of
     truth and can change behind our back; `?rescan=false` reads the cache only."""
     folder = await db.get(LocalFolder, folder_id)
@@ -365,7 +395,11 @@ async def list_folder_videos(folder_id: int, rescan: bool = True, db: AsyncSessi
 
 
 @router.delete("/folders/{folder_id}")
-async def remove_folder(folder_id: int, db: AsyncSession = Depends(get_db)):
+async def remove_folder(
+    folder_id: int,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Forget a folder. Deletes our rows and thumbnails — never the video files."""
     folder = await db.get(LocalFolder, folder_id)
     if folder is None:
@@ -387,7 +421,11 @@ async def remove_folder(folder_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/videos/{video_id}")
-async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
+async def get_video(
+    video_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     row = await db.get(LocalVideo, video_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No such video")
@@ -395,7 +433,11 @@ async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/videos/{video_id}/file")
-async def get_video_file(video_id: str, db: AsyncSession = Depends(get_db)):
+async def get_video_file(
+    video_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Serve the file itself. FileResponse handles range requests, so seeking
     and the scrub preview work without downloading the whole thing."""
     row = await db.get(LocalVideo, video_id)
@@ -412,7 +454,11 @@ async def get_video_file(video_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/videos/{video_id}/thumb")
-async def get_video_thumb(video_id: str, db: AsyncSession = Depends(get_db)):
+async def get_video_thumb(
+    video_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """A poster frame, extracted on first request and cached on disk."""
     row = await db.get(LocalVideo, video_id)
     if row is None:
@@ -433,7 +479,12 @@ async def get_video_thumb(video_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/videos/{video_id}/progress")
-async def report_progress(video_id: str, req: ProgressRequest, db: AsyncSession = Depends(get_db)):
+async def report_progress(
+    video_id: str,
+    req: ProgressRequest,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     """Record where playback got to, so the next visit resumes there."""
     row = await db.get(LocalVideo, video_id)
     if row is None:
@@ -453,7 +504,11 @@ async def report_progress(video_id: str, req: ProgressRequest, db: AsyncSession 
 
 
 @router.delete("/videos/{video_id}/progress")
-async def clear_progress(video_id: str, db: AsyncSession = Depends(get_db)):
+async def clear_progress(
+    video_id: str,
+    _user: User = Depends(auth.account),
+    db: AsyncSession = Depends(get_db),
+):
     row = await db.get(LocalVideo, video_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No such video")

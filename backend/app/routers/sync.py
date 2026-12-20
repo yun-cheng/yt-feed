@@ -5,6 +5,7 @@ management of your own server's accounts."""
 import asyncio
 import hashlib
 import os
+import re
 import secrets
 import time
 
@@ -16,6 +17,14 @@ from app import auth, runtime_config, sync
 from app.models import User
 
 router = APIRouter(prefix="/sync")
+
+_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _validate_account_id(account_id: str) -> str:
+    if not _ACCOUNT_ID_RE.match(account_id or ""):
+        raise HTTPException(400, "Invalid account id.")
+    return account_id
 
 
 @router.get("/status")
@@ -142,12 +151,14 @@ async def create_account(body: NewAccount, request: Request, user: User | None =
 async def change_account(account_id: str, body: AccountChange, request: Request,
                          user: User | None = Depends(auth.user_or_sole)):
     await _admin(request, user)
+    _validate_account_id(account_id)
     return await admin_call("PATCH", f"/{account_id}", body.model_dump(exclude_none=True))
 
 
 @router.delete("/accounts/{account_id}")
 async def delete_account(account_id: str, request: Request, user: User | None = Depends(auth.user_or_sole)):
     await _admin(request, user)
+    _validate_account_id(account_id)
     return await admin_call("DELETE", f"/{account_id}")
 
 
@@ -186,6 +197,8 @@ async def google_start(request: Request, user: User | None = Depends(auth.user_o
     from app.routers.setup import authorize_write
 
     await authorize_write(request, user)
+    if not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can connect sync.")
     verifier = secrets.token_urlsafe(32)
     r = await _server("POST", "/v1/auth/google/begin",
                       {"challenge": hashlib.sha256(verifier.encode()).hexdigest()})
@@ -211,6 +224,8 @@ async def google_finish(body: Finish, request: Request, user: User | None = Depe
     from app.routers.setup import authorize_write
 
     await authorize_write(request, user)
+    if not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can connect sync.")
     held = _LOGINS.get(body.login)
     if not held:
         raise HTTPException(404, "That sign-in expired. Start again.")
@@ -271,6 +286,8 @@ async def youtube_start(request: Request, user: User | None = Depends(auth.user_
     from app.routers.setup import authorize_write
 
     await authorize_write(request, user)
+    if not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can connect YouTube.")
     r = await _keyed("POST", "/v1/youtube/link")
     if r.status_code != 200:
         raise HTTPException(r.status_code if r.status_code < 500 else 502, f"The sync server said: {_error(r)[:200]}")
@@ -291,6 +308,8 @@ async def youtube_finish(body: Finish, request: Request, user: User | None = Dep
     from app.routers.setup import authorize_write
 
     await authorize_write(request, user)
+    if not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can connect YouTube.")
     if body.login not in _LINKS:
         raise HTTPException(404, "That expired. Start again.")
     r = await _keyed("GET", f"/v1/youtube/link/{body.login}")

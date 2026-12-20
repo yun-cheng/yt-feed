@@ -64,7 +64,7 @@ def speaking(start, seconds, language=None):
             "language": "zh", "end": end}
 
 
-async def finish(client, video_id="vid1"):
+async def finish(client, video_id="vid12345678"):
     """Start a job and wait for it to leave `running`."""
     r = await client.post(f"/api/feed/captions-generate/{video_id}")
     assert r.status_code == 200, r.text
@@ -142,19 +142,19 @@ async def test_progress_is_readable_while_it_runs(client, monkeypatch):
         return speaking(start, seconds, language)
 
     transcriber(monkeypatch, slow)
-    await client.post("/api/feed/captions-generate/vid1")
+    await client.post("/api/feed/captions-generate/vid12345678")
     await asyncio.wait_for(seen.wait(), timeout=10)
-    mid = (await client.get("/api/feed/captions-generate/vid1")).json()
+    mid = (await client.get("/api/feed/captions-generate/vid12345678")).json()
     assert mid["duration"] == 600.0
     assert mid["covered"] > 0
-    await feed._asr_jobs["vid1"]
+    await feed._asr_jobs["vid12345678"]
 
 
 async def test_pressing_it_twice_joins_the_job_rather_than_racing_it(client, monkeypatch):
     calls = transcriber(monkeypatch, speaking)
-    await client.post("/api/feed/captions-generate/vid1")
-    await client.post("/api/feed/captions-generate/vid1")
-    await feed._asr_jobs["vid1"]
+    await client.post("/api/feed/captions-generate/vid12345678")
+    await client.post("/api/feed/captions-generate/vid12345678")
+    await feed._asr_jobs["vid12345678"]
     starts = [c["start"] for c in calls]
     assert len(starts) == len(set(starts))  # nothing transcribed twice
 
@@ -167,7 +167,7 @@ async def test_a_finished_track_is_served_as_ordinary_captions(client, monkeypat
     await finish(client)
     feed._cc_cache.clear()
 
-    body = (await client.get("/api/feed/captions/vid1")).json()
+    body = (await client.get("/api/feed/captions/vid12345678")).json()
     assert body["lang"] == "zh"
     assert [c["text"] for c in body["cues"]][:1] == ["line at 0"]
 
@@ -177,7 +177,7 @@ async def test_a_half_finished_track_is_served_to_nobody(client, monkeypatch, db
     confidently wrong, and nothing downstream can tell a partial track from a
     whole one — so `done` is the only status /captions will read."""
     db.add(GeneratedCaptions(
-        video_id="vid1", model=settings.asr_model, lang="zh", status="running",
+        video_id="vid12345678", model=settings.asr_model, lang="zh", status="running",
         covered=120.0, duration=600.0,
         cues=json.dumps([cue(0, 5, "only the beginning")]),
     ))
@@ -185,9 +185,9 @@ async def test_a_half_finished_track_is_served_to_nobody(client, monkeypatch, db
     monkeypatch.setattr(feed, "_caption_tracks", lambda vid: _empty_tracks())
     feed._cc_cache.clear()
 
-    assert (await client.get("/api/feed/captions/vid1")).json()["cues"] == []
+    assert (await client.get("/api/feed/captions/vid12345678")).json()["cues"] == []
     # It is still readable AS a job, which is how the page draws its progress.
-    assert (await client.get("/api/feed/captions-generate/vid1")).json()["covered"] == 120.0
+    assert (await client.get("/api/feed/captions-generate/vid12345678")).json()["covered"] == 120.0
 
 
 async def test_the_language_menu_offers_what_we_made(client, monkeypatch):
@@ -200,7 +200,7 @@ async def test_the_language_menu_offers_what_we_made(client, monkeypatch):
     await finish(client)
     feed._ct_cache.clear()
 
-    langs = (await client.get("/api/feed/caption-langs/vid1")).json()["langs"]
+    langs = (await client.get("/api/feed/caption-langs/vid12345678")).json()["langs"]
     assert langs == [{"code": "zh", "label": "中文", "generated": True}]
 
 
@@ -211,14 +211,14 @@ async def test_the_generated_track_is_the_native_one_when_there_is_no_other(clie
     monkeypatch.setattr(feed, "_caption_tracks", lambda vid: _empty_tracks())
     await finish(client)
     feed._ct_cache.clear()
-    assert (await client.get("/api/feed/caption-langs/vid1")).json()["native"] == "zh"
+    assert (await client.get("/api/feed/caption-langs/vid12345678")).json()["native"] == "zh"
 
 
 async def test_a_video_youtube_does_caption_is_left_alone(client, monkeypatch):
     """The fallback fires only where there is nothing to fall back from."""
     monkeypatch.setattr(feed, "_caption_tracks",
                         lambda vid: _tracks({"en": [{"ext": "json3", "url": "u"}]}))
-    langs = (await client.get("/api/feed/caption-langs/vid1")).json()["langs"]
+    langs = (await client.get("/api/feed/caption-langs/vid12345678")).json()["langs"]
     assert langs == [{"code": "en", "label": "English"}]
 
 
@@ -345,26 +345,26 @@ async def test_a_failure_is_a_state_you_can_see(client, monkeypatch):
 
 async def test_a_server_without_the_model_says_so_plainly(client, monkeypatch):
     monkeypatch.setattr(asr, "available", lambda: False)
-    r = await client.post("/api/feed/captions-generate/vid1")
+    r = await client.post("/api/feed/captions-generate/vid12345678")
     assert r.status_code == 501
-    assert (await client.get("/api/feed/captions-generate/vid1")).json()["supported"] is False
+    assert (await client.get("/api/feed/captions-generate/vid12345678")).json()["supported"] is False
 
 
 async def test_a_job_the_restart_killed_reads_as_stalled_not_running(client, db):
     """`running` with nothing running is a lie the page would spin on forever."""
     db.add(GeneratedCaptions(
-        video_id="vid1", model=settings.asr_model, status="running",
+        video_id="vid12345678", model=settings.asr_model, status="running",
         covered=90.0, duration=600.0, cues="[]",
     ))
     await db.commit()
-    body = (await client.get("/api/feed/captions-generate/vid1")).json()
+    body = (await client.get("/api/feed/captions-generate/vid12345678")).json()
     assert body["status"] == "stalled"
 
 
 async def test_it_resumes_where_the_dead_job_stopped(client, monkeypatch, db):
     """The cues already paid for are kept; the audio is the cheap part."""
     db.add(GeneratedCaptions(
-        video_id="vid1", model=settings.asr_model, lang="zh", status="running",
+        video_id="vid12345678", model=settings.asr_model, lang="zh", status="running",
         covered=200.0, duration=600.0, cues=json.dumps([cue(0, 5, "from before")]),
     ))
     await db.commit()

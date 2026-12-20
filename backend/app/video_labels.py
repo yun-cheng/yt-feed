@@ -213,10 +213,10 @@ def _channel_context(title: str | None, tags: list[str]) -> str:
     return f"Channel: {title or 'unknown'}\nChannel's overall themes: {themes}"
 
 
-def _label_batch(items: list[tuple[str, str]], vocab: list[str], allow_new: bool, channel_ctx: str = "", stops: set[str] | None = None) -> dict[str, list[str]]:
-    """Label one batch of (video_id, title). Returns {video_id: [labels]}.
-
-    Degrades to {} on any API/parse error — labeling is best-effort, never fatal.
+def _label_batch(items: list[tuple[str, str]], vocab: list[str], allow_new: bool, channel_ctx: str = "", stops: set[str] | None = None) -> dict[str, list[str]] | None:
+    """Label one batch of (video_id, title). Returns {video_id: [labels]}, or
+    None on a transient API/parse failure so callers never confuse an outage
+    with genuinely empty labels.
     """
     if not items:
         return {}
@@ -235,27 +235,30 @@ def _label_batch(items: list[tuple[str, str]], vocab: list[str], allow_new: bool
             _build_prompt(allow_new, stops), user, max_tokens=8192, reasoning=False,
             feature="video_labels",
         )
-    except Exception as e:  # missing key / API error / bad JSON — degrade
+    except Exception as e:  # missing key / API error / bad JSON — transient failure
         print(f"[video_labels] batch failed: {e}")
-        return {}
+        return None
 
-    raw = out.get("labels", out) if isinstance(out, dict) else {}
+    if not isinstance(out, dict):
+        return None
+    raw = out.get("labels", out)
+    if not isinstance(raw, dict):
+        return None
     result: dict[str, list[str]] = {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
-            try:
-                idx = int(str(k).strip().rstrip("."))
-            except (ValueError, TypeError):
-                continue
-            if 0 <= idx < len(items) and isinstance(v, list):
-                # Enforced here as well as in the prompt: asking nicely is not a
-                # filter, and a stop word that slips through becomes a chip.
-                banned = stops if stops is not None else {_key(l) for l in _STOP_LABELS}
-                labels = [
-                    s for x in v
-                    if (s := str(x).strip()) and _key(s) not in banned
-                ][:MAX_LABELS_RAW]
-                result[items[idx][0]] = labels
+    for k, v in raw.items():
+        try:
+            idx = int(str(k).strip().rstrip("."))
+        except (ValueError, TypeError):
+            continue
+        if 0 <= idx < len(items) and isinstance(v, list):
+            # Enforced here as well as in the prompt: asking nicely is not a
+            # filter, and a stop word that slips through becomes a chip.
+            banned = stops if stops is not None else {_key(l) for l in _STOP_LABELS}
+            labels = [
+                s for x in v
+                if (s := str(x).strip()) and _key(s) not in banned
+            ][:MAX_LABELS_RAW]
+            result[items[idx][0]] = labels
     return result
 
 
@@ -374,6 +377,9 @@ async def build_channel_vocab(db, channel_id: str) -> list[str]:
     loop = asyncio.get_event_loop()
     counts: dict[str, list] = {}  # match key -> [display, count]
     per_video: dict[str, list[str]] = {}
+    answered: set[str] = set()
+    succeeded_batches = 0
+    failed_batches = 0
     batches = [
         [(r[0], r[1]) for r in rows[start:start + BATCH_SIZE]]
         for start in range(0, len(rows), BATCH_SIZE)
@@ -387,21 +393,39 @@ async def build_channel_vocab(db, channel_id: str) -> list[str]:
         results = await asyncio.gather(*[
             loop.run_in_executor(None, _label_batch, batch, hint, True, channel_ctx, stops) for batch in chunk
         ])
-        for result in results:
+        for batch, result in zip(chunk, results):
+            if result is None:
+                failed_batches += 1
+                continue
+            succeeded_batches += 1
+            if not result:
+                # Valid response with no labels for any title in this batch.
+                answered.update(vid for vid, _ in batch)
+                continue
             for vid, labels in result.items():
                 per_video[vid] = labels
+                answered.add(vid)
                 for lb in labels:
                     key = _key(lb)
                     if key not in counts:
                         counts[key] = [lb, 0]
                     counts[key][1] += 1
 
+    # If every batch failed transiently, leave the channel unbuilt and every
+    # video NULL so the next visit retries instead of permanently stamping [].
+    if succeeded_batches == 0:
+        return []
+
     vocab = [
         disp for disp, cnt in sorted(counts.values(), key=lambda x: -x[1])
         if cnt >= MIN_VOCAB_COUNT and _key(disp) not in stops
     ]
-    channel.video_label_vocab = json.dumps(vocab, ensure_ascii=False)
-    channel.video_label_version = LABEL_VERSION
+    # If some batches failed and no vocabulary emerged from the rest, avoid
+    # stamping an empty vocab permanently; still persist any videos that were
+    # genuinely answered below.
+    if vocab or failed_batches == 0:
+        channel.video_label_vocab = json.dumps(vocab, ensure_ascii=False)
+        channel.video_label_version = LABEL_VERSION
 
     # Store each video's FULL labels (not just vocab ones), normalized to a shared
     # display casing — so a video keeps specific one-off topics (New Zealand) that
@@ -430,14 +454,20 @@ async def build_channel_vocab(db, channel_id: str) -> list[str]:
                 loop.run_in_executor(None, _label_batch, batch, vocab, False, channel_ctx, stops) for batch in chunk
             ])
             for result in results:
+                if result is None:
+                    continue
                 for vid, labels in result.items():
+                    answered.add(vid)
                     norm = _normalize(labels, display)[:MAX_LABELS]
                     if norm:
                         final[vid] = norm
 
-    # Persist every video's labels. A video still empty after both passes has no
-    # matching topic — [] means labeled-but-none, not pending.
+    # Persist only videos that received a real answer (not transiently failed
+    # batches). A video still empty after a real answer gets [] (labeled-but-none);
+    # a video from a failed batch stays NULL so assign_labels retries it later.
     for vid, _title in rows:
+        if vid not in answered:
+            continue
         row = await db.get(Video, vid)
         if row is not None:
             row.title_labels = json.dumps(final.get(vid, []), ensure_ascii=False)
@@ -486,6 +516,8 @@ async def assign_labels(db, channel_id: str, video_ids: list[str]) -> dict[str, 
     for start in range(0, len(todo), BATCH_SIZE):
         batch = todo[start:start + BATCH_SIZE]
         result = await loop.run_in_executor(None, _label_batch, batch, vocab, False, channel_ctx, stops)
+        if result is None:
+            continue
         for vid, _title in batch:
             # Only persist videos the batch actually answered for. _label_batch
             # degrades to {} on any failure (dead key, rate limit, JSON truncated

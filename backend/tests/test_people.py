@@ -166,16 +166,17 @@ async def test_you_cannot_remove_yourself(client, owner):
 
 
 async def test_the_last_account_cannot_be_removed(client, owner, db):
-    """An app with no accounts can't be signed into, and the sole-account
-    fallback would have nothing to fall back to."""
+    """The owner account cannot be deleted by another user, and the sole
+    account cannot delete itself."""
     other = User(name="Other", api_key=users.new_api_key())
     db.add(other)
     await db.commit()
 
     headers = {"Authorization": f"Bearer {other.api_key}"}
-    assert (await client.delete(f"/api/users/{owner.id}", headers=headers)).status_code == 200
-    # `other` is now the only one, and is deleting themselves — refused twice over.
-    assert (await client.delete(f"/api/users/{other.id}", headers=headers)).status_code == 400
+    assert (await client.delete(f"/api/users/{owner.id}", headers=headers)).status_code == 403
+    owner_headers = {"Authorization": f"Bearer {owner.api_key}"}
+    assert (await client.delete(f"/api/users/{other.id}", headers=owner_headers)).status_code == 200
+    assert (await client.delete(f"/api/users/{owner.id}", headers=owner_headers)).status_code == 400
 
 
 async def test_someone_elses_playlist_items_go_too(client, owner, db):
@@ -281,6 +282,9 @@ async def test_a_family_member_signing_in_leaves_the_shared_token_alone(
         redirect_uri = code_verifier = None
         credentials = _Creds()
 
+        def authorization_url(self, **kwargs):
+            return ("https://accounts.google.com/o/oauth2/auth?state=kid-state", "kid-state")
+
         def fetch_token(self, code=None):
             return {}
 
@@ -292,7 +296,8 @@ async def test_a_family_member_signing_in_leaves_the_shared_token_alone(
 
     made = (await client.post("/api/users", json={"name": "Sister"})).json()
     await client.get(f"/api/users/join/{made['login_token']}")
-    await client.get("/api/auth/callback", params={"code": "x"})
+    await client.get("/api/auth/login")
+    await client.get("/api/auth/callback", params={"code": "x", "state": "kid-state"})
 
     assert json.loads(token_path.read_text())["refresh_token"] == "the-owners"
     # …and they're signed in as themselves, on their own row.

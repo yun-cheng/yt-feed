@@ -15,6 +15,17 @@ class SettingsUpdate(BaseModel):
     values: dict
 
 
+def _filter_for_caller(specs: list[dict], values: dict, *, owner: bool) -> tuple[list[dict], dict]:
+    """Hide owner-only secret specs and values from non-owner callers."""
+    if owner:
+        return specs, values
+    hidden = {s["key"] for s in specs if s["type"] == "secret"}
+    return (
+        [s for s in specs if s["key"] not in hidden],
+        {k: v for k, v in values.items() if k not in hidden},
+    )
+
+
 @router.get("")
 async def read_settings(user: User | None = Depends(auth.user_or_sole)):
     """Every setting, with the spec the page renders itself from.
@@ -25,21 +36,22 @@ async def read_settings(user: User | None = Depends(auth.user_or_sole)):
     changing for everyone.
     """
     owner = await auth.is_owner(user)
-    specs = app_settings.described()
-    values = await app_settings.all_values(user.id if user else None)
-    if not owner:
-        # The keys are the owner's to see and change; the rest of the page
-        # doesn't show anyone else a field they'd be refused at.
-        hidden = {s["key"] for s in specs if s["type"] == "secret"}
-        specs = [s for s in specs if s["key"] not in hidden]
-        values = {k: v for k, v in values.items() if k not in hidden}
+    specs, values = _filter_for_caller(
+        app_settings.described(),
+        await app_settings.all_values(user.id if user else None),
+        owner=owner,
+    )
     return {"settings": specs, "values": values, "owner": owner}
 
 
 async def _require_owner_for_keys(keys, user: User | None) -> None:
-    secret = [k for k in keys if (spec := app_settings._BY_KEY.get(k)) and spec.type == "secret"]
-    if secret and not await auth.is_owner(user):
-        raise HTTPException(403, "Only this app's owner changes its keys.")
+    owner_only = [
+        k for k in keys
+        if (spec := app_settings._BY_KEY.get(k))
+        and (spec.type == "secret" or spec.scope == "app")
+    ]
+    if owner_only and not await auth.is_owner(user):
+        raise HTTPException(403, "Only this app's owner can change app-wide settings.")
 
 
 @router.put("")
@@ -69,7 +81,11 @@ async def write_settings(
     if {"sync_url", "sync_key"} & set(body.values):
         from app import sync
         sync.wake()
-    return {"settings": app_settings.described(), "values": values}
+    owner = await auth.is_owner(user)
+    specs, filtered_values = _filter_for_caller(
+        app_settings.described(), values, owner=owner
+    )
+    return {"settings": specs, "values": filtered_values}
 
 
 # --- Checking a credential against the thing it's for ------------------------

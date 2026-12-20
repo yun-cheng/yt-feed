@@ -30,6 +30,7 @@ in. Sync is for the Mac app, where that is always the case.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sqlite3
 import threading
@@ -53,6 +54,9 @@ MAX_ROW_BYTES = 900_000
 PUSH_BATCH = 200
 PULL_PAGE = 500
 TIMEOUT = 20.0
+# How many pull pages a deferred row (missing parent FK) may stay in
+# `sync_pending` before being dropped as permanently orphaned.
+MAX_PENDING_ATTEMPTS = 5
 
 NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 GID_NAMESPACE = uuid.UUID("6b1f3c2e-8d4a-4f6e-9a57-2c1e0d9b7f31")
@@ -190,8 +194,51 @@ def _key_sql(t: Table, row: str) -> str:
     return "json_array(" + ", ".join(f'{row}."{c}"' for c in t.key) + ")"
 
 
-def install(conn: sqlite3.Connection) -> None:
-    """The bookkeeping tables and the triggers. Idempotent; run at every start."""
+_OWNER_SQL = "(SELECT id FROM users ORDER BY id LIMIT 1)"
+
+
+def _trigger_plan(conn: sqlite3.Connection) -> tuple[str, list[str], list[str]]:
+    """Build trigger DDL for all present synced tables and a deterministic version hash."""
+    quiet = "NOT EXISTS (SELECT 1 FROM sync_applying)"
+    record = (
+        "INSERT INTO sync_outbox (tbl, k, changed_at, deleted) VALUES ('{tbl}', {key}, {now}, {deleted}) "
+        "ON CONFLICT (tbl, k) DO UPDATE SET changed_at = excluded.changed_at, deleted = excluded.deleted;"
+    )
+    expected: list[str] = []
+    scripts: list[str] = []
+    for t in TABLES:
+        if not _columns(conn, t.name):
+            continue  # an older database without this table yet
+        new_key, old_key = _key_sql(t, "NEW"), _key_sql(t, "OLD")
+        of = (" OF " + ", ".join(f'"{c}"' for c in t.columns)) if t.columns else ""
+        ins_owner = f" AND NEW.user_id = {_OWNER_SQL}" if t.user else ""
+        upd_owner = f" AND (NEW.user_id = {_OWNER_SQL} OR OLD.user_id = {_OWNER_SQL})" if t.user else ""
+        del_owner = f" AND OLD.user_id = {_OWNER_SQL}" if t.user else ""
+        expected.extend((f"sync_{t.name}_ins", f"sync_{t.name}_upd", f"sync_{t.name}_del"))
+        scripts.append(f"""
+            DROP TRIGGER IF EXISTS sync_{t.name}_ins;
+            DROP TRIGGER IF EXISTS sync_{t.name}_upd;
+            DROP TRIGGER IF EXISTS sync_{t.name}_del;
+            CREATE TRIGGER sync_{t.name}_ins AFTER INSERT ON "{t.name}" WHEN {quiet} AND {t.only_sql("NEW")}{ins_owner} BEGIN
+                {record.format(tbl=t.name, key=new_key, now=NOW_MS, deleted=0)}
+            END;
+            CREATE TRIGGER sync_{t.name}_upd AFTER UPDATE{of} ON "{t.name}" WHEN {quiet} AND {t.only_sql("NEW")}{upd_owner} BEGIN
+                INSERT INTO sync_outbox (tbl, k, changed_at, deleted)
+                    SELECT '{t.name}', {old_key}, {NOW_MS}, 1 WHERE {old_key} IS NOT {new_key}
+                    ON CONFLICT (tbl, k) DO UPDATE SET changed_at = excluded.changed_at, deleted = 1;
+                {record.format(tbl=t.name, key=new_key, now=NOW_MS, deleted=0)}
+            END;
+            CREATE TRIGGER sync_{t.name}_del AFTER DELETE ON "{t.name}" WHEN {quiet}{del_owner} BEGIN
+                {record.format(tbl=t.name, key=old_key, now=NOW_MS, deleted=1)}
+            END;
+        """)
+    version = hashlib.sha256("\n".join(scripts).encode()).hexdigest()[:16]
+    return version, expected, scripts
+
+
+def install(conn: sqlite3.Connection, *, force: bool = False) -> None:
+    """The bookkeeping tables and the triggers. Idempotent; skips trigger DDL
+    when every expected trigger is already installed at the current version."""
     conn.executescript(f"""
         CREATE TABLE IF NOT EXISTS sync_outbox (
             tbl TEXT NOT NULL, k TEXT NOT NULL, changed_at INTEGER NOT NULL,
@@ -205,33 +252,16 @@ def install(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS sync_applying (x INTEGER);
         DELETE FROM sync_applying;
     """)
-    for t in TABLES:
-        if not _columns(conn, t.name):
-            continue  # an older database without this table yet
-        quiet = "NOT EXISTS (SELECT 1 FROM sync_applying)"
-        record = (
-            "INSERT INTO sync_outbox (tbl, k, changed_at, deleted) VALUES ('{tbl}', {key}, {now}, {deleted}) "
-            "ON CONFLICT (tbl, k) DO UPDATE SET changed_at = excluded.changed_at, deleted = excluded.deleted;"
-        )
-        new_key, old_key = _key_sql(t, "NEW"), _key_sql(t, "OLD")
-        of = (" OF " + ", ".join(f'"{c}"' for c in t.columns)) if t.columns else ""
-        conn.executescript(f"""
-            DROP TRIGGER IF EXISTS sync_{t.name}_ins;
-            DROP TRIGGER IF EXISTS sync_{t.name}_upd;
-            DROP TRIGGER IF EXISTS sync_{t.name}_del;
-            CREATE TRIGGER sync_{t.name}_ins AFTER INSERT ON "{t.name}" WHEN {quiet} AND {t.only_sql("NEW")} BEGIN
-                {record.format(tbl=t.name, key=new_key, now=NOW_MS, deleted=0)}
-            END;
-            CREATE TRIGGER sync_{t.name}_upd AFTER UPDATE{of} ON "{t.name}" WHEN {quiet} AND {t.only_sql("NEW")} BEGIN
-                INSERT INTO sync_outbox (tbl, k, changed_at, deleted)
-                    SELECT '{t.name}', {old_key}, {NOW_MS}, 1 WHERE {old_key} IS NOT {new_key}
-                    ON CONFLICT (tbl, k) DO UPDATE SET changed_at = excluded.changed_at, deleted = 1;
-                {record.format(tbl=t.name, key=new_key, now=NOW_MS, deleted=0)}
-            END;
-            CREATE TRIGGER sync_{t.name}_del AFTER DELETE ON "{t.name}" WHEN {quiet} BEGIN
-                {record.format(tbl=t.name, key=old_key, now=NOW_MS, deleted=1)}
-            END;
-        """)
+    version, expected, scripts = _trigger_plan(conn)
+    if not force and _state(conn, "triggers_version") == version:
+        existing = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        }
+        if set(expected).issubset(existing):
+            return
+    for script in scripts:
+        conn.executescript(script)
+    _set_state(conn, "triggers_version", version)
 
 
 def uninstall(conn: sqlite3.Connection) -> None:
@@ -240,7 +270,7 @@ def uninstall(conn: sqlite3.Connection) -> None:
     for t in TABLES:
         for kind in ("ins", "upd", "del"):
             conn.execute(f"DROP TRIGGER IF EXISTS sync_{t.name}_{kind}")
-    conn.execute("DELETE FROM sync_state WHERE name = 'snapshot'")
+    conn.execute("DELETE FROM sync_state WHERE name IN ('snapshot', 'triggers_version')")
 
 
 def _state(conn, name: str, default: str = "") -> str:
@@ -292,10 +322,12 @@ def snapshot(conn: sqlite3.Connection) -> None:
             when = (f"COALESCE(CAST((julianday({stamp}) - 2440587.5) * 86400000 AS INTEGER), 1)"
                     if stamps else "1")
             table = f'"{t.name}"'
+            owner_filter = f" AND {table}.user_id = {_OWNER_SQL}" if t.user else ""
             # A WHERE, even `WHERE 1`: SQLite needs one to tell the upsert from a join.
             conn.execute(
                 f"INSERT INTO sync_outbox (tbl, k, changed_at, deleted) "
-                f"SELECT '{t.name}', {_key_sql(t, table)}, {when}, 0 FROM {table} WHERE {t.only_sql(table)} "
+                f"SELECT '{t.name}', {_key_sql(t, table)}, {when}, 0 FROM {table} "
+                f"WHERE {t.only_sql(table)}{owner_filter} "
                 f"ON CONFLICT (tbl, k) DO NOTHING")
         _set_state(conn, "snapshot", json.dumps(sorted(done | {t.name for t in todo})))
         conn.execute("COMMIT")
@@ -451,11 +483,13 @@ def apply_change(conn, c: dict[str, Any], owner: int | None) -> None:
             return
         row = {k: v for k, v in data.items() if k in cols and k not in ("id", "user_id")}
         for col, parent in t.refs.items():
-            if row.get(col) is not None:
-                parent_id = _local_id(conn, parent, row[col])
-                if parent_id is None:
-                    raise Later()
-                row[col] = parent_id
+            if col not in row or row[col] is None:
+                # Missing/null parent reference cannot satisfy a NOT NULL FK; drop safely.
+                return
+            parent_id = _local_id(conn, parent, row[col])
+            if parent_id is None:
+                raise Later()
+            row[col] = parent_id
         if t.user:
             row["user_id"] = owner
         if local_id is not None and conn.execute(f'SELECT 1 FROM "{t.name}" WHERE id = ?', (local_id,)).fetchone():
@@ -513,8 +547,14 @@ def _apply_page(conn, changes: list[dict[str, Any]], owner: int | None) -> int:
             if c["tbl"] == "user_channels":
                 _channels_arrived = True
         except Later:
-            conn.execute("INSERT OR REPLACE INTO sync_pending (tbl, k, change) VALUES (?, ?, ?)",
-                         (c["tbl"], c["key"], json.dumps(c)))
+            attempts = int(c.get("_attempts") or 0) + 1
+            if attempts < MAX_PENDING_ATTEMPTS:
+                deferred = {**c, "_attempts": attempts}
+                conn.execute("INSERT OR REPLACE INTO sync_pending (tbl, k, change) VALUES (?, ?, ?)",
+                             (c["tbl"], c["key"], json.dumps(deferred)))
+            else:
+                print(f"[sync] dropping orphaned pending change after {attempts} attempts: "
+                      f"{c['tbl']} {str(c['key'])[:60]}", flush=True)
     return applied
 
 

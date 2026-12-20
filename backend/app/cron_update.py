@@ -66,9 +66,15 @@ async def scan_channel_videos(
     # three. Videos first, then shorts, then streams: if a video somehow appears
     # in more than one, the first-seen wins. A stream that is on air now comes
     # in with no length; the stats refresh fills it in once it has ended.
-    videos_data = fetch_latest_videos(url, max_results=50, since=since, detailed=False)
-    videos_data += fetch_latest_videos(url, max_results=50, since=since, detailed=False, tab="shorts")
-    videos_data += fetch_latest_videos(url, max_results=50, since=since, detailed=False, tab="streams")
+    videos_data = await asyncio.to_thread(
+        fetch_latest_videos, url, max_results=50, since=since, detailed=False
+    )
+    videos_data += await asyncio.to_thread(
+        fetch_latest_videos, url, max_results=50, since=since, detailed=False, tab="shorts"
+    )
+    videos_data += await asyncio.to_thread(
+        fetch_latest_videos, url, max_results=50, since=since, detailed=False, tab="streams"
+    )
 
     if not videos_data:
         return []
@@ -144,7 +150,7 @@ async def batch_update_stats(new_ids: list[str], ytdlp_fallback: bool = False):
     if not new_ids:
         return
 
-    stats = batch_fetch_video_stats(new_ids)
+    stats = await asyncio.to_thread(batch_fetch_video_stats, new_ids)
 
     if ytdlp_fallback:
         missing = [vid for vid in new_ids if vid not in stats]
