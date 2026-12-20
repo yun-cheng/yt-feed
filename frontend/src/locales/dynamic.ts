@@ -33,6 +33,13 @@ export const DYNAMIC_MESSAGES: string[] = [
   'Per channel: on or off',
   'Per channel: on or off, and which tracks',
   'None',
+  'Audio track opens in',
+  'The audio language every video starts with, when the video offers multiple tracks. Original audio avoids YouTube\'s auto-dubbing. Switching audio on a video lasts for that video.',
+  'Original audio',
+  'Audio track remembers',
+  'Per channel, a video opens with the audio language you last picked on that channel. A channel you haven\'t set yet uses your default audio language.',
+  'Use default audio language',
+  'Per channel',
   // The player's two settings, and every action the shortcut editor lists.
   'Player',
   'Playback speeds',

@@ -18,6 +18,8 @@ import { apiFetch } from './api'
 export const SYNCED_PREFS = [
   'ytfeed:caption-prefs',
   'ytfeed:caption-channels',
+  'ytfeed:audio-channels',
+  'yt_feed_min_quality',
   'ytfeed:danmaku',
   'ytfeed:chat-overlay',
   'ytfeed:chat-names',

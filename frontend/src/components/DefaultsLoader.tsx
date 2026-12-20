@@ -3,6 +3,7 @@ import { apiFetch } from '../lib/api'
 import { setPageDefaultOverrides } from '../lib/pageDefaults'
 import { setCaptionDefaults } from '../lib/captionDefaults'
 import { setCaptionMemory } from '../lib/channelCaptions'
+import { setAudioLangDefault, setAudioMemory } from '../lib/audioLang'
 import { setSpeedDefaults } from '../lib/playbackSpeeds'
 import { setShortcutOverrides } from '../lib/shortcuts'
 import { setSpeedKeys } from '../lib/speedKeys'
@@ -40,6 +41,8 @@ export default function DefaultsLoader({ children }: { children: React.ReactNode
         setPageDefaultOverrides(d.values?.page_defaults)
         setCaptionDefaults(d.values)
         setCaptionMemory(d.values?.caption_memory)
+        setAudioLangDefault(d.values)
+        setAudioMemory(d.values?.audio_memory)
         setSpeedDefaults(d.values?.playback_speeds)
         setShortcutOverrides(d.values?.shortcuts)
         setSpeedKeys(d.values?.speed_keys)

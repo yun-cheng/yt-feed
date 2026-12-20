@@ -15,7 +15,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 /** The extension's files this one is made from. */
-const SOURCES = ['embed.css', 'embed-boost.js']
+const SOURCES = ['embed.css', 'embed-boost.js', 'embed-quality.js']
 
 const EMBEDS = ['https://www.youtube.com/embed/*', 'https://www.youtube-nocookie.com/embed/*']
 
@@ -28,6 +28,8 @@ function manifest() {
     content_scripts: [
       { matches: EMBEDS, all_frames: true, run_at: 'document_start',
         css: ['embed.css'], js: ['embed-boost.js'] },
+      { matches: EMBEDS, all_frames: true, run_at: 'document_start',
+        world: 'MAIN', js: ['embed-quality.js'] },
       // The app's own pages. Only ever loaded from this Mac, so any port.
       { matches: ['http://localhost/*', 'http://127.0.0.1/*'], all_frames: false,
         run_at: 'document_start', js: ['marker.js'] },

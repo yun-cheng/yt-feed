@@ -65,6 +65,18 @@
     },
     {
       "matches": [
+        "https://www.youtube.com/embed/*",
+        "https://www.youtube-nocookie.com/embed/*"
+      ],
+      "all_frames": true,
+      "run_at": "document_start",
+      "world": "MAIN",
+      "js": [
+        "embed-quality.js"
+      ]
+    },
+    {
+      "matches": [
         "http://localhost/*",
         "http://127.0.0.1/*"
       ],

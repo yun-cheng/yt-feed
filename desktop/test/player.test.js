@@ -29,8 +29,11 @@ test('they run where the browser extension runs them: in YouTube\'s embeds, at d
   const ours = JSON.parse(fs.readFileSync(path.join(build(), 'manifest.json'), 'utf8'))
   const theirs = JSON.parse(fs.readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'))
   const embed = (m) => m.content_scripts.find((c) => c.js?.includes('embed-boost.js'))
-  const pick = ({ matches, all_frames, run_at, css, js }) => ({ matches, all_frames, run_at, css, js })
+  const quality = (m) => m.content_scripts.find((c) => c.js?.includes('embed-quality.js'))
+  const pick = ({ matches, all_frames, run_at, world, css, js }) => ({ matches, all_frames, run_at, world, css, js })
   assert.deepEqual(pick(embed(ours)), pick(embed(theirs)))
+  assert.deepEqual(pick(quality(ours)), pick(quality(theirs)))
+  assert.equal(quality(ours).world, 'MAIN')
 })
 
 test("the app's pages get the flag before any of the app's own code runs", () => {
@@ -48,5 +51,5 @@ test('each build starts clean', () => {
   const out = build()
   fs.writeFileSync(path.join(out, 'stale.js'), 'old')
   player.buildPlayerExtension({ sourceDir: extensionDir, outDir: out })
-  assert.deepEqual(fs.readdirSync(out).sort(), ['embed-boost.js', 'embed.css', 'manifest.json', 'marker.js'])
+  assert.deepEqual(fs.readdirSync(out).sort(), ['embed-boost.js', 'embed-quality.js', 'embed.css', 'manifest.json', 'marker.js'])
 })

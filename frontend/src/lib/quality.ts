@@ -3,15 +3,15 @@
  *
  * The embed reports quality as a label of its own ("hd1080", "large"), not a
  * height, and the older ones say nothing useful — "large" is 480p. This is the
- * translation.
+ * translation, plus persistence for the user's preferred Auto minimum floor.
  *
- * Only READING is possible from our side. `setPlaybackQuality` still exists on
- * the player but has been a no-op for years (called with "hd1080" the video
- * stays at 640x360, measured). The one setter that does work,
- * `setPlaybackQualityRange`, isn't proxied across the iframe boundary — it's
- * `undefined` on a parent-side player instance, reachable only from a script
- * running inside the embed. So the resolution is shown, not chosen.
+ * When running inside the Mac app or with the Chrome extension, `embed-quality.js`
+ * runs in the embed's MAIN world and calls `#movie_player.setPlaybackQualityRange`
+ * directly over a postMessage bridge (see hooks/videoQuality.ts). Without it,
+ * the bar falls back to showing the current quality read-only.
  */
+
+import { savePref } from './prefs'
 
 const LABELS: Record<string, string> = {
   tiny: '144p',
@@ -26,6 +26,14 @@ const LABELS: Record<string, string> = {
   // it's shown as-is rather than guessed at.
   highres: 'HD',
 }
+
+export type QualityTier = 'highres' | 'hd2160' | 'hd1440' | 'hd1080' | 'hd720' | 'large' | 'medium' | 'small' | 'tiny'
+export type MinQualityPref = 'auto' | 'hd720' | 'hd1080' | 'hd1440'
+
+export const MIN_QUALITY_OPTIONS: readonly MinQualityPref[] = ['auto', 'hd720', 'hd1080', 'hd1440']
+
+const MIN_QUALITY_KEY = 'yt_feed_min_quality'
+const MIN_QUALITY_SET = new Set<string>(MIN_QUALITY_OPTIONS)
 
 /**
  * A resolution for one of YouTube's quality names, or null if there's nothing
@@ -42,7 +50,29 @@ export function qualityLabel(quality: string | null | undefined): string | null 
   return LABELS[quality] ?? null
 }
 
+/** Short quality badge for menu items ("4K", "2K", "HD"), or null for SD. */
+export function qualityBadge(quality: string | null | undefined): string | null {
+  if (quality === 'hd2160' || quality === 'highres') return '4K'
+  if (quality === 'hd1440') return '2K'
+  if (quality === 'hd1080' || quality === 'hd720') return 'HD'
+  return null
+}
+
 /** The same, for a file we play ourselves — where the height is simply known. */
 export function heightLabel(height: number | null | undefined): string | null {
   return height && height > 0 ? `${height}p` : null
+}
+
+/** Read the persisted minimum-quality floor for Auto mode ('auto' = no floor). */
+export function getMinQualityPref(): MinQualityPref {
+  try {
+    const raw = localStorage.getItem(MIN_QUALITY_KEY)
+    if (raw && MIN_QUALITY_SET.has(raw)) return raw as MinQualityPref
+  } catch { /* private mode / SSR */ }
+  return 'auto'
+}
+
+/** Persist the minimum-quality floor for Auto mode across videos and sessions. */
+export function setMinQualityPref(min: MinQualityPref): void {
+  savePref(MIN_QUALITY_KEY, min)
 }

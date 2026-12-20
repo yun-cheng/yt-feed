@@ -13,6 +13,7 @@ import { SETTINGS_SAVED } from '../lib/syncAdmin'
 import type { PageDefaultOverrides } from '../lib/pageDefaults'
 import { setCaptionDefaults } from '../lib/captionDefaults'
 import { setCaptionMemory } from '../lib/channelCaptions'
+import { setAudioLangDefault, setAudioMemory } from '../lib/audioLang'
 import { setSpeedDefaults } from '../lib/playbackSpeeds'
 import { setShortcutOverrides } from '../lib/shortcuts'
 import { setSpeedKeys } from '../lib/speedKeys'
@@ -260,6 +261,8 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
       // The language last: it remounts the app, this page included.
       setCaptionDefaults(next.values)
       setCaptionMemory(next.values.caption_memory)
+      setAudioLangDefault(next.values)
+      setAudioMemory(next.values.audio_memory)
       setSpeedDefaults(next.values.playback_speeds)
       setShortcutOverrides(next.values.shortcuts)
       setSpeedKeys(next.values.speed_keys)

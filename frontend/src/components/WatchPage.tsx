@@ -9,6 +9,9 @@ import { pushToast } from '../hooks/toastStore'
 import { useFocusMode } from '../hooks/focusMode'
 import { formatTime, timeAgo } from '../lib/time'
 import LocalControls, { localPlayer, playerIsLive, BAR_BUTTON } from './LocalControls'
+import { getMinQualityPref } from '../lib/quality'
+import { baseAudioLang, pickPreferredAudioTrack, resolvedAudioLang, saveChannelAudioLang } from '../lib/audioLang'
+import type { AudioTrackInfo } from '../hooks/videoAudioTrack'
 import { nextSpeed } from '../lib/playbackSpeeds'
 import { actionFor, shortcutLabel } from '../lib/shortcuts'
 import type { PlayerApi } from './LocalControls'
@@ -533,6 +536,24 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const hasChatRef = useRef(hasChat)
   hasChatRef.current = hasChat
   const [embedError, setEmbedError] = useState(false)
+  const [streamFallback, setStreamFallback] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+  const [streamInfo, setStreamInfo] = useState<{
+    video_id: string
+    duration: number
+    tracks: Array<{ id: string; height: number; label: string; mime: string }>
+    audio: { id: string; mime: string } | null
+    audio_tracks?: Array<AudioTrackInfo & { mime: string }>
+    progressive: boolean
+  } | null>(null)
+  const [streamTrackId, setStreamTrackId] = useState<string | null>(null)
+  const [streamAudioTrackId, setStreamAudioTrackId] = useState<string | null>(null)
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const pendingSwitchRef = useRef<{ time: number; rate: number; wasPlaying: boolean } | null>(null)
+  const pendingAudioSwitchRef = useRef<{ time: number; rate: number; wasPlaying: boolean; muted: boolean } | null>(null)
+  // Tracks whether direct-stream playback should be running (true on autoplay
+  // and user play, false only on explicit pause — never cleared by buffering).
+  const streamWantsPlayRef = useRef(true)
+  const streamStartupDoneRef = useRef(false)
   const [showSavePanel, setShowSavePanel] = useState(false)
   // Whether this video sits in any playlist, so the Save pill can say so.
   const [saved, setSaved] = useState(false)
@@ -773,7 +794,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   useEffect(() => {
     if (!tabShown || !heldBack.current) return
     heldBack.current = false
-    void videoRef.current?.play().catch(() => { /* autoplay policy */ })
+    if (playerRef.current) playerRef.current.playVideo()
+    else void videoRef.current?.play().catch(() => { /* autoplay policy */ })
   }, [tabShown])
   const localSrc = `/api/downloads/${videoId}/file`
   // Our control bar shows while the pointer is over the player (or it's paused).
@@ -913,17 +935,223 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // pointer that was working it.
   const chromeUp = chromeAwake || showCaptionMenu || showLoopMenu || showBookmarkMenu || showChapterMenu
 
+  const playStream = !playLocal && streamFallback === 'ready' && Boolean(streamInfo && streamTrackId)
+  const useNativeVideo = playLocal || playStream
+  const nativeVideoSrc = playLocal
+    ? localSrc
+    : (playStream ? `/api/feed/stream/${videoId}/media/${streamTrackId}` : '')
+  const activeStreamAudioId = streamAudioTrackId ?? streamInfo?.audio?.id ?? null
+  const streamAudioSrc = playStream && activeStreamAudioId
+    ? `/api/feed/stream/${videoId}/media/${activeStreamAudioId}`
+    : null
+
+  // Reset fallback stream state when switching videos.
+  useEffect(() => {
+    setEmbedError(false)
+    setStreamFallback('idle')
+    setStreamInfo(null)
+    setStreamTrackId(null)
+    setStreamAudioTrackId(null)
+    pendingSwitchRef.current = null
+    pendingAudioSwitchRef.current = null
+    streamWantsPlayRef.current = true
+    streamStartupDoneRef.current = false
+  }, [videoId])
+
+  // Fetch direct byte-range stream tracks automatically when YouTube's embed
+  // refuses playback (e.g. error 101 / 150: uploader disabled embedding).
+  useEffect(() => {
+    if (streamFallback !== 'loading' || playLocal) return
+    const controller = new AbortController()
+    apiFetch(`/api/feed/stream/${videoId}`, { signal: controller.signal, quiet: true })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((data) => {
+        if (controller.signal.aborted) return
+        const tracks = Array.isArray(data?.tracks) ? data.tracks : []
+        if (!tracks.length) {
+          setStreamFallback('failed')
+          setEmbedError(true)
+          return
+        }
+        const minPref = getMinQualityPref()
+        let chosen = tracks[0]
+        if (minPref === 'auto' || minPref === 'hd720') {
+          const cap1080 = tracks.find((tr: { height: number }) => tr.height <= 1080)
+          if (cap1080) chosen = cap1080
+        }
+        const audioTracks: Array<AudioTrackInfo & { mime: string }> = Array.isArray(data?.audio_tracks) ? data.audio_tracks : []
+        const prefAudio = pickPreferredAudioTrack(audioTracks, resolvedAudioLang(metaRef.current?.channel_id))
+        setStreamInfo(data)
+        setStreamTrackId(chosen.id)
+        setStreamAudioTrackId(prefAudio?.id ?? data?.audio?.id ?? null)
+        setStreamFallback('ready')
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setStreamFallback('failed')
+        setEmbedError(true)
+      })
+    return () => controller.abort()
+  }, [videoId, streamFallback, playLocal])
+
+  // Keep split video + audio elements tightly synchronized during direct-stream playback.
+  useEffect(() => {
+    if (!streamAudioSrc) return
+    const vid = videoRef.current
+    const aud = audioRef.current
+    if (!vid || !aud) return
+    vid.muted = true
+    let waitingForAudio = false
+
+    const playAudioSafe = () => {
+      if (Math.abs(aud.currentTime - vid.currentTime) > 0.15) aud.currentTime = vid.currentTime
+      aud.playbackRate = vid.playbackRate
+      void aud.play().catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'NotAllowedError') {
+          aud.muted = true
+          void aud.play().catch(() => {})
+        }
+      })
+    }
+    const startBothIfReady = () => {
+      if (!streamWantsPlayRef.current || !tabShown) return
+      if (vid.readyState < 2 || aud.readyState < 2) return
+      waitingForAudio = false
+      aud.muted = false
+      aud.volume = Math.max(0, Math.min(1, volumeRef.current / 100))
+      aud.currentTime = vid.currentTime
+      aud.playbackRate = vid.playbackRate
+      if (vid.paused) void vid.play().catch(() => {})
+      if (aud.paused) playAudioSafe()
+    }
+    const onVidPlay = () => {
+      streamWantsPlayRef.current = true
+      waitingForAudio = false
+      if (aud.readyState >= 2) playAudioSafe()
+    }
+    const onVidPause = () => {
+      if (!waitingForAudio) {
+        if (!vid.ended) streamWantsPlayRef.current = false
+        aud.pause()
+      }
+    }
+    const onVidWaiting = () => {
+      if (!waitingForAudio) aud.pause()
+    }
+    const onVidPlaying = () => {
+      waitingForAudio = false
+      if (aud.readyState >= 2) playAudioSafe()
+    }
+    const onVidCanPlay = () => {
+      if (vid.paused) startBothIfReady()
+    }
+    const onVidSeeked = () => {
+      if (Math.abs(aud.currentTime - vid.currentTime) > 0.05) aud.currentTime = vid.currentTime
+      if (!vid.paused && aud.paused && aud.readyState >= 2) playAudioSafe()
+    }
+    const onVidRate = () => { aud.playbackRate = vid.playbackRate }
+    const onVidTime = () => {
+      if (!vid.paused && !aud.paused && Math.abs(aud.currentTime - vid.currentTime) > 0.12) {
+        aud.currentTime = vid.currentTime
+      }
+    }
+    const onAudWaiting = () => {
+      // Only pause video for genuine audio starvation — never during startup or seeks,
+      // and never let onVidWaiting pause audio back (which would deadlock both).
+      if (!vid.paused && !vid.seeking && aud.readyState < 3) {
+        waitingForAudio = true
+        vid.pause()
+      }
+    }
+    const onAudReady = () => {
+      if (waitingForAudio) {
+        waitingForAudio = false
+        aud.currentTime = vid.currentTime
+        aud.playbackRate = vid.playbackRate
+        void vid.play().catch(() => {})
+        playAudioSafe()
+      } else if (vid.paused) {
+        startBothIfReady()
+      } else if (aud.paused) {
+        playAudioSafe()
+      }
+    }
+
+    vid.addEventListener('play', onVidPlay)
+    vid.addEventListener('pause', onVidPause)
+    vid.addEventListener('waiting', onVidWaiting)
+    vid.addEventListener('playing', onVidPlaying)
+    vid.addEventListener('canplay', onVidCanPlay)
+    vid.addEventListener('seeked', onVidSeeked)
+    vid.addEventListener('ratechange', onVidRate)
+    vid.addEventListener('timeupdate', onVidTime)
+    aud.addEventListener('waiting', onAudWaiting)
+    aud.addEventListener('canplay', onAudReady)
+    aud.addEventListener('canplaythrough', onAudReady)
+    aud.addEventListener('playing', onAudReady)
+
+    // In case both elements already reached readyState >= 2 before effect mounted.
+    startBothIfReady()
+
+    return () => {
+      vid.removeEventListener('play', onVidPlay)
+      vid.removeEventListener('pause', onVidPause)
+      vid.removeEventListener('waiting', onVidWaiting)
+      vid.removeEventListener('playing', onVidPlaying)
+      vid.removeEventListener('canplay', onVidCanPlay)
+      vid.removeEventListener('seeked', onVidSeeked)
+      vid.removeEventListener('ratechange', onVidRate)
+      vid.removeEventListener('timeupdate', onVidTime)
+      aud.removeEventListener('waiting', onAudWaiting)
+      aud.removeEventListener('canplay', onAudReady)
+      aud.removeEventListener('canplaythrough', onAudReady)
+      aud.removeEventListener('playing', onAudReady)
+    }
+  }, [streamAudioSrc, streamTrackId, tabShown])
+
+  const handleSelectStreamTrack = useCallback((nextId: string) => {
+    if (nextId === streamTrackId) return
+    const el = videoRef.current
+    if (el) {
+      pendingSwitchRef.current = {
+        time: el.currentTime,
+        rate: el.playbackRate,
+        wasPlaying: !el.paused,
+      }
+    }
+    setStreamTrackId(nextId)
+  }, [streamTrackId])
+
+  const handleSelectStreamAudioTrack = useCallback((track: AudioTrackInfo) => {
+    if (track.id === activeStreamAudioId) return
+    const el = videoRef.current
+    const aud = audioRef.current
+    if (el) {
+      pendingAudioSwitchRef.current = {
+        time: el.currentTime,
+        rate: el.playbackRate,
+        wasPlaying: !el.paused,
+        muted: aud ? aud.muted : false,
+      }
+    }
+    setStreamAudioTrackId(track.id)
+    const chId = metaRef.current?.channel_id
+    if (chId) {
+      saveChannelAudioLang(chId, track.isOriginal ? '' : baseAudioLang(track.lang))
+    }
+  }, [activeStreamAudioId])
+
   // Whether the controls under the video are OURS — either because it's a file
-  // we play ourselves, or because we turned YouTube's off. The caption button and
-  // open-on-YouTube sit in that bar's button row when it's ours, and float over the
-  // embed's own chrome when it isn't.
-  const ownBar = playLocal || EMBED_OWN_CONTROLS
+  // or direct stream we play ourselves, or because we turned YouTube's off. The
+  // caption button and open-on-YouTube sit in that bar's button row when it's
+  // ours, and float over the embed's own chrome when it isn't.
+  const ownBar = useNativeVideo || EMBED_OWN_CONTROLS
   // Whether our bar is up, as it reports (it adds its own rules: paused, an
   // open speed menu). The speed badge, set to Briefly, shows with it.
   const [barShown, setBarShown] = useState(true)
   // The speed keys (lib/speedKeys.ts) read it from a once-bound listener.
-  const playLocalRef = useRef(playLocal)
-  playLocalRef.current = playLocal
+  const playLocalRef = useRef(useNativeVideo)
+  playLocalRef.current = useNativeVideo
   const [hold] = useState(() => holdKeys(() => {
     const p = playerRef.current
     if (!p) return null
@@ -2237,11 +2465,10 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // which always plays (unmute via the embed's speaker — that click is a real
   // gesture inside the iframe, so the audio loads properly).
   useEffect(() => {
-    setEmbedError(false)
     // Wait for the source decision, then build the embed only if it won. A
-    // downloaded copy is played by the <video> below instead — no embed at all,
-    // so nothing here (including the muted-autoplay dance) applies.
-    if (!sourceChosen || playLocal) return
+    // downloaded copy or direct-stream fallback is played by the <video> below
+    // instead — no embed at all, so nothing here applies.
+    if (!sourceChosen || useNativeVideo) return
     let player: { destroy: () => void } | null = null
     let cancelled = false
     let watchdog: number | undefined
@@ -2297,8 +2524,10 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           onApiChange: (e) => {
             if ((EMBED_OWN_CONTROLS || !youtubeCaptionsHidden) && hideYouTubeCaptions(e.target)) youtubeCaptionsHidden = true
           },
-          // 101 / 150 = embedding disabled by the uploader — fall back to YouTube.
-          onError: () => { if (!cancelled) setEmbedError(true) },
+          // 101 / 150 = embedding disabled by the uploader — try direct-stream fallback first.
+          onError: () => {
+            if (!cancelled) setStreamFallback((cur) => (cur === 'idle' ? 'loading' : cur))
+          },
         },
       })
     })
@@ -2309,23 +2538,106 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       try { player?.destroy() } catch { /* already gone */ }
       if (hostRef.current) hostRef.current.innerHTML = ''
     }
-  }, [videoId, forcedMuted, playLocal, sourceChosen])
+  }, [videoId, forcedMuted, useNativeVideo, sourceChosen])
 
-  // Publish the local <video> as the player once its metadata is in. Waiting for
-  // that matters: publishing it is what releases the resume seek, and a
-  // currentTime set before the duration is known is silently dropped. Autoplay follows the same rule as
-  // the embed — try with sound, fall back to muted when the browser refuses.
+  // Publish the local <video> (or direct stream <video> + <audio>) as the player
+  // once its metadata is in. Waiting for that matters: publishing it is what
+  // releases the resume seek, and a currentTime set before the duration is known
+  // is silently dropped. Autoplay follows the same rule as the embed — try with
+  // sound, fall back to muted when the browser refuses.
   const onLocalReady = () => {
     const el = videoRef.current
     if (!el) return
-    playerRef.current = localPlayer(el)
+    const aud = streamAudioSrc ? audioRef.current : null
+    const api = localPlayer(el, aud)
+    playerRef.current = api
     setPlayerGen((n) => n + 1)
-    el.volume = Math.max(0, Math.min(1, volumeRef.current / 100))
-    playerBoxRef.current?.focus()
-    el.play().catch(() => {
+    const soundEl = aud ?? el
+    if (aud) {
       el.muted = true
-      el.play().catch(() => { /* leave it paused; the controls still work */ })
-    })
+      aud.muted = false
+    }
+    soundEl.volume = Math.max(0, Math.min(1, volumeRef.current / 100))
+    playerBoxRef.current?.focus()
+
+    const pending = pendingSwitchRef.current
+    if (pending) {
+      pendingSwitchRef.current = null
+      el.currentTime = pending.time
+      el.playbackRate = pending.rate
+      if (aud) {
+        aud.currentTime = pending.time
+        aud.playbackRate = pending.rate
+      }
+      if (pending.wasPlaying) api.playVideo()
+      return
+    }
+
+    if (!tabShown) return
+
+    if (aud) {
+      streamStartupDoneRef.current = true
+      streamWantsPlayRef.current = true
+      // Wait until both video and audio have readyState >= 2 (the sync effect's
+      // canplay handlers start both in lockstep so audio never runs over a black frame).
+      if (el.readyState >= 2 && aud.readyState >= 2) {
+        aud.currentTime = el.currentTime
+        aud.playbackRate = el.playbackRate
+        void el.play().catch(() => {})
+        void aud.play().catch((err: unknown) => {
+          if ((err as { name?: string })?.name === 'NotAllowedError') {
+            aud.muted = true
+            void aud.play().catch(() => {})
+          }
+        })
+      }
+    } else {
+      el.play().catch((err: unknown) => {
+        if ((err as { name?: string })?.name === 'NotAllowedError') {
+          el.muted = true
+          el.play().catch(() => { /* leave it paused; the controls still work */ })
+        }
+      })
+    }
+  }
+
+  const onStreamAudioReady = () => {
+    const aud = audioRef.current
+    const vid = videoRef.current
+    if (!aud || !vid) return
+    const pending = pendingAudioSwitchRef.current
+    if (pending) {
+      pendingAudioSwitchRef.current = null
+      aud.muted = pending.muted
+      aud.volume = Math.max(0, Math.min(1, volumeRef.current / 100))
+      aud.currentTime = vid.currentTime
+      aud.playbackRate = vid.playbackRate
+      if (pending.wasPlaying || !vid.paused) {
+        void aud.play().catch((err: unknown) => {
+          if ((err as { name?: string })?.name === 'NotAllowedError') {
+            aud.muted = true
+            void aud.play().catch(() => {})
+          }
+        })
+      }
+      return
+    }
+    aud.muted = false
+    aud.volume = Math.max(0, Math.min(1, volumeRef.current / 100))
+    // Only start once video ALSO has frames ready (vid.readyState >= 2).
+    if (tabShown && streamWantsPlayRef.current && vid.readyState >= 2 && aud.readyState >= 2) {
+      if (Math.abs(aud.currentTime - vid.currentTime) > 0.15) aud.currentTime = vid.currentTime
+      aud.playbackRate = vid.playbackRate
+      if (vid.paused) void vid.play().catch(() => {})
+      if (aud.paused) {
+        void aud.play().catch((err: unknown) => {
+          if ((err as { name?: string })?.name === 'NotAllowedError') {
+            aud.muted = true
+            void aud.play().catch(() => {})
+          }
+        })
+      }
+    }
   }
   useEffect(() => () => { playerRef.current = null }, [videoId])
 
@@ -4258,29 +4570,61 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         onMouseMove={() => { setPointerOverPlayer(true); wakeChrome() }}
         onMouseLeave={() => setPointerOverPlayer(false)}
       >
-        {/* A finished download plays from disk: no ads, no embed restrictions,
-            and it keeps working offline. Everything else on this page (captions,
-            history, shortcuts) reads it through the same PlayerApi. */}
-        {playLocal ? (
+        {/* A finished download (or a direct-stream fallback for embed-disabled
+            videos) plays in our native <video> player: no ads, no embed
+            restrictions, and everything on this page (captions, history,
+            shortcuts, boost) drives it through the same PlayerApi. */}
+        {useNativeVideo ? (
           <>
             <video
               ref={videoRef}
-              src={localSrc}
+              src={nativeVideoSrc}
+              muted={Boolean(streamAudioSrc)}
               onLoadedMetadata={onLocalReady}
+              onCanPlay={() => {
+                if (streamAudioSrc && tabShown && streamWantsPlayRef.current) {
+                  const vid = videoRef.current
+                  const aud = audioRef.current
+                  if (vid && aud && vid.readyState >= 2 && aud.readyState >= 2) {
+                    if (vid.paused) void vid.play().catch(() => {})
+                    if (aud.paused) void aud.play().catch(() => {})
+                  }
+                }
+              }}
               onClick={() => {
+                const p = playerRef.current
+                if (p) {
+                  if (p.getPlayerState() === 1) p.pauseVideo()
+                  else p.playVideo()
+                  return
+                }
                 const el = videoRef.current
                 if (!el) return
                 if (el.paused) void el.play().catch(() => { /* autoplay policy */ })
                 else el.pause()
               }}
-              // Behind another tab, it waits to be seen (lib/tabShown).
-              autoPlay={tabShown}
+              // Behind another tab, it waits to be seen (lib/tabShown). For split
+              // video+audio streams, onLocalReady starts both together cleanly.
+              autoPlay={tabShown && !streamAudioSrc}
               playsInline
               className="absolute inset-0 h-full w-full bg-black"
             />
+            {streamAudioSrc && (
+              <audio ref={audioRef} src={streamAudioSrc} preload="auto" onLoadedMetadata={onStreamAudioReady} />
+            )}
             <LocalControls
               videoRef={videoRef}
-              src={localSrc}
+              audioRef={streamAudioSrc ? audioRef : undefined}
+              src={playLocal ? localSrc : undefined}
+              embedKey={videoId}
+              channelId={meta?.channel_id}
+              storyboard={playStream ? storyboard : undefined}
+              streamTracks={playStream ? streamInfo?.tracks : undefined}
+              activeStreamTrackId={playStream ? streamTrackId : undefined}
+              onSelectStreamTrack={playStream ? handleSelectStreamTrack : undefined}
+              streamAudioTracks={playStream ? streamInfo?.audio_tracks : undefined}
+              activeStreamAudioTrackId={playStream ? activeStreamAudioId : undefined}
+              onSelectStreamAudioTrack={playStream ? handleSelectStreamAudioTrack : undefined}
               hovering={(pointerOverPlayer && !chromeIdle) || showCaptionMenu || showLoopMenu || showBookmarkMenu || showChapterMenu}
               onFullscreen={toggleFullscreen}
               onShown={setBarShown}
@@ -4317,7 +4661,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         {/* With our own bar the sheet can simply STAY: there are no YouTube
             controls left for it to swallow clicks meant for, so it sees every
             move and our fade times exactly like a player's. */}
-        {!playLocal && (EMBED_OWN_CONTROLS || !chromeUp) && (
+        {!useNativeVideo && (EMBED_OWN_CONTROLS || !chromeUp) && (
           <div
             className="absolute inset-0 z-10"
             onMouseMove={wakeChrome}
@@ -4367,7 +4711,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             video is caught by the sheet above. An open caption menu pins them
             too — it would be absurd for the button to fade out from under the
             menu it opened. */}
-        {!playLocal && (EMBED_OWN_CONTROLS ? (
+        {!useNativeVideo && (EMBED_OWN_CONTROLS ? (
           /* Our bar, driven through PlayerApi. The marks go on ITS track, so
              there's no rail to lay over anyone else's, and no offset to measure.
              Nothing covers YouTube's chrome because there is none left: this
@@ -4376,6 +4720,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
              inside the iframe. See extension/embed.css. */
           <LocalControls
             player={playerRef}
+            embedKey={videoId}
+            channelId={meta?.channel_id}
             storyboard={storyboard}
             embedHost={hostRef}
             hovering={chromeUp}
@@ -4472,7 +4818,22 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           </div>
         )}
 
-        {embedError && (
+        {streamFallback === 'loading' && !useNativeVideo && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/95 px-6 text-center">
+            <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" aria-hidden />
+            <p className="text-sm text-shade-aa">{t('Embedding disabled — loading direct stream…')}</p>
+            <a
+              href={`${youtubeUrl}#ytfeed-web`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs text-white/60 hover:text-white transition-colors"
+            >
+              {t('Open on YouTube')}
+            </a>
+          </div>
+        )}
+
+        {embedError && !useNativeVideo && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/95 px-6 text-center">
             <p className="text-sm text-shade-aa">This video can’t be played in-app (the uploader disabled embedding).</p>
             <a

@@ -16,7 +16,10 @@ import { useBoost, useRemoteBoost, boostSupported, MAX_BOOST } from '../hooks/au
 import { formatTime } from '../lib/time'
 import { storyboardFrame, scaleToWidth } from '../lib/storyboard'
 import type { StoryboardInfo } from '../lib/storyboard'
-import { qualityLabel, heightLabel } from '../lib/quality'
+import { qualityLabel, qualityBadge, heightLabel, MIN_QUALITY_OPTIONS } from '../lib/quality'
+import { useRemoteQuality } from '../hooks/videoQuality'
+import { useRemoteAudioTrack, type AudioTrackInfo } from '../hooks/videoAudioTrack'
+import { baseAudioLang } from '../lib/audioLang'
 import { MarkTrack, loopBounds } from './PlayerMarks'
 import { chapterAt, chapterMask } from '../lib/chapters'
 import type { Chapter } from '../lib/chapters'
@@ -142,28 +145,46 @@ export type PlayerApi = {
   setPlaybackRate?: (rate: number) => void
 }
 
-/** Wrap a <video> element in the PlayerApi, matching YouTube's conventions:
+/** Wrap a <video> element (optionally paired with a separate <audio> track for
+ *  direct-stream playback) in the PlayerApi, matching YouTube's conventions:
  *  volume is 0–100 (not 0–1), and the state codes are 0 = ended, 1 = playing,
  *  2 = paused — the only three values any caller here compares against. */
-export function localPlayer(el: HTMLVideoElement): PlayerApi {
+export function localPlayer(el: HTMLVideoElement, audioEl?: HTMLAudioElement | null): PlayerApi {
+  const sound = audioEl ?? el
   return {
-    setVolume: (v) => { el.volume = Math.max(0, Math.min(1, v / 100)) },
-    getVolume: () => el.volume * 100,
-    isMuted: () => el.muted,
-    mute: () => { el.muted = true },
-    unMute: () => { el.muted = false },
-    playVideo: () => { void el.play().catch(() => { /* autoplay policy */ }) },
-    pauseVideo: () => el.pause(),
+    setVolume: (v) => { sound.volume = Math.max(0, Math.min(1, v / 100)) },
+    getVolume: () => sound.volume * 100,
+    isMuted: () => sound.muted,
+    mute: () => { sound.muted = true },
+    unMute: () => { sound.muted = false },
+    playVideo: () => {
+      if (audioEl) {
+        if (Math.abs(audioEl.currentTime - el.currentTime) > 0.15) audioEl.currentTime = el.currentTime
+        audioEl.playbackRate = el.playbackRate
+        void audioEl.play().catch(() => { /* autoplay policy */ })
+      }
+      void el.play().catch(() => { /* autoplay policy */ })
+    },
+    pauseVideo: () => {
+      el.pause()
+      audioEl?.pause()
+    },
     getPlayerState: () => (el.ended ? 0 : el.paused ? 2 : 1),
     getCurrentTime: () => el.currentTime,
     getDuration: () => (Number.isFinite(el.duration) ? el.duration : 0),
-    seekTo: (seconds) => { el.currentTime = seconds },
+    seekTo: (seconds) => {
+      el.currentTime = seconds
+      if (audioEl) audioEl.currentTime = seconds
+    },
     // A source with no end reports `Infinity` for its duration — which is what
     // an endless one is. (getDuration above hides that from callers who want a
     // number; this is the one place it means something.)
     getVideoData: () => ({ isLive: el.duration === Infinity }),
     getPlaybackRate: () => el.playbackRate,
-    setPlaybackRate: (rate) => { el.playbackRate = rate },
+    setPlaybackRate: (rate) => {
+      el.playbackRate = rate
+      if (audioEl) audioEl.playbackRate = rate
+    },
   }
 }
 
@@ -209,12 +230,24 @@ export const LIVE_EDGE_SEC = 10
  *  watch page keeps YouTube's controls and never renders this bar over an embed
  *  (see EMBED_OWN_CONTROLS in WatchPage), so the bar can look the same in both
  *  modes — there is no leftover chrome for it to paint over. */
-export default function LocalControls({ videoRef, player, src, storyboard, hovering, onFullscreen, embedHost, nextControl, leftControls, rightControls, extraControls, bookmarks, loop, others, chapters, onShown }: {
+export type StreamTrackOption = {
+  id: string
+  height: number
+  label: string
+}
+
+export default function LocalControls({ videoRef, audioRef, player, src, embedKey, channelId, storyboard, hovering, onFullscreen, embedHost, nextControl, leftControls, rightControls, extraControls, bookmarks, loop, others, chapters, streamTracks, activeStreamTrackId, onSelectStreamTrack, streamAudioTracks, activeStreamAudioTrackId, onSelectStreamAudioTrack, onShown }: {
   // One of these two. `videoRef` + `src` give the scrub preview its frames
   // directly; over the embed, `storyboard` supplies them instead.
   videoRef?: RefObject<HTMLVideoElement | null>
+  /** Companion <audio> element when playing a direct split video+audio stream. */
+  audioRef?: RefObject<HTMLAudioElement | null>
   player?: RefObject<PlayerApi | null>
   src?: string
+  /** Video identifier for embed bridges (boost + quality) so per-video state resets cleanly. */
+  embedKey?: string
+  /** Channel ID for per-channel audio track memory. */
+  channelId?: string | null
   // YouTube's scrub sprite sheets, for the embed. Null until they arrive (or if
   // the video has none) — the preview falls back to the timestamp alone.
   storyboard?: StoryboardInfo | null
@@ -245,6 +278,14 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // The video's chapters: the track is cut at each one, and the scrub preview
   // names the one under the cursor.
   chapters?: Chapter[]
+  /** Direct-stream resolution choices (used when falling back from embed-disabled videos). */
+  streamTracks?: StreamTrackOption[]
+  activeStreamTrackId?: string | null
+  onSelectStreamTrack?: (trackId: string) => void
+  /** Direct-stream audio language tracks (when falling back from embed-disabled multi-audio videos). */
+  streamAudioTracks?: AudioTrackInfo[]
+  activeStreamAudioTrackId?: string | null
+  onSelectStreamAudioTrack?: (track: AudioTrackInfo) => void
   // Told each time the bar shows or hides, for what shows with it (the speed
   // badge, set to Briefly).
   onShown?: (shown: boolean) => void
@@ -280,16 +321,25 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // Whether the pointer is over the speed control — the menu it opened by
   // hovering shouldn't be shut by the click that follows.
   const rateHoverRef = useRef(false)
+  const [qualityMenu, setQualityMenu] = useState(false)
+  const qualityRef = useRef<HTMLDivElement>(null)
+  const qualityHoverRef = useRef(false)
+  const [audioMenu, setAudioMenu] = useState(false)
+  const audioMenuRef = useRef<HTMLDivElement>(null)
+  const audioHoverRef = useRef(false)
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   // The slider reads and writes the SHARED volume (the same store the previews
   // and the embed use), so a level set here follows you to the next video.
   const volume = useVolume()
   const balanced = useBalancedVolume()
   // Per-video boost past 100% + real-time Balanced Volume loudness leveling.
-  const noElement = useRef<HTMLVideoElement | null>(null)
+  const noElement = useRef<HTMLMediaElement | null>(null)
   const noHost = useRef<HTMLElement | null>(null)
-  const local = useBoost(videoRef ?? noElement, src, Boolean(videoRef && balanced))
-  const remote = useRemoteBoost(embedHost ?? noHost, src, Boolean(!videoRef && balanced))
+  const boostElRef: RefObject<HTMLMediaElement | null> = audioRef ?? videoRef ?? noElement
+  const local = useBoost(boostElRef, embedKey ?? src, Boolean(videoRef && balanced))
+  const remote = useRemoteBoost(embedHost ?? noHost, embedKey ?? src, Boolean(!videoRef && balanced))
+  const remoteQuality = useRemoteQuality(embedHost ?? noHost, embedKey ?? src, !videoRef)
+  const remoteAudio = useRemoteAudioTrack(embedHost ?? noHost, embedKey ?? src, channelId, !videoRef)
   const { boost, setBoost } = videoRef ? local : remote
   const canBoost = videoRef ? boostSupported() : remote.available
   const volGroupRef = useRef<HTMLDivElement>(null)
@@ -301,7 +351,7 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   // adapter is three lines of closures over the element, not a resource.
   const api = (): PlayerApi | null => {
     const el = videoRef?.current
-    return el ? localPlayer(el) : player?.current ?? null
+    return el ? localPlayer(el, audioRef?.current) : player?.current ?? null
   }
 
   useEffect(() => {
@@ -372,15 +422,18 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
     }
     sync()
     const el = videoRef?.current
+    const ael = audioRef?.current
     const events = ['timeupdate', 'play', 'pause', 'seeked', 'durationchange', 'volumechange', 'loadedmetadata', 'ratechange']
     if (el) events.forEach((e) => el.addEventListener(e, sync))
+    if (ael) ael.addEventListener('volumechange', sync)
     const id = el ? undefined : window.setInterval(sync, 250)
     return () => {
       if (el) events.forEach((e) => el.removeEventListener(e, sync))
+      if (ael) ael.removeEventListener('volumechange', sync)
       if (id) window.clearInterval(id)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoRef, player])
+  }, [videoRef, audioRef, player])
 
   // The speed menu closes on the next click anywhere else — including on the
   // video, which is how you dismiss it without choosing.
@@ -392,6 +445,24 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [rateMenu])
+
+  useEffect(() => {
+    if (!qualityMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (qualityRef.current && !qualityRef.current.contains(e.target as Node)) setQualityMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [qualityMenu])
+
+  useEffect(() => {
+    if (!audioMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (audioMenuRef.current && !audioMenuRef.current.contains(e.target as Node)) setAudioMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [audioMenu])
 
   const hoverTime = hoverRatio !== null && duration ? hoverRatio * duration : null
   useEffect(() => {
@@ -430,7 +501,7 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
   const focus = useFocusMode()
   // An open menu keeps the bar up in either mode: it's a menu you opened, and
   // fading it out from under the cursor would be the bar cancelling a choice.
-  const show = (focus ? hovering : hovering || paused) || rateMenu
+  const show = (focus ? hovering : hovering || paused) || rateMenu || qualityMenu || audioMenu
   useEffect(() => { onShown?.(show) }, [show])  // eslint-disable-line react-hooks/exhaustive-deps
   // On a broadcast the track's length is an edge the play head is allowed to
   // pass (see sync), and reads a hair past even at the real one (the two are
@@ -931,13 +1002,275 @@ export default function LocalControls({ videoRef, player, src, storyboard, hover
               BAR_BUTTON), which spaces the row evenly and keeps the hit targets
               full-size. */}
           <div className="ml-auto flex items-center">
+            {/* Audio language track selector — sits beside the caption button on multi-audio videos. */}
+            {(() => {
+              const directAudio = Boolean(videoRef && streamAudioTracks && streamAudioTracks.length > 1 && onSelectStreamAudioTrack)
+              const embedAudio = Boolean(!videoRef && remoteAudio.available && remoteAudio.tracks.length > 1)
+              if (!directAudio && !embedAudio) return null
+              const tracks = directAudio ? (streamAudioTracks ?? []) : remoteAudio.tracks
+              const currentId = directAudio ? activeStreamAudioTrackId : remoteAudio.currentId
+              const onPick = directAudio ? onSelectStreamAudioTrack! : remoteAudio.selectTrack
+              const activeTrack = tracks.find((tr) => tr.id === currentId) ?? tracks[0]
+              const shortCode = activeTrack ? baseAudioLang(activeTrack.lang).toUpperCase() : ''
+              return (
+                <div
+                  ref={audioMenuRef}
+                  className="relative flex"
+                  onPointerEnter={(e) => { if (e.pointerType !== 'touch') { audioHoverRef.current = true; setAudioMenu(true) } }}
+                  onPointerLeave={(e) => { if (e.pointerType !== 'touch') { audioHoverRef.current = false; setAudioMenu(false) } }}
+                >
+                  <button
+                    onClick={() => {
+                      if (audioHoverRef.current) setAudioMenu(true)
+                      else setAudioMenu((v) => !v)
+                    }}
+                    className="flex h-10 shrink-0 items-center gap-1 rounded-full px-2.5 text-sm tabular-nums text-white/90 transition-colors hover:bg-white/10 hover:text-white"
+                    aria-haspopup="menu"
+                    aria-expanded={audioMenu}
+                    aria-label={t('Audio track')}
+                    title={activeTrack ? `${t('Audio track')}: ${activeTrack.name}` : t('Audio track')}
+                    data-testid="audio-track-button"
+                  >
+                    <svg className="h-4 w-4 shrink-0 text-white/80" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                      <path d="M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h3v-8H5v-1a7 7 0 0 1 14 0v1h-3v8h3c1.1 0 2-.9 2-2v-7a9 9 0 0 0-9-9z" />
+                    </svg>
+                    <span>{shortCode || t('Audio')}</span>
+                  </button>
+                  {audioMenu && (
+                    <div
+                      role="menu"
+                      aria-label={t('Audio track')}
+                      data-testid="audio-track-menu"
+                      className="absolute bottom-full right-0 z-10 max-h-72 min-w-[220px] overflow-y-auto rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10"
+                    >
+                      <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/50">
+                        {t('Audio track')}
+                      </div>
+                      {tracks.map((tr) => {
+                        const checked = activeTrack?.id === tr.id
+                        return (
+                          <button
+                            key={tr.id}
+                            role="menuitemradio"
+                            aria-checked={checked}
+                            onClick={() => { onPick(tr); setAudioMenu(false) }}
+                            className="flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-white/10"
+                            data-testid={`audio-track-option-${tr.lang || tr.id}`}
+                          >
+                            <span className="w-3.5 shrink-0 text-center text-xs text-white">
+                              {checked ? '✓' : ''}
+                            </span>
+                            <span className="flex-1 truncate">{tr.name}</span>
+                            {tr.isOriginal && (
+                              <span className="shrink-0 rounded bg-white/10 px-1 py-0.5 text-[10px] font-medium leading-none text-white/75">
+                                {t('Original')}
+                              </span>
+                            )}
+                            {tr.isAutoDubbed && !tr.isOriginal && (
+                              <span className="shrink-0 rounded bg-white/10 px-1 py-0.5 text-[10px] font-medium leading-none text-white/60">
+                                {t('Auto-dub')}
+                              </span>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
             {rightControls}
-            {/* What you're actually watching. Read-only: YouTube's working quality
-                setter isn't reachable from outside the iframe (see lib/quality),
-                so offering a click here would be offering something we can't do.
-                Hidden entirely until the player has settled on an answer — a label
-                that flickers "auto" then a number is worse than arriving late. */}
-            {resolution && (
+            {/* Direct-stream resolution picker (when playing an embed-disabled video via backend stream) */}
+            {videoRef && streamTracks && streamTracks.length > 0 && onSelectStreamTrack ? (
+              (() => {
+                const activeTrack = streamTracks.find((tr) => tr.id === activeStreamTrackId) ?? streamTracks[0]
+                const buttonText = resolution ?? activeTrack?.label ?? t('Auto')
+                return (
+                  <div
+                    ref={qualityRef}
+                    className="relative flex"
+                    onPointerEnter={(e) => { if (e.pointerType !== 'touch') { qualityHoverRef.current = true; setQualityMenu(true) } }}
+                    onPointerLeave={(e) => { if (e.pointerType !== 'touch') { qualityHoverRef.current = false; setQualityMenu(false) } }}
+                  >
+                    <button
+                      onClick={() => {
+                        if (qualityHoverRef.current) setQualityMenu(true)
+                        else setQualityMenu((v) => !v)
+                      }}
+                      className="flex h-10 shrink-0 items-center gap-1 rounded-full px-2.5 text-sm tabular-nums text-white/90 transition-colors hover:bg-white/10 hover:text-white"
+                      aria-haspopup="menu"
+                      aria-expanded={qualityMenu}
+                      aria-label={t('Video quality')}
+                      title={t('Video quality')}
+                      data-testid="quality-button"
+                    >
+                      <span>{buttonText}</span>
+                    </button>
+                    {qualityMenu && (
+                      <div
+                        role="menu"
+                        aria-label={t('Video quality')}
+                        data-testid="quality-menu"
+                        className="absolute bottom-full right-0 z-10 min-w-[160px] overflow-hidden rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10"
+                      >
+                        <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/50">
+                          {t('Quality')}
+                        </div>
+                        {streamTracks.map((tr) => {
+                          const checked = activeTrack?.id === tr.id
+                          const badge = tr.height >= 2160 ? '4K' : tr.height >= 1440 ? '2K' : tr.height >= 720 ? 'HD' : null
+                          return (
+                            <button
+                              key={tr.id}
+                              role="menuitemradio"
+                              aria-checked={checked}
+                              onClick={() => { onSelectStreamTrack(tr.id); setQualityMenu(false) }}
+                              className="flex w-full items-center gap-2 px-3 py-1.5 text-left tabular-nums transition-colors hover:bg-white/10"
+                              data-testid={`quality-option-${tr.id}`}
+                            >
+                              <span className="w-3.5 shrink-0 text-center text-xs text-white">
+                                {checked ? '✓' : ''}
+                              </span>
+                              <span className="flex-1">{tr.label}</span>
+                              {badge && (
+                                <span className="rounded bg-white/10 px-1 py-0.5 text-[10px] font-semibold leading-none text-white/75">
+                                  {badge}
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()
+            ) : !videoRef && remoteQuality.available ? (
+              (() => {
+                const liveRes = qualityLabel(remoteQuality.current) ?? heightLabel(remoteQuality.videoHeight) ?? resolution
+                const buttonText = liveRes ?? t('Auto')
+                const minLabel = remoteQuality.minQuality === 'auto' ? null : qualityLabel(remoteQuality.minQuality)
+                const hasMinFloor = remoteQuality.mode === 'auto' && remoteQuality.minQuality !== 'auto'
+                const levels = remoteQuality.levels.filter((q) => qualityLabel(q) !== null)
+                return (
+                  <div
+                    ref={qualityRef}
+                    className="relative flex"
+                    onPointerEnter={(e) => { if (e.pointerType !== 'touch') { qualityHoverRef.current = true; setQualityMenu(true) } }}
+                    onPointerLeave={(e) => { if (e.pointerType !== 'touch') { qualityHoverRef.current = false; setQualityMenu(false) } }}
+                  >
+                    <button
+                      onClick={() => {
+                        if (qualityHoverRef.current) setQualityMenu(true)
+                        else setQualityMenu((v) => !v)
+                      }}
+                      className="flex h-10 shrink-0 items-center gap-1 rounded-full px-2.5 text-sm tabular-nums text-white/90 transition-colors hover:bg-white/10 hover:text-white"
+                      aria-haspopup="menu"
+                      aria-expanded={qualityMenu}
+                      aria-label={t('Video quality')}
+                      title={hasMinFloor && minLabel
+                        ? t('Video quality (Auto, min {min})', { min: minLabel })
+                        : t('Video quality')}
+                      data-testid="quality-button"
+                    >
+                      <span>{buttonText}</span>
+                      {hasMinFloor && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-tint-3ea6ff"
+                          aria-hidden
+                        />
+                      )}
+                    </button>
+                    {qualityMenu && (
+                      <div
+                        role="menu"
+                        aria-label={t('Video quality')}
+                        data-testid="quality-menu"
+                        className="absolute bottom-full right-0 z-10 min-w-[196px] overflow-hidden rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10"
+                      >
+                        <div className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/50">
+                          {t('Quality')}
+                        </div>
+                        <button
+                          role="menuitemradio"
+                          aria-checked={remoteQuality.mode === 'auto'}
+                          onClick={() => remoteQuality.selectQuality('auto')}
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-white/10"
+                          data-testid="quality-option-auto"
+                        >
+                          <span className="w-3.5 shrink-0 text-center text-xs text-white">
+                            {remoteQuality.mode === 'auto' ? '✓' : ''}
+                          </span>
+                          <span className="flex-1">
+                            {remoteQuality.mode === 'auto' && liveRes
+                              ? t('Auto ({res})', { res: liveRes })
+                              : t('Auto')}
+                          </span>
+                        </button>
+                        {levels.map((q) => {
+                          const label = qualityLabel(q)
+                          if (!label) return null
+                          const badge = qualityBadge(q)
+                          const checked = remoteQuality.mode === 'fixed' && remoteQuality.lockedLevel === q
+                          return (
+                            <button
+                              key={q}
+                              role="menuitemradio"
+                              aria-checked={checked}
+                              onClick={() => remoteQuality.selectQuality(q)}
+                              className="flex w-full items-center gap-2 px-3 py-1.5 text-left tabular-nums transition-colors hover:bg-white/10"
+                              data-testid={`quality-option-${q}`}
+                            >
+                              <span className="w-3.5 shrink-0 text-center text-xs text-white">
+                                {checked ? '✓' : ''}
+                              </span>
+                              <span className="flex-1">{label}</span>
+                              {badge && (
+                                <span className="rounded bg-white/10 px-1 py-0.5 text-[10px] font-semibold leading-none text-white/75">
+                                  {badge}
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })}
+                        <div className="mt-1.5 border-t border-white/10 px-3 pt-2 pb-1">
+                          <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-white/50">
+                            <span>{t('Auto min')}</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {MIN_QUALITY_OPTIONS.map((opt) => {
+                              const active = remoteQuality.minQuality === opt
+                              const text = opt === 'auto' ? t('Off') : (qualityLabel(opt) ?? opt)
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => remoteQuality.selectMinQuality(opt)}
+                                  aria-pressed={active}
+                                  data-testid={`quality-min-${opt}`}
+                                  className={`flex-1 rounded px-1.5 py-1 text-xs tabular-nums transition-colors ${
+                                    active
+                                      ? 'bg-white/20 font-medium text-white'
+                                      : 'text-white/65 hover:bg-white/10 hover:text-white'
+                                  }`}
+                                >
+                                  {text}
+                                </button>
+                              )
+                            })}
+                          </div>
+                          {minLabel && (
+                            <p className="mt-1.5 text-[11px] leading-snug text-white/50">
+                              {t('Scales up to max, keeps ≥ {min}', { min: minLabel })}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })()
+            ) : resolution && (
               <span
                 className="select-none px-2 text-sm tabular-nums text-white/90"
                 title={videoRef ? t('Resolution of the file') : t('YouTube\'s current quality')}

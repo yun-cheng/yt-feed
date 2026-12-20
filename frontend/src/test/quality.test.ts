@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { qualityLabel, heightLabel } from '../lib/quality'
+import { describe, it, expect, beforeEach } from 'vitest'
+import { qualityLabel, qualityBadge, heightLabel, getMinQualityPref, setMinQualityPref } from '../lib/quality'
 
 describe('qualityLabel', () => {
   it('should translate the names that say nothing on their own', () => {
@@ -52,5 +52,29 @@ describe('heightLabel', () => {
     expect(heightLabel(0)).toBeNull()
     expect(heightLabel(null)).toBeNull()
     expect(heightLabel(undefined)).toBeNull()
+  })
+})
+
+describe('qualityBadge', () => {
+  it('labels 4K, 2K, and HD tiers and omits SD', () => {
+    expect(qualityBadge('hd2160')).toBe('4K')
+    expect(qualityBadge('highres')).toBe('4K')
+    expect(qualityBadge('hd1440')).toBe('2K')
+    expect(qualityBadge('hd1080')).toBe('HD')
+    expect(qualityBadge('hd720')).toBe('HD')
+    expect(qualityBadge('large')).toBeNull()
+    expect(qualityBadge('medium')).toBeNull()
+  })
+})
+
+describe('min quality preference', () => {
+  beforeEach(() => { localStorage.clear() })
+
+  it('defaults to auto and persists valid choices', () => {
+    expect(getMinQualityPref()).toBe('auto')
+    setMinQualityPref('hd1080')
+    expect(getMinQualityPref()).toBe('hd1080')
+    localStorage.setItem('yt_feed_min_quality', 'bogus')
+    expect(getMinQualityPref()).toBe('auto')
   })
 })

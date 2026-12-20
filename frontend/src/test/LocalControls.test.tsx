@@ -16,6 +16,8 @@ import { DEFAULT_SPEEDS, setSpeedDefaults } from '../lib/playbackSpeeds'
 import type { PlayerApi } from '../components/LocalControls'
 import type { StoryboardInfo } from '../lib/storyboard'
 import { setFocusMode } from '../hooks/focusMode'
+import { _resetMinQualityCache } from '../hooks/videoQuality'
+import { setAudioLangDefault, setAudioMemory, loadChannelAudioLang, resolvedAudioLang } from '../lib/audioLang'
 
 // Two sheets, 5x5 tiles each, over the fakePlayer's 600s — one frame per 12s.
 const SB: StoryboardInfo = {
@@ -774,7 +776,12 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
   it('gives up pinging rather than asking forever', () => {
     const { post } = renderWithFrame()
     act(() => { vi.advanceTimersByTime(30_000) })
-    expect(post.mock.calls.length).toBeLessThanOrEqual(10)
+    const boostCalls = post.mock.calls.filter(([m]) => (m as { __ytFeed?: string })?.__ytFeed === 'boost')
+    const qualityCalls = post.mock.calls.filter(([m]) => (m as { __ytFeed?: string })?.__ytFeed === 'quality')
+    const audioCalls = post.mock.calls.filter(([m]) => (m as { __ytFeed?: string })?.__ytFeed === 'audio')
+    expect(boostCalls.length).toBeLessThanOrEqual(10)
+    expect(qualityCalls.length).toBeLessThanOrEqual(10)
+    expect(audioCalls.length).toBeLessThanOrEqual(10)
   })
 })
 
@@ -1242,5 +1249,194 @@ describe('LocalControls — focus mode', () => {
     expect(localStorage.getItem('yt-feed-focus-mode-v1')).toBe('1')
     setFocusMode(false)
     expect(localStorage.getItem('yt-feed-focus-mode-v1')).toBe('0')
+  })
+})
+
+describe('LocalControls — interactive quality picker', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    _resetMinQualityCache()
+  })
+
+  function mountWithEmbedBridge() {
+    const host = document.createElement('div')
+    const iframe = document.createElement('iframe')
+    iframe.src = 'https://www.youtube.com/embed/abc12345678?enablejsapi=1'
+    const postMessage = vi.fn()
+    const fakeWin = { postMessage } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { value: fakeWin, configurable: true })
+    host.appendChild(iframe)
+    const embedHost = { current: host } as { current: HTMLElement | null }
+    const rendered = renderOverEmbed({ embedHost, embedKey: 'abc12345678' })
+    const emitState = (
+      overrides: Record<string, unknown> = {},
+      origin = 'https://www.youtube.com',
+      source: unknown = fakeWin,
+    ) => {
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin,
+          source: source as MessageEventSource,
+          data: {
+            __ytFeed: 'quality',
+            op: 'state',
+            ready: true,
+            levels: ['hd2160', 'hd1440', 'hd1080', 'hd720', 'large'],
+            current: 'hd1080',
+            videoHeight: 1080,
+            ...overrides,
+          },
+        }))
+      })
+    }
+    return { ...rendered, postMessage, emitState }
+  }
+
+  it('opens a quality selector when the embed quality bridge answers and sends fixed/auto commands', () => {
+    const { postMessage, emitState } = mountWithEmbedBridge()
+    emitState()
+
+    const btn = screen.getByTestId('quality-button')
+    expect(btn).toHaveTextContent('1080p')
+    fireEvent.click(btn)
+    expect(screen.getByTestId('quality-menu')).toBeInTheDocument()
+    expect(screen.getByTestId('quality-option-hd2160')).toHaveTextContent('2160p')
+
+    postMessage.mockClear()
+    fireEvent.click(screen.getByTestId('quality-option-hd2160'))
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ __ytFeed: 'quality', op: 'set', mode: 'fixed', level: 'hd2160' }),
+      'https://www.youtube.com',
+    )
+
+    postMessage.mockClear()
+    fireEvent.click(screen.getByTestId('quality-min-hd1080'))
+    expect(localStorage.getItem('yt_feed_min_quality')).toBe('hd1080')
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ __ytFeed: 'quality', op: 'set', mode: 'auto', min: 'hd1080' }),
+      'https://www.youtube.com',
+    )
+  })
+
+  it('ignores quality messages from untrusted origins or foreign windows', () => {
+    const { emitState } = mountWithEmbedBridge()
+    emitState({}, 'https://evil.example')
+    expect(screen.queryByTestId('quality-button')).toBeNull()
+    emitState({}, 'https://www.youtube.com', {} as Window)
+    expect(screen.queryByTestId('quality-button')).toBeNull()
+  })
+
+  it('shows direct-stream resolution tracks and syncs paired video+audio controls', () => {
+    const videoRef = createRef<HTMLVideoElement>() as { current: HTMLVideoElement | null }
+    const audioRef = createRef<HTMLAudioElement>() as { current: HTMLAudioElement | null }
+    const v = withDuration(videoEl(), 300)
+    const a = document.createElement('audio')
+    Object.defineProperty(a, 'play', { value: vi.fn().mockResolvedValue(undefined), configurable: true })
+    Object.defineProperty(a, 'pause', { value: vi.fn(), configurable: true })
+    videoRef.current = v
+    audioRef.current = a
+
+    const onSelect = vi.fn()
+    render(
+      <LocalControls
+        videoRef={videoRef}
+        audioRef={audioRef}
+        hovering
+        onFullscreen={vi.fn()}
+        streamTracks={[
+          { id: '401', height: 2160, label: '2160p' },
+          { id: '137', height: 1080, label: '1080p' },
+        ]}
+        activeStreamTrackId="137"
+        onSelectStreamTrack={onSelect}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('quality-button'))
+    expect(screen.getByTestId('quality-option-401')).toHaveTextContent('2160p')
+    fireEvent.click(screen.getByTestId('quality-option-401'))
+    expect(onSelect).toHaveBeenCalledWith('401')
+
+    const api = localPlayer(v, a)
+    api.seekTo(42, true)
+    expect(v.currentTime).toBe(42)
+    expect(a.currentTime).toBe(42)
+    api.setPlaybackRate?.(1.5)
+    expect(v.playbackRate).toBe(1.5)
+    expect(a.playbackRate).toBe(1.5)
+    api.setVolume(40)
+    expect(a.volume).toBeCloseTo(0.4)
+  })
+
+  it('shows audio track selector on multi-audio videos, follows audio_lang default, and remembers per channel', () => {
+    localStorage.clear()
+    setAudioLangDefault({ audio_lang: 'ja' })
+    setAudioMemory('channel')
+
+    const host = document.createElement('div')
+    const iframe = document.createElement('iframe')
+    iframe.src = 'https://www.youtube.com/embed/0e3GPea1Tyg?enablejsapi=1'
+    const postMessage = vi.fn()
+    const fakeWin = { postMessage } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { value: fakeWin, configurable: true })
+    host.appendChild(iframe)
+    const embedHost = { current: host } as { current: HTMLElement | null }
+
+    renderOverEmbed({ embedHost, embedKey: '0e3GPea1Tyg', channelId: 'UCtest123' })
+
+    // Single-track video keeps the bar clean (button hidden)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://www.youtube.com',
+        source: fakeWin,
+        data: {
+          __ytFeed: 'audio',
+          op: 'state',
+          ready: true,
+          tracks: [{ id: 't-en', lang: 'en-US', name: 'English (US) original', isDefault: true, isOriginal: true, isAutoDubbed: false }],
+          currentId: 't-en',
+        },
+      }))
+    })
+    expect(screen.queryByTestId('audio-track-button')).toBeNull()
+    // Auto-applied configured audio_lang ('ja')
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ __ytFeed: 'audio', op: 'set', lang: 'ja' }),
+      'https://www.youtube.com',
+    )
+
+    // Multi-track video reveals the audio track menu
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://www.youtube.com',
+        source: fakeWin,
+        data: {
+          __ytFeed: 'audio',
+          op: 'state',
+          ready: true,
+          tracks: [
+            { id: 't-en', lang: 'en-US', name: 'English (US) original', isDefault: true, isOriginal: true, isAutoDubbed: false },
+            { id: 't-zh', lang: 'zh-Hant', name: 'Chinese (Traditional)', isDefault: false, isOriginal: false, isAutoDubbed: false },
+          ],
+          currentId: 't-en',
+        },
+      }))
+    })
+
+    const btn = screen.getByTestId('audio-track-button')
+    expect(btn).toHaveTextContent('EN')
+    fireEvent.click(btn)
+    postMessage.mockClear()
+    fireEvent.click(screen.getByTestId('audio-track-option-zh-Hant'))
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ __ytFeed: 'audio', op: 'set', trackId: 't-zh' }),
+      'https://www.youtube.com',
+    )
+    expect(loadChannelAudioLang('UCtest123')).toBe('zh')
+    expect(resolvedAudioLang('UCtest123')).toBe('zh')
+
+    // Cleanup module settings
+    setAudioLangDefault(undefined)
+    setAudioMemory('default')
   })
 })
