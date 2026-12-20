@@ -105,9 +105,46 @@ test('an email not on the list is turned away', async () => {
 })
 
 test('Google has to vouch for the email, for this client', async () => {
-  assert.equal((await signIn('friend@example.com', { email_verified: false })).done.status, 202)
-  assert.equal((await signIn('friend@example.com', { aud: 'someone-elses-client' })).done.status, 202)
-  assert.equal((await signIn('friend@example.com', { iss: 'https://evil.example' })).done.status, 202)
+  for (const bad of [
+    { email_verified: false },
+    { aud: 'someone-elses-client' },
+    { iss: 'https://evil.example' },
+  ]) {
+    const res = await signIn('friend@example.com', bad)
+    assert.equal(res.page.status, 400)
+    // Polling client gets an immediate refusal instead of waiting until timeout.
+    assert.equal(res.done.status, 403)
+  }
+})
+
+test('OAuth state is single-use and concurrent finish calls mint only one key', async () => {
+  // 1. Replaying a succeeded callback cannot overwrite the login.
+  const begun = await call('', 'POST', '/v1/auth/google/begin', { challenge })
+  const state = new URL(begun.body.url).searchParams.get('state')
+  googleSays = claims('friend@example.com')
+  assert.equal((await call('', 'GET', `/v1/auth/google/callback?code=c0de&state=${state}`)).status, 200)
+  googleSays = claims('stranger@example.com')
+  const replay = await call('', 'GET', `/v1/auth/google/callback?code=c0de&state=${state}`)
+  assert.equal(replay.status, 400)
+  assert.match(replay.body, /expired/)
+
+  // 2. Concurrent finish calls: exactly one succeeds and inserts one key.
+  const keysBefore = env.DB.db.prepare('SELECT COUNT(*) AS n FROM keys WHERE account = ?').get(friend.id).n
+  const [r1, r2] = await Promise.all([
+    call('', 'POST', '/v1/auth/google/finish', { login: begun.body.login, verifier }),
+    call('', 'POST', '/v1/auth/google/finish', { login: begun.body.login, verifier }),
+  ])
+  assert.deepEqual([r1.status, r2.status].sort((a, b) => a - b), [200, 404])
+  const keysAfter = env.DB.db.prepare('SELECT COUNT(*) AS n FROM keys WHERE account = ?').get(friend.id).n
+  assert.equal(keysAfter, keysBefore + 1)
+
+  // 3. Replaying a cancelled/refused state cannot un-refuse it.
+  const cancelled = await call('', 'POST', '/v1/auth/google/begin', { challenge })
+  const cState = new URL(cancelled.body.url).searchParams.get('state')
+  assert.equal((await call('', 'GET', `/v1/auth/google/callback?error=access_denied&state=${cState}`)).status, 400)
+  googleSays = claims('friend@example.com')
+  assert.equal((await call('', 'GET', `/v1/auth/google/callback?code=c0de&state=${cState}`)).status, 400)
+  assert.equal((await call('', 'POST', '/v1/auth/google/finish', { login: cancelled.body.login, verifier })).status, 403)
 })
 
 test('someone with only the sign-in link, not the secret, collects nothing', async () => {

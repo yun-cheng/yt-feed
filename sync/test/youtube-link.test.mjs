@@ -94,3 +94,35 @@ test('signing in to the server still works beside it', async () => {
   assert.equal(page.status, 400)
   assert.match(page.body, /expired/)
 })
+
+test('YouTube callback state is single-use and concurrent finish delivers token once', async () => {
+  const begun = await call(me, 'POST', '/v1/youtube/link')
+  const state = new URL(begun.body.url).searchParams.get('state')
+  googleSays = { access_token: 'ya29.first', expires_in: 3599, scope: SCOPE }
+  assert.equal((await call('', 'GET', `/v1/auth/google/callback?code=c0de&state=${state}`)).status, 200)
+
+  // Replay with a different token must be rejected and preserve the first token.
+  googleSays = { access_token: 'ya29.second', expires_in: 3599, scope: SCOPE }
+  const replay = await call('', 'GET', `/v1/auth/google/callback?code=c0de&state=${state}`)
+  assert.equal(replay.status, 400)
+
+  // Concurrent finish calls: exactly one gets the token, the other gets 404.
+  const [a, b] = await Promise.all([
+    call(me, 'GET', `/v1/youtube/link/${begun.body.link}`),
+    call(me, 'GET', `/v1/youtube/link/${begun.body.link}`),
+  ])
+  const ok = [a, b].filter((r) => r.status === 200)
+  const miss = [a, b].filter((r) => r.status === 404)
+  assert.equal(ok.length, 1)
+  assert.equal(miss.length, 1)
+  assert.equal(ok[0].body.token, 'ya29.first')
+
+  // Replaying a refused state cannot overwrite it with a token.
+  const cancelled = await call(me, 'POST', '/v1/youtube/link')
+  const cState = new URL(cancelled.body.url).searchParams.get('state')
+  assert.equal((await call('', 'GET', `/v1/auth/google/callback?error=access_denied&state=${cState}`)).status, 400)
+  googleSays = { access_token: 'ya29.hijack', expires_in: 3599, scope: SCOPE }
+  assert.equal((await call('', 'GET', `/v1/auth/google/callback?code=c0de&state=${cState}`)).status, 400)
+  const fin = await call(me, 'GET', `/v1/youtube/link/${cancelled.body.link}`)
+  assert.deepEqual([fin.status, fin.body.error], [403, 'cancelled'])
+})

@@ -142,3 +142,196 @@ test('with your own provider key on OpenRouter, the provider\'s price is what co
   assert.equal(usageCost({ cost: 0.002, is_byok: false, cost_details: { upstream_inference_cost: 0.002 } }), 0.002)
   assert.equal(usageCost(undefined), 0)
 })
+
+test('AI proxy strips disallowed fields, clamps max_tokens, and forces usage tracking', async () => {
+  const acct = (await call(ADMIN, 'POST', '/v1/admin/accounts', { name: 'Allowlist' })).body
+  await call(ADMIN, 'PATCH', `/v1/admin/accounts/${acct.id}`, { ai_allowed: true, ai_cap_usd: 5 })
+
+  const beforeCount = upstream.length
+  const res = await ask(acct.key, {
+    temperature: 0.3,
+    top_p: 0.9,
+    max_tokens: 999999,
+    response_format: { type: 'json_object' },
+    stop: ['END'],
+    seed: 7,
+    presence_penalty: 0.1,
+    frequency_penalty: 0.2,
+    usage: { include: false },
+    // Disallowed OpenRouter bypass / multiplier fields:
+    models: ['anthropic/claude-opus-4'],
+    route: 'fallback',
+    provider: { only: ['Anthropic'] },
+    plugins: [{ id: 'web' }],
+    n: 10,
+    transforms: ['middle-out'],
+    extra_sneaky: true,
+  })
+  assert.equal(res.status, 200)
+  assert.equal(upstream.length, beforeCount + 1)
+  const sent = upstream.at(-1).body
+  assert.deepEqual(sent, {
+    model: 'google/gemini-3.1-flash-lite',
+    messages: [{ role: 'user', content: 'hi' }],
+    usage: { include: true },
+    max_tokens: 16384,
+    temperature: 0.3,
+    top_p: 0.9,
+    response_format: { type: 'json_object' },
+    stop: ['END'],
+    seed: 7,
+    presence_penalty: 0.1,
+    frequency_penalty: 0.2,
+  })
+
+  // Lower-bound and fractional clamping, plus ignoring non-numeric max_tokens.
+  await ask(acct.key, { max_tokens: 0 })
+  assert.equal(upstream.at(-1).body.max_tokens, 1)
+  await ask(acct.key, { max_tokens: -50 })
+  assert.equal(upstream.at(-1).body.max_tokens, 1)
+  await ask(acct.key, { max_tokens: 120.9 })
+  assert.equal(upstream.at(-1).body.max_tokens, 120)
+  await ask(acct.key, { max_tokens: '500' })
+  assert.equal(upstream.at(-1).body.max_tokens, undefined)
+
+  // Non-object body or missing messages are rejected before hitting OpenRouter.
+  const countBeforeBad = upstream.length
+  assert.equal((await call(acct.key, 'POST', '/v1/ai/chat/completions', [])).status, 400)
+  assert.equal((await call(acct.key, 'POST', '/v1/ai/chat/completions', { model: 'google/gemini-3.1-flash-lite' })).status, 400)
+  assert.equal(upstream.length, countBeforeBad)
+})
+
+test('stream costWatcher parses trailing usage line without final newline and charges on early cancel', async () => {
+  const acct = (await call(ADMIN, 'POST', '/v1/admin/accounts', { name: 'Streams' })).body
+  await call(ADMIN, 'PATCH', `/v1/admin/accounts/${acct.id}`, { ai_allowed: true, ai_cap_usd: 5 })
+  const origFetch = globalThis.fetch
+
+  try {
+    // 1. Trailing data line with NO final newline.
+    globalThis.fetch = async () => {
+      const sse = 'data: {"choices":[{"delta":{"content":"Hi"}}]}\n' +
+        'data: {"choices":[],"usage":{"total_tokens":12,"cost":0.007}}'
+      const bytes = new TextEncoder().encode(sse)
+      return new Response(new ReadableStream({
+        start(c) { c.enqueue(bytes); c.close() },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    const r1 = await ask(acct.key, { stream: true })
+    assert.equal(r1.status, 200)
+    const me1 = (await call(acct.key, 'GET', '/v1/me')).body.ai
+    assert.equal(Math.round(me1.spent_usd * 1000), 7)
+    assert.equal(me1.requests, 1)
+
+    // 2. Client cancels stream early before usage chunk arrives -> waitUntil resolves and bills conservative fallback > 0.
+    let upstreamCancelled = false
+    globalThis.fetch = async () => {
+      let sentFirst = false
+      return new Response(new ReadableStream({
+        pull(c) {
+          if (!sentFirst) {
+            sentFirst = true
+            c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial output"}}]}\n\n'))
+          }
+        },
+        cancel() { upstreamCancelled = true },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    const resEarly = await worker.fetch(new Request('http://sync/v1/ai/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${acct.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'google/gemini-3.1-flash-lite', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+    }), env, ctx)
+    assert.equal(resEarly.status, 200)
+    const reader = resEarly.body.getReader()
+    const first = await reader.read()
+    assert.equal(first.done, false)
+    await reader.cancel('client aborted')
+    await settle()
+    assert.equal(upstreamCancelled, true)
+    const me2 = (await call(acct.key, 'GET', '/v1/me')).body.ai
+    assert.equal(me2.requests, 2)
+    assert.ok(me2.spent_usd > me1.spent_usd, `expected fallback charge > 0, got ${me2.spent_usd - me1.spent_usd}`)
+
+    // 3. Client cancels AFTER usage chunk was already seen -> records exact observed usage once.
+    const spentBefore3 = me2.spent_usd
+    globalThis.fetch = async () => {
+      let sent = false
+      return new Response(new ReadableStream({
+        pull(c) {
+          if (!sent) {
+            sent = true
+            c.enqueue(new TextEncoder().encode('data: {"choices":[],"usage":{"cost":0.005}}\n\n'))
+          }
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    const resObserved = await worker.fetch(new Request('http://sync/v1/ai/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${acct.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'google/gemini-3.1-flash-lite', messages: [{ role: 'user', content: 'hi' }], stream: true }),
+    }), env, ctx)
+    const r3 = resObserved.body.getReader()
+    await r3.read()
+    await r3.cancel('done early')
+    await settle()
+    const me3 = (await call(acct.key, 'GET', '/v1/me')).body.ai
+    assert.equal(me3.requests, 3)
+    assert.equal(Math.round((me3.spent_usd - spentBefore3) * 1000), 5)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('AI proxy enforces per-account concurrency limit and releases slots on completion', async () => {
+  const acctA = (await call(ADMIN, 'POST', '/v1/admin/accounts', { name: 'BurstA' })).body
+  const acctB = (await call(ADMIN, 'POST', '/v1/admin/accounts', { name: 'BurstB' })).body
+  await call(ADMIN, 'PATCH', `/v1/admin/accounts/${acctA.id}`, { ai_allowed: true, ai_cap_usd: 5 })
+  await call(ADMIN, 'PATCH', `/v1/admin/accounts/${acctB.id}`, { ai_allowed: true, ai_cap_usd: 5 })
+
+  const origFetch = globalThis.fetch
+  const gates = []
+  try {
+    globalThis.fetch = async (url, init) => {
+      const b = JSON.parse(init.body)
+      if (b.messages?.[0]?.content === 'hold') {
+        await new Promise((resolve) => gates.push(resolve))
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], usage: { cost: 0.001 } }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    const fire = (key, content) => worker.fetch(new Request('http://sync/v1/ai/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'google/gemini-3.1-flash-lite', messages: [{ role: 'user', content }] }),
+    }), env, ctx)
+
+    // Launch 3 concurrent requests for acctA (fills concurrency cap of 3).
+    const inflight = [fire(acctA.key, 'hold'), fire(acctA.key, 'hold'), fire(acctA.key, 'hold')]
+    // Wait a tick for all 3 to reach fetch().
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(gates.length, 3)
+
+    // 4th concurrent request for acctA gets 429 immediately.
+    const fourth = await fire(acctA.key, 'quick')
+    assert.equal(fourth.status, 429)
+
+    // Another account (acctB) is unaffected and still succeeds.
+    const otherAcct = await fire(acctB.key, 'quick')
+    assert.equal(otherAcct.status, 200)
+
+    // Release the 3 held requests and verify acctA can make requests again.
+    for (const release of gates.splice(0)) release()
+    const results = await Promise.all(inflight)
+    assert.deepEqual(results.map((r) => r.status), [200, 200, 200])
+    await settle()
+
+    const after = await fire(acctA.key, 'quick')
+    assert.equal(after.status, 200)
+    await settle()
+  } finally {
+    for (const release of gates.splice(0)) release()
+    globalThis.fetch = origFetch
+  }
+})

@@ -109,3 +109,34 @@ test('bad pushes are refused whole', async () => {
   }
   assert.ok((await pull(alice)).body.changes.every((c) => c.tbl === 'watch_history'))
 })
+
+test('row size uses UTF-8 byte length and push enforces total aggregate payload cap', async () => {
+  // 350,000 3-byte CJK chars -> UTF-16 length ~350k (< 1MB), but UTF-8 byte length ~1.05MB (> 1MB).
+  const overUtf8 = await push(alice, [row('["utf8-big"]', { s: '中'.repeat(350_000) }, 10000)])
+  assert.equal(overUtf8.status, 400)
+  assert.match(overUtf8.body.error, /row too large/)
+
+  // 5 rows of 900,000 ASCII bytes each (each <= 1MB, aggregate ~4.5MB > 4MB MAX_PUSH_BYTES).
+  const bigBatch = Array.from({ length: 5 }, (_, i) => row(`["agg-${i}"]`, { s: 'a'.repeat(900_000) }, 10000))
+  const overTotal = await push(alice, bigBatch)
+  assert.equal(overTotal.status, 413)
+  assert.ok((await pull(alice)).body.changes.every((c) => !c.key.startsWith('["agg-')))
+})
+
+test('push reports rejected rows when older or equal timestamps lose conflict', async () => {
+  await push(alice, [row('["conflict-1"]', { position_seconds: 100 }, 20000)])
+  const mixed = await push(alice, [
+    row('["conflict-1"]', { position_seconds: 50 }, 15000),  // older -> rejected
+    row('["conflict-2"]', { position_seconds: 10 }, 20000),  // new -> accepted
+  ])
+  assert.equal(mixed.status, 200)
+  assert.equal(mixed.body.accepted, 1)
+  assert.deepEqual(mixed.body.rejected, [{ tbl: 'watch_history', key: '["conflict-1"]' }])
+  assert.equal(typeof mixed.body.cursor, 'number')
+
+  // Equal timestamp is also rejected.
+  const tied = await push(alice, [row('["conflict-2"]', { position_seconds: 11 }, 20000)])
+  assert.equal(tied.status, 200)
+  assert.equal(tied.body.accepted, 0)
+  assert.deepEqual(tied.body.rejected, [{ tbl: 'watch_history', key: '["conflict-2"]' }])
+})

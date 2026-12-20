@@ -96,3 +96,101 @@ test('nobody without a key of this server reads or writes packs', async () => {
   assert.equal((await call('not_a_key_of_this_server_000000', 'GET', `/v1/packs/${CH}`)).status, 401)
   assert.equal((await put('not_a_key_of_this_server_000000', pack(9000), 9000)).status, 401)
 })
+
+test('trailing slash and malformed part paths are rejected with 404', async () => {
+  for (const bad of ['', '-1', '0.5', '1e1', '0x1', ' 0 ', '0/extra']) {
+    assert.equal((await call(me, 'GET', `/v1/packs/${CH}/${bad}`)).status, 404, `part=${JSON.stringify(bad)}`)
+  }
+  assert.equal((await call(me, 'PUT', `/v1/packs/${CH}/`, pack(5000), { 'x-videos': '5000' })).status, 404)
+})
+
+test('PUT rejects bad X-Videos and oversized Content-Length before reading body, and caps streaming bodies', async () => {
+  const CH2 = 'UCzyxwvutsrqponmlkjihgfe'
+
+  // 1. Invalid X-Videos must fail 400 without reading the body stream.
+  let readBadVideos = false
+  const unreadStream1 = new ReadableStream({
+    pull(c) { readBadVideos = true; c.enqueue(new Uint8Array([0x1f, 0x8b])); c.close() },
+  }, { highWaterMark: 0 })
+  const req1 = new Request(`http://sync/v1/packs/${CH2}`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${me}`, 'x-videos': 'not-a-number' },
+    body: unreadStream1,
+    duplex: 'half',
+  })
+  const r1 = await worker.fetch(req1, env, ctx)
+  assert.equal(r1.status, 400)
+  assert.equal(req1.bodyUsed, false)
+  assert.equal(readBadVideos, false)
+
+  // 2. Oversized Content-Length must fail 413 without reading the body stream.
+  let readOversized = false
+  const unreadStream2 = new ReadableStream({
+    pull(c) { readOversized = true; c.enqueue(new Uint8Array(1024)); c.close() },
+  }, { highWaterMark: 0 })
+  const req2 = new Request(`http://sync/v1/packs/${CH2}`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${me}`, 'x-videos': '10', 'content-length': String(16_000_001) },
+    body: unreadStream2,
+    duplex: 'half',
+  })
+  const r2 = await worker.fetch(req2, env, ctx)
+  assert.equal(r2.status, 413)
+  assert.equal(req2.bodyUsed, false)
+  assert.equal(readOversized, false)
+
+  // 3. Streaming body with no Content-Length exceeding MAX_PACK aborts early with 413.
+  let chunksProduced = 0
+  let cancelled = false
+  const chunk = new Uint8Array(1_000_000)
+  chunk[0] = 0x1f; chunk[1] = 0x8b
+  const bigStream = new ReadableStream({
+    pull(c) {
+      if (chunksProduced >= 30) { c.close(); return }
+      chunksProduced += 1
+      c.enqueue(chunk)
+    },
+    cancel() { cancelled = true },
+  })
+  const r3 = await worker.fetch(new Request(`http://sync/v1/packs/${CH2}`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${me}`, 'x-videos': '10' },
+    body: bigStream,
+    duplex: 'half',
+  }), env, ctx)
+  assert.equal(r3.status, 413)
+  assert.equal(cancelled, true)
+  assert.ok(chunksProduced <= 18, `expected early abort near 16MB, produced ${chunksProduced}MB`)
+})
+
+test('packs return ETag, enforce If-Match against torn reads, and reject mismatched part counts', async () => {
+  const CH3 = 'UC1234567890123456789012'
+  const v1 = Buffer.alloc(1_500_000, 1); v1[0] = 0x1f; v1[1] = 0x8b
+  const put1 = await call(me, 'PUT', `/v1/packs/${CH3}`, v1, { 'x-videos': '100' })
+  assert.equal(put1.status, 200)
+  const metaRes = await call(friend, 'GET', `/v1/packs/${CH3}`)
+  assert.equal(metaRes.status, 200)
+  const meta = await metaRes.json()
+  const etag1 = metaRes.headers.get('etag')
+  assert.equal(etag1, `"v-${meta.updated_at}"`)
+
+  // Part GET carries matching ETag and accepts matching If-Match.
+  const p0 = await call(friend, 'GET', `/v1/packs/${CH3}/0`, undefined, { 'if-match': etag1 })
+  assert.equal(p0.status, 200)
+  assert.equal(p0.headers.get('etag'), etag1)
+
+  // Replace pack -> ETag changes, so stale If-Match on part 1 gets 412 Precondition Failed.
+  const v2 = Buffer.alloc(1_600_000, 2); v2[0] = 0x1f; v2[1] = 0x8b
+  const put2 = await call(me, 'PUT', `/v1/packs/${CH3}`, v2, { 'x-videos': '200' })
+  assert.equal(put2.status, 200)
+  const etag2 = put2.headers.get('etag')
+  assert.notEqual(etag2, etag1)
+  const stalePart = await call(friend, 'GET', `/v1/packs/${CH3}/1`, undefined, { 'if-match': etag1 })
+  assert.equal(stalePart.status, 412)
+  assert.equal(stalePart.headers.get('etag'), etag2)
+
+  // Corrupted/mismatched pack_parts count is rejected with 409 on both metadata and part GETs.
+  env.DB.db.prepare('DELETE FROM pack_parts WHERE channel_id = ? AND part = 1').run(CH3)
+  assert.equal((await call(friend, 'GET', `/v1/packs/${CH3}`)).status, 409)
+  assert.equal((await call(friend, 'GET', `/v1/packs/${CH3}/0`)).status, 409)
+})

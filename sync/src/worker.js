@@ -69,15 +69,17 @@ const MAX_PULL = 500
 // A row is a watch position or a playlist entry; the largest is a translated
 // caption track. Far above that, and well under D1's own 2MB.
 const MAX_ROW_BYTES = 1_000_000
+const MAX_PUSH_BYTES = 4_000_000
 const NAME = /^[a-z_]{1,40}$/
+const encoder = new TextEncoder()
 
 export async function sha256(text) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text))
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status, headers: { 'content-type': 'application/json' },
+const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
+  status, headers: { 'content-type': 'application/json', ...headers },
 })
 
 function bearer(request) {
@@ -137,31 +139,95 @@ export function usageCost(usage) {
   return cost + upstream
 }
 
+const FALLBACK_COST_PER_BYTE = 1e-6
+const FALLBACK_MIN_COST = 0.0001
+
 /** The cost OpenRouter reported in a stream's final usage chunk, read on the
- *  way past while the stream itself goes to the app unchanged. */
-function costWatcher(onDone) {
+ *  way past while the stream itself goes to the app unchanged. Parses any
+ *  trailing line at EOF without a final newline, and guarantees onDone runs at
+ *  most once — including on early client cancel or upstream error, using a
+ *  conservative fallback if usage was never observed. */
+function costWatcher(upstreamBody, onDone) {
   let tail = ''
-  let cost = 0
+  let cost = null
+  let bytesSeen = 0
+  let settled = false
   const decoder = new TextDecoder()
-  return new TransformStream({
-    transform(chunk, controller) {
-      controller.enqueue(chunk)
-      tail += decoder.decode(chunk, { stream: true })
-      const lines = tail.split('\n')
-      tail = lines.pop()
-      for (const line of lines) {
-        if (!line.startsWith('data:') || !line.includes('"usage"')) continue
-        try {
-          const usage = JSON.parse(line.slice(5)).usage
-          if (usage) cost = usageCost(usage)
-        } catch { /* not ours */ }
+  const reader = upstreamBody.getReader()
+
+  const parseLine = (line) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:') || !trimmed.includes('"usage"')) return
+    try {
+      const usage = JSON.parse(trimmed.slice(5)).usage
+      if (usage) cost = usageCost(usage)
+    } catch { /* not ours */ }
+  }
+
+  const processText = (text, flush = false) => {
+    tail += text
+    const lines = tail.split('\n')
+    tail = flush ? '' : lines.pop()
+    for (const line of lines) parseLine(line)
+  }
+
+  const finish = (aborted) => {
+    if (settled) return
+    settled = true
+    const finalCost = cost !== null
+      ? cost
+      : (aborted ? Math.max(FALLBACK_MIN_COST, bytesSeen * FALLBACK_COST_PER_BYTE) : 0)
+    onDone(finalCost)
+  }
+
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          processText(decoder.decode(), true)
+          finish(false)
+          controller.close()
+          return
+        }
+        bytesSeen += value.byteLength
+        processText(decoder.decode(value, { stream: true }), false)
+        controller.enqueue(value)
+      } catch (err) {
+        try { processText(decoder.decode(), true) } catch { /* ignore */ }
+        finish(true)
+        controller.error(err)
       }
     },
-    flush() { onDone(cost) },
+    async cancel(reason) {
+      try { processText(decoder.decode(), true) } catch { /* ignore */ }
+      finish(true)
+      try { await reader.cancel(reason) } catch { /* ignore */ }
+    },
   })
 }
 
 const OPENROUTER = 'https://openrouter.ai/api/v1/chat/completions'
+const MAX_AI_TOKENS = 16384
+const MAX_AI_CONCURRENCY = 3
+const AI_EXTRA_FIELDS = ['temperature', 'top_p', 'response_format', 'stop', 'seed', 'presence_penalty', 'frequency_penalty']
+const aiInFlight = new Map()
+
+function buildAiPayload(body) {
+  const payload = {
+    model: body.model,
+    messages: body.messages,
+    usage: { include: true },
+  }
+  if (body.stream !== undefined) payload.stream = Boolean(body.stream)
+  if (typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens)) {
+    payload.max_tokens = Math.min(Math.max(1, Math.floor(body.max_tokens)), MAX_AI_TOKENS)
+  }
+  for (const field of AI_EXTRA_FIELDS) {
+    if (body[field] !== undefined) payload[field] = body[field]
+  }
+  return payload
+}
 
 async function ai(request, env, ctx, acct) {
   const standing = await aiStanding(env.DB, acct.id, env)
@@ -172,30 +238,62 @@ async function ai(request, env, ctx, acct) {
   }
   let body
   try { body = await request.json() } catch { return json({ error: 'body is not JSON' }, 400) }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return json({ error: 'body must be a JSON object' }, 400)
+  }
   const models = String(env.AI_MODELS || '').split(',').map((m) => m.trim()).filter(Boolean)
-  if (!models.includes(body?.model)) return json({ error: `model ${body?.model} isn't shared` }, 403)
-  // Always ask for usage, which is where OpenRouter says what the call cost.
-  body.usage = { include: true }
-  const upstream = await fetch(OPENROUTER, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!upstream.ok) {
-    ctx.waitUntil(recordCost(env.DB, acct.id, 0))
-    return new Response(upstream.body, { status: upstream.status, headers: upstream.headers })
+  if (!models.includes(body.model)) return json({ error: `model ${body.model} isn't shared` }, 403)
+  if (!Array.isArray(body.messages)) return json({ error: 'messages must be a list' }, 400)
+
+  const active = aiInFlight.get(acct.id) || 0
+  if (active >= MAX_AI_CONCURRENCY) {
+    return json({ error: 'too many concurrent AI requests' }, 429)
   }
-  if (body.stream) {
-    // Registered now, while the request is live: a waitUntil made from the
-    // stream's end comes after Cloudflare has closed the request, and is dropped.
-    let finished
-    ctx.waitUntil(new Promise((resolve) => { finished = resolve }).then((cost) => recordCost(env.DB, acct.id, cost)))
-    const watched = upstream.body.pipeThrough(costWatcher((cost) => finished(cost)))
-    return new Response(watched, { status: 200, headers: upstream.headers })
+  aiInFlight.set(acct.id, active + 1)
+  let released = false
+  let handedOff = false
+  const release = () => {
+    if (released) return
+    released = true
+    const left = (aiInFlight.get(acct.id) || 1) - 1
+    if (left <= 0) aiInFlight.delete(acct.id)
+    else aiInFlight.set(acct.id, left)
   }
-  const data = await upstream.json()
-  ctx.waitUntil(recordCost(env.DB, acct.id, usageCost(data?.usage)))
-  return json(data)
+
+  try {
+    // Reconstruct from an explicit allowlist and always request usage.
+    const payload = buildAiPayload(body)
+    const upstream = await fetch(OPENROUTER, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (!upstream.ok) {
+      await recordCost(env.DB, acct.id, 0)
+      return new Response(upstream.body, { status: upstream.status, headers: upstream.headers })
+    }
+    if (payload.stream) {
+      // Registered now, while the request is live: a waitUntil made from the
+      // stream's end comes after Cloudflare has closed the request, and is dropped.
+      let finished
+      const donePromise = new Promise((resolve) => { finished = resolve })
+        .then((cost) => recordCost(env.DB, acct.id, cost))
+        .finally(release)
+      ctx.waitUntil(donePromise)
+      handedOff = true
+      if (!upstream.body) {
+        finished(0)
+        return new Response(null, { status: 200, headers: upstream.headers })
+      }
+      const watched = costWatcher(upstream.body, (cost) => finished(cost))
+      return new Response(watched, { status: 200, headers: upstream.headers })
+    }
+    const data = await upstream.json()
+    await recordCost(env.DB, acct.id, usageCost(data?.usage))
+    return json(data)
+  } finally {
+    if (!handedOff) release()
+  }
 }
 
 const YT_VIDEOS = 'https://www.googleapis.com/youtube/v3/videos'
@@ -233,39 +331,117 @@ const MAX_PACK = 16_000_000
 const MIN_BYTES_PER_VIDEO = 8
 const PACK_STALE_MS = 30 * 24 * 3600 * 1000
 
+const PACK_PART_RE = /^\d+$/
+
+async function readBodyCapped(request, maxBytes) {
+  if (!request.body) return new Uint8Array(0)
+  const reader = request.body.getReader()
+  const chunks = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel('payload too large').catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+function matchesIfMatch(header, etag) {
+  if (header === null) return true
+  const trimmed = header.trim()
+  if (trimmed === '*') return true
+  return trimmed.split(',').some((tag) => tag.trim() === etag)
+}
+
 async function packs(request, env, url, acct) {
-  const [, , , channel, part] = url.pathname.split('/')
-  if (!CHANNEL_ID.test(channel || '')) return json({ error: 'not a channel id' }, 400)
+  const segments = url.pathname.split('/')
+  if (segments.length > 5) return json({ error: 'not found' }, 404)
+  const channel = segments[3] || ''
+  const part = segments[4]
+  if (!CHANNEL_ID.test(channel)) return json({ error: 'not a channel id' }, 400)
   const db = env.DB
-  const meta = await db.prepare('SELECT videos, parts, bytes, updated_at FROM packs WHERE channel_id = ?')
-    .bind(channel).first()
 
   if (request.method === 'GET' && part === undefined) {
-    return meta ? json(meta) : json({ error: 'no pack for this channel' }, 404)
+    const meta = await db.prepare(`
+      SELECT p.videos, p.parts, p.bytes, p.updated_at,
+        (SELECT COUNT(*) FROM pack_parts pp WHERE pp.channel_id = p.channel_id) AS actual_parts
+      FROM packs p WHERE p.channel_id = ?`).bind(channel).first()
+    if (!meta) return json({ error: 'no pack for this channel' }, 404)
+    if (meta.actual_parts !== meta.parts) return json({ error: 'pack incomplete' }, 409)
+    const etag = `"v-${meta.updated_at}"`
+    return json(
+      { videos: meta.videos, parts: meta.parts, bytes: meta.bytes, updated_at: meta.updated_at },
+      200,
+      { etag },
+    )
   }
   if (request.method === 'GET') {
+    if (!PACK_PART_RE.test(part)) return json({ error: 'no such part' }, 404)
     const n = Number(part)
-    if (!meta || !Number.isInteger(n) || n < 0 || n >= meta.parts) return json({ error: 'no such part' }, 404)
-    const row = await db.prepare('SELECT data FROM pack_parts WHERE channel_id = ? AND part = ?').bind(channel, n).first()
+    if (!Number.isSafeInteger(n) || n < 0) return json({ error: 'no such part' }, 404)
+    const row = await db.prepare(`
+      SELECT p.parts, p.updated_at,
+        (SELECT COUNT(*) FROM pack_parts pp WHERE pp.channel_id = p.channel_id) AS actual_parts,
+        pp.data
+      FROM packs p
+      LEFT JOIN pack_parts pp ON pp.channel_id = p.channel_id AND pp.part = ?2
+      WHERE p.channel_id = ?1`).bind(channel, n).first()
     if (!row) return json({ error: 'no such part' }, 404)
+    if (row.actual_parts !== row.parts) return json({ error: 'pack incomplete' }, 409)
+    const etag = `"v-${row.updated_at}"`
+    if (!matchesIfMatch(request.headers.get('if-match'), etag)) {
+      return json({ error: 'pack changed' }, 412, { etag })
+    }
+    if (n >= row.parts || !row.data) return json({ error: 'no such part' }, 404)
     // D1 hands a BLOB back as bytes or as an array of numbers; either makes these.
-    return new Response(new Uint8Array(row.data), { headers: { 'content-type': 'application/octet-stream' } })
+    return new Response(new Uint8Array(row.data), {
+      headers: { 'content-type': 'application/octet-stream', etag },
+    })
   }
   if (request.method !== 'PUT' || part !== undefined) return json({ error: 'not found' }, 404)
 
-  const videos = Number(request.headers.get('x-videos'))
-  const body = new Uint8Array(await request.arrayBuffer())
-  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return json({ error: 'a pack is gzipped' }, 400)
-  if (body.length > MAX_PACK) return json({ error: 'pack too large' }, 413)
-  if (!Number.isInteger(videos) || videos < 1 || videos * MIN_BYTES_PER_VIDEO > body.length) {
+  const rawVideos = request.headers.get('x-videos')
+  const videos = rawVideos !== null && /^\d+$/.test(rawVideos.trim()) ? Number(rawVideos.trim()) : NaN
+  if (!Number.isSafeInteger(videos) || videos < 1 || videos * MIN_BYTES_PER_VIDEO > MAX_PACK) {
     return json({ error: 'X-Videos must be how many videos the pack holds' }, 400)
   }
+  const rawLength = request.headers.get('content-length')
+  if (rawLength !== null) {
+    const declared = /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : NaN
+    if (!Number.isSafeInteger(declared) || declared < 0) return json({ error: 'invalid content-length' }, 400)
+    if (declared > MAX_PACK) return json({ error: 'pack too large' }, 413)
+  }
+  const body = await readBodyCapped(request, MAX_PACK)
+  if (body === null) return json({ error: 'pack too large' }, 413)
+  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b) return json({ error: 'a pack is gzipped' }, 400)
+  if (videos * MIN_BYTES_PER_VIDEO > body.length) {
+    return json({ error: 'X-Videos must be how many videos the pack holds' }, 400)
+  }
+  const meta = await db.prepare('SELECT videos, parts, bytes, updated_at FROM packs WHERE channel_id = ?')
+    .bind(channel).first()
   if (meta) {
     const stale = Date.now() - meta.updated_at > PACK_STALE_MS
     if (videos < (stale ? Math.floor(meta.videos * 0.9) : meta.videos)) {
       return json({ error: 'the stored pack holds more videos', videos: meta.videos }, 409)
     }
   }
+  const updatedAt = Math.max(Date.now(), (meta?.updated_at ?? 0) + 1)
   const parts = Math.ceil(body.length / PACK_PART)
   const statements = [db.prepare('DELETE FROM pack_parts WHERE channel_id = ?').bind(channel)]
   for (let i = 0; i < parts; i++) {
@@ -276,9 +452,9 @@ async function packs(request, env, url, acct) {
     INSERT INTO packs (channel_id, videos, parts, bytes, updated_at, account) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (channel_id) DO UPDATE SET videos = excluded.videos, parts = excluded.parts,
       bytes = excluded.bytes, updated_at = excluded.updated_at, account = excluded.account`)
-    .bind(channel, videos, parts, body.length, Date.now(), acct.id))
+    .bind(channel, videos, parts, body.length, updatedAt, acct.id))
   await db.batch(statements)
-  return json({ videos, parts, bytes: body.length })
+  return json({ videos, parts, bytes: body.length }, 200, { etag: `"v-${updatedAt}"` })
 }
 
 // ── Managing accounts ────────────────────────────────────────────────
@@ -440,11 +616,13 @@ async function googleBegin(request, env, url) {
 async function googleCallback(env, url) {
   const db = env.DB
   const state = url.searchParams.get('state') || ''
-  const login = state && await db.prepare('SELECT id FROM logins WHERE state = ? AND created_at >= ?')
-    .bind(state, Date.now() - LOGIN_TTL).first()
+  const login = state && await db.prepare(
+    'SELECT id FROM logins WHERE state = ? AND created_at >= ? AND account IS NULL AND refused = 0',
+  ).bind(state, Date.now() - LOGIN_TTL).first()
   if (!login) return youtubeCallback(env, url, state)
   if (url.searchParams.get('error') || !url.searchParams.get('code')) {
-    await db.prepare('UPDATE logins SET refused = 1 WHERE id = ?').bind(login.id).run()
+    await db.prepare('UPDATE logins SET refused = 1 WHERE id = ? AND account IS NULL AND refused = 0')
+      .bind(login.id).run()
     return page('Not signed in', 'Google sign-in was cancelled. You can close this tab.', 400)
   }
   const res = await fetch(GOOGLE_TOKEN, {
@@ -459,11 +637,17 @@ async function googleCallback(env, url) {
   const email = String(claims.email || '').toLowerCase()
   const issuer = ['accounts.google.com', 'https://accounts.google.com'].includes(claims.iss)
   if (!res.ok || !issuer || claims.aud !== env.GOOGLE_CLIENT_ID || claims.email_verified !== true || !email) {
+    await db.prepare('UPDATE logins SET refused = 1 WHERE id = ? AND account IS NULL AND refused = 0')
+      .bind(login.id).run()
     return page('Couldn\'t sign in', 'Google didn\'t confirm an email address. Try again from YT Feed.', 400)
   }
   const listed = await db.prepare('SELECT account FROM emails WHERE email = ?').bind(email).first()
-  await db.prepare('UPDATE logins SET email = ?, account = ?, refused = ? WHERE id = ?')
-    .bind(email, listed?.account ?? null, listed ? 0 : 1, login.id).run()
+  const updated = await db.prepare(
+    'UPDATE logins SET email = ?, account = ?, refused = ? WHERE id = ? AND account IS NULL AND refused = 0',
+  ).bind(email, listed?.account ?? null, listed ? 0 : 1, login.id).run()
+  if (!updated.meta?.changes) {
+    return page('That sign-in expired', 'Go back to YT Feed and start again.', 400)
+  }
   if (!listed) {
     return page('Not on the list', `${email} hasn't been added to this sync server. Ask the person who runs it to add this address, then sign in again.`, 403)
   }
@@ -480,17 +664,24 @@ async function googleFinish(request, env) {
     return json({ error: 'no such sign-in, or it expired' }, 404)
   }
   if (row.refused) {
-    await db.prepare('DELETE FROM logins WHERE id = ?').bind(row.id).run()
+    const claimed = await db.prepare('DELETE FROM logins WHERE id = ? AND refused = 1').bind(row.id).run()
+    if (claimed.meta?.changes !== 1) return json({ error: 'no such sign-in, or it expired' }, 404)
     return json({ error: row.email ? `${row.email} isn't on this sync server's list` : 'sign-in was cancelled', email: row.email }, 403)
   }
   if (!row.account) return json({ pending: true }, 202)
-  const key = newKey()
+  // Atomically claim the login before minting a key so concurrent finish calls
+  // can never both succeed.
+  const claimed = await db.prepare('DELETE FROM logins WHERE id = ? AND account IS NOT NULL AND refused = 0')
+    .bind(row.id).run()
+  if (claimed.meta?.changes !== 1) {
+    return json({ error: 'no such sign-in, or it expired' }, 404)
+  }
   const acct = await db.prepare('SELECT name FROM accounts WHERE id = ?').bind(row.account).first()
-  await db.batch([
-    db.prepare('INSERT INTO keys (hash, account, created_at) VALUES (?, ?, ?)').bind(await sha256(key), row.account, Date.now()),
-    db.prepare('DELETE FROM logins WHERE id = ?').bind(row.id),
-  ])
-  return json({ key, name: acct?.name || row.email, email: row.email })
+  if (!acct) return json({ error: 'no such sign-in, or it expired' }, 404)
+  const key = newKey()
+  await db.prepare('INSERT INTO keys (hash, account, created_at) VALUES (?, ?, ?)')
+    .bind(await sha256(key), row.account, Date.now()).run()
+  return json({ key, name: acct.name || row.email, email: row.email })
 }
 
 // ── Connect YouTube ──
@@ -524,11 +715,14 @@ async function youtubeLinkBegin(env, url, acct) {
 
 async function youtubeCallback(env, url, state) {
   const db = env.DB
-  const link = state && await db.prepare('SELECT id FROM youtube_links WHERE state = ? AND created_at >= ?')
-    .bind(state, Date.now() - LOGIN_TTL).first()
+  const link = state && await db.prepare(
+    'SELECT id FROM youtube_links WHERE state = ? AND created_at >= ? AND token IS NULL AND refused IS NULL',
+  ).bind(state, Date.now() - LOGIN_TTL).first()
   if (!link) return page('That sign-in expired', 'Go back to YT Feed and start again.', 400)
   const refuse = async (why, title, text) => {
-    await db.prepare('UPDATE youtube_links SET refused = ? WHERE id = ?').bind(why, link.id).run()
+    await db.prepare(
+      'UPDATE youtube_links SET refused = ? WHERE id = ? AND token IS NULL AND refused IS NULL',
+    ).bind(why, link.id).run()
     return page(title, text, 400)
   }
   if (url.searchParams.get('error') || !url.searchParams.get('code')) {
@@ -552,8 +746,12 @@ async function youtubeCallback(env, url, state) {
       'YT Feed needs to see your YouTube account to bring in your subscriptions and playlists. Start again from YT Feed and leave that box ticked.')
   }
   const lasts = Math.min(Number(got.expires_in) || 3600, 3600)
-  await db.prepare('UPDATE youtube_links SET token = ?, expires_at = ? WHERE id = ?')
-    .bind(got.access_token, Date.now() + lasts * 1000, link.id).run()
+  const updated = await db.prepare(
+    'UPDATE youtube_links SET token = ?, expires_at = ? WHERE id = ? AND token IS NULL AND refused IS NULL',
+  ).bind(got.access_token, Date.now() + lasts * 1000, link.id).run()
+  if (!updated.meta?.changes) {
+    return page('That sign-in expired', 'Go back to YT Feed and start again.', 400)
+  }
   return page('YouTube connected', 'Go back to YT Feed: your subscriptions are on their way. You can close this tab.')
 }
 
@@ -564,7 +762,12 @@ async function youtubeLinkFinish(env, url, acct) {
     .bind(id, acct.id, Date.now() - LOGIN_TTL).first()
   if (!row) return json({ error: 'no such connection, or it expired' }, 404)
   if (!row.token && !row.refused) return json({ pending: true }, 202)
-  await db.prepare('DELETE FROM youtube_links WHERE id = ?').bind(row.id).run()
+  const claimed = await db.prepare(
+    'DELETE FROM youtube_links WHERE id = ? AND account = ? AND (token IS NOT NULL OR refused IS NOT NULL)',
+  ).bind(row.id, acct.id).run()
+  if (claimed.meta?.changes !== 1) {
+    return json({ error: 'no such connection, or it expired' }, 404)
+  }
   if (row.refused) return json({ error: row.refused }, 403)
   return json({ token: row.token, expires_in: Math.max(0, Math.floor((row.expires_at - Date.now()) / 1000)) })
 }
@@ -578,8 +781,10 @@ function checkChange(c) {
   const deleted = c.deleted ? 1 : 0
   const data = deleted ? null : JSON.stringify(c.data ?? null)
   if (!deleted && (c.data === null || typeof c.data !== 'object')) return 'bad data'
-  if (data && data.length > MAX_ROW_BYTES) return 'row too large'
-  return { tbl: c.tbl, key: c.key, data, updated_at: c.updated_at, deleted }
+  const dataBytes = data ? encoder.encode(data).byteLength : 0
+  if (dataBytes > MAX_ROW_BYTES) return 'row too large'
+  const bytes = dataBytes + encoder.encode(c.key).byteLength
+  return { tbl: c.tbl, key: c.key, data, updated_at: c.updated_at, deleted, bytes }
 }
 
 async function push(request, db, acct) {
@@ -589,9 +794,12 @@ async function push(request, db, acct) {
   if (!changes) return json({ error: 'changes must be a list' }, 400)
   if (changes.length > MAX_PUSH) return json({ error: `at most ${MAX_PUSH} changes a request` }, 413)
   const rows = []
+  let totalBytes = 0
   for (const [i, c] of changes.entries()) {
     const row = checkChange(c)
     if (typeof row === 'string') return json({ error: `change ${i}: ${row}` }, 400)
+    totalBytes += row.bytes
+    if (totalBytes > MAX_PUSH_BYTES) return json({ error: `push exceeds ${MAX_PUSH_BYTES} bytes` }, 413)
     rows.push(row)
   }
   // One transaction (a D1 batch). Each statement numbers its row one past the
@@ -607,9 +815,17 @@ async function push(request, db, acct) {
   const results = rows.length
     ? await db.batch(rows.map((r) => upsert.bind(acct.id, r.tbl, r.key, r.data, r.updated_at, r.deleted)))
     : []
-  const accepted = results.reduce((n, r) => n + (r.meta?.changes || 0), 0)
+  let accepted = 0
+  const rejected = []
+  for (let i = 0; i < results.length; i++) {
+    if (results[i].meta?.changes) {
+      accepted += results[i].meta.changes
+    } else {
+      rejected.push({ tbl: rows[i].tbl, key: rows[i].key })
+    }
+  }
   const top = await db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM rows WHERE account = ?').bind(acct.id).first()
-  return json({ accepted, cursor: top.seq })
+  return json(rejected.length ? { accepted, cursor: top.seq, rejected } : { accepted, cursor: top.seq })
 }
 
 async function pull(url, db, acct) {
