@@ -10,7 +10,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const {
-  compareVersions, signManifest, verifyManifest, installTarget, createUpdater,
+  SWAP_SCRIPT, MAX_UPDATE_BYTES, compareVersions, signManifest, verifyManifest, installTarget, createUpdater,
 } = require('../updates')
 
 const keys = crypto.generateKeyPairSync('ed25519')
@@ -253,4 +253,116 @@ test('a newer release replaces an already-staged update so restarting jumps to l
   assert.equal(u.installOnQuit({ pid: app.pid }), true)
   const plist = path.join(installed, 'Contents', 'Info.plist')
   await waitFor(() => fs.existsSync(plist) && fs.readFileSync(plist, 'utf8').includes('<string>v3</string>'))
+})
+
+test('manifest rejects oversized downloads and download stream aborts when bytes exceed m.size', async (t) => {
+  const huge = signManifest({ ...fields, size: MAX_UPDATE_BYTES + 1 }, PRIVATE)
+  assert.equal(verifyManifest(huge, PUBLIC), false)
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-oversize-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const m = signManifest({
+    ...fields,
+    name: '../../escape/2026.12.19',
+    url: 'https://example.com/big.zip',
+    size: 4,
+    sha256: crypto.createHash('sha256').update('abcd').digest('hex'),
+  }, PRIVATE)
+
+  let chunksEmitted = 0
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      chunksEmitted++
+      controller.enqueue(new Uint8Array(1024))
+      if (chunksEmitted >= 20) controller.close()
+    },
+  })
+  const u = createUpdater({
+    currentVersion: '2026.12.17',
+    exePath: '/Applications/YT Feed.app/Contents/MacOS/YT Feed',
+    home: tmp,
+    publicKeyPem: PUBLIC,
+    feedUrl: 'https://example.com/m.json',
+    writable: () => true,
+    log: () => {},
+    fetchImpl: async (url) => {
+      if (url === 'https://example.com/m.json') return new Response(JSON.stringify(m), { status: 200 })
+      return new Response(oversizedStream, { status: 200 })
+    },
+  })
+  const s = await u.check()
+  assert.equal(s.phase, 'error')
+  assert.match(s.error, /doesn't match/)
+  assert.ok(chunksEmitted < 10, `expected early abort, got ${chunksEmitted} chunks`)
+  // No escaped file written outside stageRoot, and stageRoot cleaned up.
+  assert.equal(fs.existsSync(path.join(tmp, 'updates', 'stage-2026.12.18')), false)
+})
+
+test('manifest name with path separators is sanitized inside stageRoot', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-name-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(tmp, 'Applications'))
+  const installed = makeApp(path.join(tmp, 'Applications'), 'old')
+  const build = path.join(tmp, 'build')
+  fs.mkdirSync(build)
+  makeApp(build, 'new')
+  const zip = path.join(tmp, 'u.zip')
+  execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', path.join(build, 'YT Feed.app'), zip])
+  const bytes = fs.readFileSync(zip)
+  const zipUrl = 'https://example.com/evil.zip'
+  const manifest = signManifest({
+    name: '../../outside',
+    version: '2026.12.19',
+    url: zipUrl,
+    size: bytes.length,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+  }, PRIVATE)
+  const u = createUpdater({
+    currentVersion: '2026.12.17',
+    exePath: path.join(installed, 'Contents', 'MacOS', 'YT Feed'),
+    home: path.join(tmp, 'home'),
+    publicKeyPem: PUBLIC,
+    feedUrl: 'https://example.com/m.json',
+    fetchImpl: feed({ 'https://example.com/m.json': JSON.stringify(manifest), [zipUrl]: bytes }),
+    log: () => {},
+  })
+  const s = await u.check()
+  assert.equal(s.phase, 'ready', s.error)
+  assert.equal(fs.existsSync(path.join(tmp, 'yt-feed-outside.zip')), false)
+})
+
+test('hung feed or download requests time out and do not wedge updater busy state', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-timeout-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  let calls = 0
+  const u = createUpdater({
+    currentVersion: '2026.12.17',
+    exePath: '/Applications/YT Feed.app/Contents/MacOS/YT Feed',
+    home: tmp,
+    publicKeyPem: PUBLIC,
+    feedUrl: 'https://example.com/m.json',
+    writable: () => true,
+    feedTimeoutMs: 50,
+    log: () => {},
+    fetchImpl: (_url, init) => {
+      calls++
+      if (calls === 1) {
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason))
+        })
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }))
+    },
+  })
+  const first = await u.check()
+  assert.equal(first.phase, 'error')
+  // Subsequent check is not wedged by the timed-out request.
+  const second = await u.check()
+  assert.equal(second.phase, 'idle')
+  assert.equal(calls, 2)
+})
+
+test('SWAP_SCRIPT aborts if pid never exits and cleans partial target on rollback', () => {
+  assert.match(SWAP_SCRIPT, /if kill -0 "\$pid" 2>\/dev\/null; then exit 1; fi/)
+  assert.match(SWAP_SCRIPT, /rm -rf "\$target"\n\s*mv "\$old" "\$target"/)
 })

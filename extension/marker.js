@@ -99,6 +99,10 @@ window.addEventListener('message', async (event) => {
  */
 async function shareIdentity() {
   try {
+    const health = await fetch('/api/health', { credentials: 'same-origin' })
+    if (!health.ok) return
+    const healthBody = await health.json().catch(() => null)
+    if (!healthBody || healthBody.status !== 'ok' || typeof healthBody.desktop !== 'boolean') return
     const res = await fetch('/api/auth/api-key', { credentials: 'same-origin' })
     if (!res.ok) return  // signed out, or an older app — leave what's stored
     const { api_key: apiKey } = await res.json()

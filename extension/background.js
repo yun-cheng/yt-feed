@@ -27,7 +27,35 @@ const DEV_MAC_APP_ORIGIN = 'http://localhost:47820'
 // in Chrome rather than looping back into YT Feed.
 const BROWSER_HASH = '#ytfeed-web'
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/
+const PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 const YOUTUBE_VIDEO_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com'])
+
+function assertVideoId(videoId) {
+  if (typeof videoId !== 'string' || !VIDEO_ID_RE.test(videoId)) {
+    throw new Error('Invalid video id')
+  }
+  return videoId
+}
+
+function assertPlaylistId(playlistId) {
+  if (typeof playlistId === 'number' && Number.isSafeInteger(playlistId) && playlistId > 0) {
+    return String(playlistId)
+  }
+  if (typeof playlistId === 'string' && PLAYLIST_ID_RE.test(playlistId)) {
+    return playlistId
+  }
+  throw new Error('Invalid playlist id')
+}
+
+function originOfSender(sender) {
+  if (typeof sender?.origin === 'string' && sender.origin && sender.origin !== 'null') {
+    try { return new URL(sender.origin).origin } catch { /* fall through */ }
+  }
+  if (typeof sender?.url === 'string' && sender.url) {
+    try { return new URL(sender.url).origin } catch { /* ignore */ }
+  }
+  return null
+}
 
 /*
  * The API key says WHOSE app this is — whose history a video you watch on
@@ -101,8 +129,34 @@ chrome.storage.onChanged.addListener((changes, area) => {
  * belongs to whoever opened the app last — which is the same answer the app
  * itself would give that browser.
  */
-async function adoptIdentity(origin, apiKey) {
+async function adoptIdentity(rawOrigin, apiKey, sender = null) {
+  if (typeof apiKey !== 'string' || !apiKey) return false
+  const senderOrigin = originOfSender(sender)
+  let origin
+  try {
+    const u = new URL(senderOrigin || rawOrigin)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    origin = u.origin
+  } catch {
+    return false
+  }
+  if (senderOrigin && rawOrigin) {
+    try {
+      if (new URL(rawOrigin).origin !== senderOrigin) return false
+    } catch {
+      return false
+    }
+  }
+
   const current = await config()
+  const isFixedDesktop = origin === MAC_APP_ORIGIN || origin === DEV_MAC_APP_ORIGIN
+  const allowed = origin === current.origin || isFixedDesktop || !current.apiKey
+  if (!allowed) return false
+
+  const seen = await probe(origin)
+  if (!seen) return false
+  if (isFixedDesktop && origin !== current.origin && !seen.desktop) return false
+
   if (current.origin === origin && current.apiKey === apiKey) return false
   configMemo = { ...current, origin, apiKey }
   await chrome.storage.local.set({ [CONFIG_KEY]: configMemo })
@@ -128,8 +182,9 @@ async function probe(origin) {
   try {
     const res = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(1500) })
     if (!res.ok) return null
-    const body = await res.json().catch(() => ({}))
-    return { desktop: body?.desktop === true }
+    const body = await res.json().catch(() => null)
+    if (!body || body.status !== 'ok' || typeof body.desktop !== 'boolean') return null
+    return { desktop: body.desktop === true }
   } catch {
     return null
   }
@@ -223,10 +278,11 @@ async function remember(videoId) {
 }
 
 async function saveWatchLater(videoId) {
-  const res = await api(`/api/watch-later/by-id/${videoId}`, { method: 'POST' })
+  const id = assertVideoId(videoId)
+  const res = await api(`/api/watch-later/by-id/${id}`, { method: 'POST' })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const data = await res.json()
-  if (data.saved) await remember(videoId)
+  if (data.saved) await remember(id)
   return data
 }
 
@@ -273,7 +329,8 @@ async function playlists(force = false) {
  * changed it in the app since.
  */
 async function playlistsContaining(videoId) {
-  const res = await api(`/api/playlists/containing/${videoId}`)
+  const id = assertVideoId(videoId)
+  const res = await api(`/api/playlists/containing/${id}`)
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return await res.json()
 }
@@ -297,7 +354,9 @@ function nudgeCount(playlistId, delta) {
  * code was, which is why the caller checks it rather than just `ok`.
  */
 async function addToPlaylist(playlistId, videoId) {
-  const res = await api(`/api/playlists/${playlistId}/items/by-id/${videoId}`, {
+  const pid = assertPlaylistId(playlistId)
+  const vid = assertVideoId(videoId)
+  const res = await api(`/api/playlists/${pid}/items/by-id/${vid}`, {
     method: 'POST',
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -332,7 +391,9 @@ async function createPlaylist(name) {
 }
 
 async function removeFromPlaylist(playlistId, videoId) {
-  const res = await api(`/api/playlists/${playlistId}/items/${videoId}`, {
+  const pid = assertPlaylistId(playlistId)
+  const vid = assertVideoId(videoId)
+  const res = await api(`/api/playlists/${pid}/items/${vid}`, {
     method: 'DELETE',
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -429,7 +490,8 @@ async function historySync(force = false) {
  * next one ten seconds later carries a position that supersedes it anyway.
  */
 async function reportProgress(videoId, position, duration) {
-  const res = await api(`/api/history/by-id/${videoId}`, {
+  const id = assertVideoId(videoId)
+  const res = await api(`/api/history/by-id/${id}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ position_seconds: position, duration_seconds: duration }),
@@ -1134,49 +1196,58 @@ async function buildYouTubeAuthHeader() {
  * rewritten to `https://www.youtube.com`. Scoped strictly to requests initiated
  * by this extension's own worker.
  */
-async function ensureYouTubeOriginRule() {
-  if (!chrome.declarativeNetRequest?.updateSessionRules || !chrome.runtime?.id) return
-  try {
-    const headers = [
-      { header: 'Origin', operation: 'set', value: 'https://www.youtube.com' },
-      { header: 'Referer', operation: 'set', value: 'https://www.youtube.com/' },
-    ]
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [HOME_DNR_RULE_ID, STATS_DNR_RULE_ID, LIKE_DNR_RULE_ID],
-      addRules: [
-        {
-          id: HOME_DNR_RULE_ID,
-          priority: 1,
-          action: { type: 'modifyHeaders', requestHeaders: headers },
-          condition: {
-            urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
-            initiatorDomains: [chrome.runtime.id],
-            resourceTypes: ['xmlhttprequest'],
+let dnrRuleQueue = Promise.resolve()
+
+function ensureYouTubeOriginRule() {
+  if (!chrome.declarativeNetRequest?.updateSessionRules || !chrome.runtime?.id) {
+    return Promise.resolve()
+  }
+  const run = async () => {
+    try {
+      const headers = [
+        { header: 'Origin', operation: 'set', value: 'https://www.youtube.com' },
+        { header: 'Referer', operation: 'set', value: 'https://www.youtube.com/' },
+      ]
+      await chrome.declarativeNetRequest.updateSessionRules({
+        removeRuleIds: [HOME_DNR_RULE_ID, STATS_DNR_RULE_ID, LIKE_DNR_RULE_ID],
+        addRules: [
+          {
+            id: HOME_DNR_RULE_ID,
+            priority: 1,
+            action: { type: 'modifyHeaders', requestHeaders: headers },
+            condition: {
+              urlFilter: 'https://www.youtube.com/youtubei/v1/browse*',
+              initiatorDomains: [chrome.runtime.id],
+              resourceTypes: ['xmlhttprequest'],
+            },
           },
-        },
-        {
-          id: STATS_DNR_RULE_ID,
-          priority: 1,
-          action: { type: 'modifyHeaders', requestHeaders: headers },
-          condition: {
-            urlFilter: 'https://www.youtube.com/api/stats/*',
-            initiatorDomains: [chrome.runtime.id],
-            resourceTypes: ['xmlhttprequest'],
+          {
+            id: STATS_DNR_RULE_ID,
+            priority: 1,
+            action: { type: 'modifyHeaders', requestHeaders: headers },
+            condition: {
+              urlFilter: 'https://www.youtube.com/api/stats/*',
+              initiatorDomains: [chrome.runtime.id],
+              resourceTypes: ['xmlhttprequest'],
+            },
           },
-        },
-        {
-          id: LIKE_DNR_RULE_ID,
-          priority: 1,
-          action: { type: 'modifyHeaders', requestHeaders: headers },
-          condition: {
-            urlFilter: 'https://www.youtube.com/youtubei/v1/like/*',
-            initiatorDomains: [chrome.runtime.id],
-            resourceTypes: ['xmlhttprequest'],
+          {
+            id: LIKE_DNR_RULE_ID,
+            priority: 1,
+            action: { type: 'modifyHeaders', requestHeaders: headers },
+            condition: {
+              urlFilter: 'https://www.youtube.com/youtubei/v1/like/*',
+              initiatorDomains: [chrome.runtime.id],
+              resourceTypes: ['xmlhttprequest'],
+            },
           },
-        },
-      ],
-    })
-  } catch { /* ignore in test stubs */ }
+        ],
+      })
+    } catch { /* ignore in test stubs */ }
+  }
+  const next = dnrRuleQueue.then(run, run)
+  dnrRuleQueue = next.catch(() => {})
+  return next
 }
 
 async function fetchYouTubeHomeFeed() {
@@ -1279,19 +1350,25 @@ async function reachableHomeDestinations() {
 }
 
 async function resolveExplicitHomeDestination(explicitOrigin) {
+  if (typeof explicitOrigin !== 'string' || !explicitOrigin) return null
   const cfg = await config()
+  let origin
   try {
     const u = new URL(explicitOrigin)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    origin = u.origin
     const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1'
-    if (isLocal || explicitOrigin === cfg.origin) {
-      return {
-        origin: explicitOrigin,
-        apiKey: explicitOrigin === cfg.origin ? cfg.apiKey : '',
-        desktop: false,
-      }
-    }
-  } catch { /* fall through */ }
-  return null
+    if (!isLocal && origin !== cfg.origin) return null
+  } catch {
+    return null
+  }
+  const seen = await probe(origin)
+  if (!seen) return null
+  return {
+    origin,
+    apiKey: origin === cfg.origin ? cfg.apiKey : '',
+    desktop: seen.desktop,
+  }
 }
 
 async function postHomeToDestination(dest, videos, debug) {
@@ -1336,7 +1413,7 @@ async function syncYouTubeHome({ targetOrigin = null, quiet = false } = {}) {
   if (homeSyncInFlight) return await homeSyncInFlight
   const run = (async () => {
     const explicit = targetOrigin ? await resolveExplicitHomeDestination(targetOrigin) : null
-    const destinations = explicit ? [explicit] : await reachableHomeDestinations()
+    const destinations = targetOrigin ? (explicit ? [explicit] : []) : await reachableHomeDestinations()
     if (!destinations.length) {
       if (quiet) return { skipped: true }
       throw new Error('YT Feed is not running.')
@@ -1416,14 +1493,20 @@ async function maybeSyncOnHomeVisit(details) {
   } catch { /* signed out or app closed */ }
 }
 
-function ensureHomeAlarms() {
+async function ensureHomeAlarms() {
   if (!chrome.alarms?.create) return
   try {
-    chrome.alarms.create(HOME_SYNC_ALARM, { periodInMinutes: 15 })
-    try {
-      chrome.alarms.create(HOME_POLL_ALARM, { periodInMinutes: 0.5 })
-    } catch {
-      chrome.alarms.create(HOME_POLL_ALARM, { periodInMinutes: 1 })
+    const existingSync = chrome.alarms.get ? await chrome.alarms.get(HOME_SYNC_ALARM) : null
+    if (!existingSync) {
+      chrome.alarms.create(HOME_SYNC_ALARM, { periodInMinutes: 15 })
+    }
+    const existingPoll = chrome.alarms.get ? await chrome.alarms.get(HOME_POLL_ALARM) : null
+    if (!existingPoll) {
+      try {
+        chrome.alarms.create(HOME_POLL_ALARM, { periodInMinutes: 0.5 })
+      } catch {
+        chrome.alarms.create(HOME_POLL_ALARM, { periodInMinutes: 1 })
+      }
     }
   } catch { /* ignore in test stubs */ }
 }
@@ -1827,14 +1910,17 @@ async function syncYouTubeLikes({ targetOrigin = null, quiet = false } = {}) {
   if (likesSyncInFlight) return await likesSyncInFlight
   const run = (async () => {
     await flushYouTubeLikesWriteback()
-    const destinations = await reachableHomeDestinations(targetOrigin)
+    const explicit = targetOrigin ? await resolveExplicitHomeDestination(targetOrigin) : null
+    const destinations = targetOrigin ? (explicit ? [explicit] : []) : await reachableHomeDestinations()
     if (!destinations.length) {
       if (quiet) return { skipped: true }
       throw new Error('YT Feed is not running.')
     }
 
     const { videos, complete } = await fetchYouTubeLikedVideos()
+    let delivered = 0
     let lastData = null
+    let firstError = null
     for (const dest of destinations) {
       try {
         const headers = { 'Content-Type': 'application/json' }
@@ -1844,8 +1930,22 @@ async function syncYouTubeLikes({ targetOrigin = null, quiet = false } = {}) {
           headers,
           body: JSON.stringify({ videos, complete }),
         })
-        if (res.ok) lastData = await res.json().catch(() => ({ ok: true }))
-      } catch { /* ignore individual destination failure */ }
+        if (res.ok) {
+          delivered++
+          lastData = await res.json().catch(() => ({ ok: true, count: videos.length }))
+        } else if (!firstError) {
+          let detail = null
+          try { detail = (await res.json())?.detail || null } catch { /* ignore */ }
+          firstError = new Error(detail || `HTTP ${res.status}`)
+        }
+      } catch (err) {
+        if (!firstError) firstError = err instanceof Error ? err : new Error(String(err))
+      }
+    }
+    if (delivered === 0) {
+      const err = firstError || new Error('Failed to sync liked videos to YT Feed.')
+      if (quiet) return { ok: false, error: err.message }
+      throw err
     }
     return lastData || { ok: true, count: videos.length }
   })()
@@ -1947,26 +2047,26 @@ async function initBadge() {
 }
 chrome.runtime?.onInstalled?.addListener(() => {
   void initBadge()
-  ensureHomeAlarms()
+  void ensureHomeAlarms()
   void quietSyncHome()
   void flushYouTubeHistoryWriteback()
   void quietSyncLikes()
 })
 chrome.runtime?.onStartup?.addListener(() => {
   void initBadge()
-  ensureHomeAlarms()
+  void ensureHomeAlarms()
   void quietSyncHome()
   void flushYouTubeHistoryWriteback()
   void quietSyncLikes()
 })
 void initBadge()
-ensureHomeAlarms()
+void ensureHomeAlarms()
 
 const HANDLERS = {
   'save-watch-later': (msg) => saveWatchLater(msg.videoId),
   'import-playlist': (msg) => importPlaylist(msg),
-  'sync-youtube-home': (msg) => syncYouTubeHome({ targetOrigin: msg.origin || null }),
-  'sync-youtube-likes': (msg) => syncYouTubeLikes({ targetOrigin: msg.origin || null }),
+  'sync-youtube-home': (msg, sender) => syncYouTubeHome({ targetOrigin: originOfSender(sender) || msg.origin || null }),
+  'sync-youtube-likes': (msg, sender) => syncYouTubeLikes({ targetOrigin: originOfSender(sender) || msg.origin || null }),
   // `force` skips the TTL — the caller knows something the timer doesn't, e.g.
   // the tab was just switched back to from the app.
   'saved-ids': async (msg) => ({ ids: await savedIds(msg.force) }),
@@ -2012,8 +2112,8 @@ const HANDLERS = {
   }),
   // Sent by marker.js from the app's own page. `changed` is for the log more
   // than the caller — the storage listener below does the cache clearing.
-  'app-identity': async (msg) => ({
-    changed: await adoptIdentity(msg.origin, msg.apiKey),
+  'app-identity': async (msg, sender) => ({
+    changed: await adoptIdentity(msg.origin, msg.apiKey, sender),
   }),
   'report-progress': (msg) => reportProgress(msg.videoId, msg.position, msg.duration),
 }

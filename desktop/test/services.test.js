@@ -86,13 +86,90 @@ test('the desktop open bridge url and token pass through to the backend when pro
 test('a process a dead run left behind is stopped, a recycled pid is not', () => {
   const run = tmp()
   const killed = []
-  const kill = (pid, sig) => killed.push([pid, sig])
+  const alive = new Set([111])
+  const kill = (pid, sig) => {
+    if (sig === 0) {
+      if (!alive.has(pid)) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+      return
+    }
+    killed.push([pid, sig])
+    if (sig === 'SIGTERM' || sig === 'SIGKILL') alive.delete(pid)
+  }
   fs.writeFileSync(path.join(run, 'backend.pid'), '111')
-  assert.equal(s.reapStale(run, 'backend', 'uvicorn', { ps: () => 'python -m uvicorn app.main:app', kill }), true)
+  assert.equal(s.reapStale(run, 'backend', 'uvicorn', { ps: () => 'python -m uvicorn app.main:app', kill, waitMs: 100, pollMs: 5 }), true)
   fs.writeFileSync(path.join(run, 'backend.pid'), '222')
-  assert.equal(s.reapStale(run, 'backend', 'uvicorn', { ps: () => '/Applications/Safari.app', kill }), false)
+  assert.equal(s.reapStale(run, 'backend', 'uvicorn', { ps: () => '/Applications/Safari.app', kill, waitMs: 100, pollMs: 5 }), false)
   assert.deepEqual(killed, [[111, 'SIGTERM']])
   assert.equal(fs.existsSync(path.join(run, 'backend.pid')), false)
+})
+
+test('reapStale escalates to SIGKILL when a stale process ignores SIGTERM', () => {
+  const run = tmp()
+  const killed = []
+  const kill = (pid, sig) => {
+    if (sig === 0) return // stays alive until SIGKILL
+    killed.push([pid, sig])
+  }
+  fs.writeFileSync(path.join(run, 'meili.pid'), '333')
+  assert.equal(s.reapStale(run, 'meili', 'meilisearch', {
+    ps: () => 'meilisearch --db-path /tmp/meili',
+    kill,
+    waitMs: 30,
+    pollMs: 10,
+  }), true)
+  assert.deepEqual(killed, [[333, 'SIGTERM'], [333, 'SIGKILL']])
+})
+
+test('stopping a service terminates grandchildren in its process group and clears active tracking', async () => {
+  const home = tmp()
+  const dirs = s.layout(home)
+  const childPidFile = path.join(home, 'grandchild.pid')
+  const svc = s.startService({
+    name: 'group-demo',
+    command: process.execPath,
+    args: [
+      '-e',
+      `const { spawn } = require('node:child_process');
+       const fs = require('node:fs');
+       const gc = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
+       fs.writeFileSync(${JSON.stringify(childPidFile)}, String(gc.pid));
+       setInterval(() => {}, 1000);`,
+    ],
+    cwd: home,
+    env: process.env,
+    dirs,
+    marker: 'node',
+  })
+  assert.equal(s.hasActive(), true)
+  // Wait for grandchild pid file to appear.
+  const until = Date.now() + 3000
+  while (!fs.existsSync(childPidFile) && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 30))
+  }
+  const gcPid = Number(fs.readFileSync(childPidFile, 'utf8').trim())
+  assert.ok(gcPid > 0)
+  // Grandchild is alive before stopAll.
+  assert.doesNotThrow(() => process.kill(gcPid, 0))
+  await s.stopAll()
+  assert.ok(svc.exited)
+  assert.equal(s.hasActive(), false)
+  // Grandchild should be terminated as well.
+  const deadUntil = Date.now() + 2000
+  let gcAlive = true
+  while (Date.now() < deadUntil) {
+    try { process.kill(gcPid, 0); await new Promise((r) => setTimeout(r, 30)) }
+    catch { gcAlive = false; break }
+  }
+  assert.equal(gcAlive, false, 'grandchild process should not be orphaned')
+})
+
+test('waitUntilUp aborts immediately when startup signal is canceled', async () => {
+  const ac = new AbortController()
+  setTimeout(() => ac.abort(), 20)
+  await assert.rejects(
+    s.waitUntilUp('http://127.0.0.1:9/', { ms: 5000, every: 50, signal: ac.signal, fetchImpl: () => { throw new Error('down') } }),
+    /startup canceled/,
+  )
 })
 
 test('a service logs to its file, keeps the last run, and stops on request', async () => {

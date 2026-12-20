@@ -188,6 +188,7 @@ function press(e, id, el) {
   el.addEventListener('pointermove', move)
   el.addEventListener('pointerup', release)
   el.addEventListener('pointercancel', release)
+  el.addEventListener('lostpointercapture', release)
 }
 
 /** Shift every other tab smoothly into the slot it would take if the dragged
@@ -250,6 +251,10 @@ function release(e) {
   d.el.removeEventListener('pointermove', move)
   d.el.removeEventListener('pointerup', release)
   d.el.removeEventListener('pointercancel', release)
+  d.el.removeEventListener('lostpointercapture', release)
+  if (typeof e.pointerId === 'number' && d.el.hasPointerCapture?.(e.pointerId)) {
+    try { d.el.releasePointerCapture(e.pointerId) } catch { /* already released */ }
+  }
   document.body.classList.remove('reordering')
   d.el.classList.remove('dragging', 'leaving')
   for (const el of d.els) el.style.transform = ''

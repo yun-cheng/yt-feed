@@ -25,7 +25,7 @@ const { execFile, spawn } = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const { Readable } = require('node:stream')
+const { Readable, Transform } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
 const { promisify } = require('node:util')
 
@@ -35,6 +35,9 @@ const FEED = 'https://github.com/yun-cheng/yt-feed/releases/latest/download/late
 const RELEASES = 'https://github.com/yun-cheng/yt-feed/releases/latest'
 const FIRST_CHECK_MS = 30 * 1000
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+const MAX_UPDATE_BYTES = 512 * 1024 * 1024
+const FEED_TIMEOUT_MS = 30 * 1000
+const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000
 
 /** Release versions are days: 2026.12.17, then 2026.12.17-2 (or .2) for a
  *  second that day. Compared part by part as numbers; a longer one is newer
@@ -71,7 +74,7 @@ function verifyManifest(m, publicKeyPem) {
     if (!m || typeof m !== 'object') return false
     if (typeof m.name !== 'string' || typeof m.version !== 'string') return false
     if (typeof m.url !== 'string' || !m.url.startsWith('https://')) return false
-    if (!Number.isSafeInteger(m.size) || m.size <= 0) return false
+    if (!Number.isSafeInteger(m.size) || m.size <= 0 || m.size > MAX_UPDATE_BYTES) return false
     if (!/^[0-9a-f]{64}$/.test(m.sha256 || '')) return false
     return crypto.verify(null, Buffer.from(payload(m)), crypto.createPublicKey(publicKeyPem),
       Buffer.from(String(m.signature || ''), 'base64'))
@@ -103,12 +106,14 @@ function isWritable(p) {
 const SWAP_SCRIPT = `#!/bin/bash
 pid="$1"; staged="$2"; target="$3"; relaunch="$4"
 for _ in $(seq 1 600); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$pid" 2>/dev/null; then exit 1; fi
 old="$target.replaced-by-update"
 rm -rf "$old"
 if mv "$target" "$old"; then
   if mv "$staged" "$target"; then
     rm -rf "$old"
   else
+    rm -rf "$target"
     mv "$old" "$target"
   fi
 fi
@@ -141,6 +146,7 @@ function firstLaunchOf(home, version) {
 function createUpdater({
   currentVersion, exePath, home, publicKeyPem, feedUrl = FEED,
   fetchImpl = fetch, onChange = () => {}, log = console.error, writable,
+  feedTimeoutMs = FEED_TIMEOUT_MS, downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
 }) {
   const dir = path.join(home, 'updates')
   const target = installTarget(exePath, { writable })
@@ -157,31 +163,45 @@ function createUpdater({
   async function download(m) {
     // Stage into a version-specific directory so a newer download never
     // destroys an already-verified staged update if it fails mid-way.
-    const stageRoot = path.join(dir, `stage-${m.version.replace(/[^0-9A-Za-z._-]/g, '_')}`)
+    const safeVersion = m.version.replace(/[^0-9A-Za-z._-]/g, '_')
+    const safeName = m.name.replace(/[^0-9A-Za-z._-]/g, '_')
+    const stageRoot = path.join(dir, `stage-${safeVersion}`)
     fs.rmSync(stageRoot, { recursive: true, force: true })
     fs.mkdirSync(stageRoot, { recursive: true })
-    const zip = path.join(stageRoot, `yt-feed-${m.name}.zip`)
-    const res = await fetchImpl(m.url)
-    if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status}`)
-    const hash = crypto.createHash('sha256')
-    let size = 0
-    const counted = Readable.fromWeb(res.body)
-    counted.on('data', (chunk) => { hash.update(chunk); size += chunk.length })
-    await pipeline(counted, fs.createWriteStream(zip))
-    if (size !== m.size || hash.digest('hex') !== m.sha256) {
+    const zip = path.join(stageRoot, `yt-feed-${safeName}.zip`)
+    try {
+      const res = await fetchImpl(m.url, { signal: AbortSignal.timeout(downloadTimeoutMs) })
+      if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status}`)
+      const hash = crypto.createHash('sha256')
+      let size = 0
+      const limiter = new Transform({
+        transform(chunk, _enc, cb) {
+          size += chunk.length
+          if (size > m.size) {
+            cb(new Error('the download doesn\'t match the signed manifest'))
+            return
+          }
+          hash.update(chunk)
+          cb(null, chunk)
+        },
+      })
+      await pipeline(Readable.fromWeb(res.body), limiter, fs.createWriteStream(zip))
+      if (size !== m.size || hash.digest('hex') !== m.sha256) {
+        throw new Error('the download doesn\'t match the signed manifest')
+      }
+      const out = path.join(stageRoot, 'unpacked')
+      await run('/usr/bin/ditto', ['-x', '-k', zip, out])
+      fs.rmSync(zip, { force: true })
+      const app = path.join(out, path.basename(target))
+      if (!fs.existsSync(path.join(app, 'Contents', 'Info.plist'))) {
+        throw new Error('the update has no app in it')
+      }
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+      return { app, stageRoot }
+    } catch (err) {
       fs.rmSync(stageRoot, { recursive: true, force: true })
-      throw new Error('the download doesn\'t match the signed manifest')
+      throw err
     }
-    const out = path.join(stageRoot, 'unpacked')
-    await run('/usr/bin/ditto', ['-x', '-k', zip, out])
-    fs.rmSync(zip, { force: true })
-    const app = path.join(out, path.basename(target))
-    if (!fs.existsSync(path.join(app, 'Contents', 'Info.plist'))) {
-      fs.rmSync(stageRoot, { recursive: true, force: true })
-      throw new Error('the update has no app in it')
-    }
-    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
-    return { app, stageRoot }
   }
 
   /** Look for a newer release, and stage it if this copy can replace itself.
@@ -194,7 +214,10 @@ function createUpdater({
     busy = (async () => {
       if (!hadStaged) set({ phase: 'checking' })
       try {
-        const res = await fetchImpl(feedUrl, { cache: 'no-store' })
+        const res = await fetchImpl(feedUrl, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(feedTimeoutMs),
+        })
         // No manifest yet (a release made without the signing key): nothing to do.
         if (res.status === 404) {
           if (!hadStaged) set({ phase: 'idle' })
@@ -260,5 +283,6 @@ function createUpdater({
 }
 
 module.exports = {
-  FEED, RELEASES, SWAP_SCRIPT, compareVersions, firstLaunchOf, payload, signManifest, verifyManifest, installTarget, createUpdater,
+  FEED, RELEASES, SWAP_SCRIPT, MAX_UPDATE_BYTES, FEED_TIMEOUT_MS, DOWNLOAD_TIMEOUT_MS,
+  compareVersions, firstLaunchOf, payload, signManifest, verifyManifest, installTarget, createUpdater,
 }

@@ -52,3 +52,45 @@ test('links tagged for the browser stay out of the app, and only YouTube links g
   assert.equal(youtubePath(tagged), null)
   assert.equal(markBrowserUrl('https://example.com/page'), 'https://example.com/page')
 })
+
+test('only http and https URLs are allowed to open externally', () => {
+  const { isSafeExternalUrl } = require('../links')
+  assert.equal(isSafeExternalUrl('https://www.youtube.com/watch?v=jNQXAC9IVRw'), true)
+  assert.equal(isSafeExternalUrl('http://localhost:5173/'), true)
+  for (const bad of [
+    'file:///etc/passwd',
+    'smb://evil.example/share',
+    'javascript:alert(1)',
+    'data:text/html,<h1>hi</h1>',
+    'ytfeed://watch/jNQXAC9IVRw',
+    'not a url',
+    '',
+    null,
+  ]) assert.equal(isSafeExternalUrl(bad), false, String(bad))
+})
+
+test('only explicit bundled desktop HTML files under the app directory are allowed over file:', () => {
+  const { isBundledDesktopFile } = require('../links')
+  const { pathToFileURL } = require('node:url')
+  const dir = '/Applications/YT Feed.app/Contents/Resources/app'
+  const statusUrl = pathToFileURL(`${dir}/status.html`).href + '?message=Starting'
+  const stripUrl = pathToFileURL(`${dir}/tabstrip.html`).href
+  assert.equal(isBundledDesktopFile(statusUrl, dir, ['status.html']), true)
+  assert.equal(isBundledDesktopFile(stripUrl, dir, ['tabstrip.html']), true)
+  assert.equal(isBundledDesktopFile(stripUrl, dir, ['status.html']), false)
+  assert.equal(isBundledDesktopFile('file:///etc/passwd', dir, ['status.html']), false)
+  assert.equal(isBundledDesktopFile('file:///Applications/YT%20Feed.app/Contents/Resources/app/../evil.html', dir, ['status.html']), false)
+  assert.equal(isBundledDesktopFile('file://evil.example/status.html', dir, ['status.html']), false)
+  assert.equal(isBundledDesktopFile('https://example.com/status.html', dir, ['status.html']), false)
+})
+
+test('tab overview navigation allows only the app origin /tab-overview path', () => {
+  const { isOverviewUrl } = require('../links')
+  const isAppUrl = (u) => { try { return new URL(u).origin === 'http://localhost:47800' } catch { return false } }
+  assert.equal(isOverviewUrl('http://localhost:47800/tab-overview', isAppUrl), true)
+  assert.equal(isOverviewUrl('http://localhost:47800/tab-overview?x=1', isAppUrl), true)
+  assert.equal(isOverviewUrl('https://evil.example/tab-overview', isAppUrl), false)
+  assert.equal(isOverviewUrl('http://localhost:47800/', isAppUrl), false)
+  assert.equal(isOverviewUrl('http://localhost:47800/watch/jNQXAC9IVRw', isAppUrl), false)
+  assert.equal(isOverviewUrl('file:///tab-overview', isAppUrl), false)
+})

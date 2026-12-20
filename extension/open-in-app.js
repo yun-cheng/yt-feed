@@ -1129,7 +1129,8 @@ barRoot.append(barStyle, bar)
 /** The video a watch page is about, or null if this isn't a watch page. */
 function watchId() {
   if (location.pathname !== '/watch') return null
-  return new URLSearchParams(location.search).get('v')
+  const id = new URLSearchParams(location.search).get('v')
+  return id && VIDEO_ID_RE.test(id) ? id : null
 }
 
 /** Put the bar back in the action row, unless it's already sitting there. */
@@ -1289,17 +1290,17 @@ function send(sample) {
 }
 
 function sample() {
-  // Re-read on the sampler's own tick rather than on a second timer: a tab
-  // that isn't playing anything never asks, and one that is asks once a minute.
-  if (Date.now() - syncAskedAt > ASK_EVERY_MS) refreshSync(true)
-  if (!syncOn) return
-
   // `watchId` is /watch only, so Shorts report nothing — they're a
   // scroll-through, and a page of them would bury everything else in history
   // within a minute.
   const id = watchId()
   const player = mainVideo()
   if (!id || !player || player.paused || player.ended || adShowing()) return
+
+  // Re-read on the sampler's own tick rather than on a second timer: an idle
+  // or hidden tab never wakes the worker, and an active playing one asks once a minute.
+  if (!document.hidden && Date.now() - syncAskedAt > ASK_EVERY_MS) void refreshSync(true)
+  if (!syncOn) return
 
   const position = player.currentTime
   if (!position) return

@@ -37,6 +37,7 @@ app.setPath('userData', path.join(HOME, 'browser'))
 
 let tray = null
 let running = null       // what services.startAll returned
+let startupAbort = null  // AbortController for canceling startup on early quit
 let openServer = null    // loopback listener for POST /api/desktop/open
 let ready = false        // the app's first page is up
 let pendingPath = null   // a ytfeed:// link that came before that
@@ -56,6 +57,7 @@ function isAppUrl(url) {
 /** Open a link in the user's browser, tagging YouTube links with #ytfeed-web
  *  so the Chrome extension leaves them there instead of bouncing them back. */
 function openInBrowser(raw) {
+  if (!links.isSafeExternalUrl(raw)) return
   void shell.openExternal(links.markBrowserUrl(raw))
 }
 
@@ -174,6 +176,7 @@ function createFrame({ bounds = null } = {}) {
     frame.enteredForVideo = false
     const vt = frame.videoFull
     frame.videoFull = null
+    win.setWindowButtonVisibility?.(true)
     sendState(frame)
     layout(frame)
     // If macOS left fullscreen directly (green traffic light, ⌃⌘F, View menu),
@@ -237,6 +240,12 @@ function ensureStrip(frame) {
   frame.strip = strip
   frame.win.contentView.addChildView(strip)
   watchCmdHold(strip.webContents, () => frameOfStrip(strip.webContents))
+  strip.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const keepStrip = (e, to) => {
+    if (!links.isBundledDesktopFile(to, __dirname, ['tabstrip.html'])) e.preventDefault()
+  }
+  strip.webContents.on('will-navigate', keepStrip)
+  strip.webContents.on('will-redirect', keepStrip)
   // The strip never keeps the keyboard: a click on it hands it back to the page.
   strip.webContents.on('focus', () => { if (frame.active) frame.active.view.webContents.focus() })
   void strip.webContents.loadFile(path.join(__dirname, 'tabstrip.html'))
@@ -433,7 +442,7 @@ function wireTab(frame, tab) {
     return { action: 'deny' }
   })
   const keepInside = (e, to) => {
-    if (to.startsWith('file:') || isAppUrl(to)) return
+    if (isAppUrl(to) || links.isBundledDesktopFile(to, __dirname, ['status.html'])) return
     e.preventDefault()
     openInBrowser(to)
   }
@@ -531,8 +540,9 @@ function closeTab(frame, tab) {
 /** Move a tab, page and all, to `to` at `index`, shown there. A window left
  *  with no tabs closes, quietly: nothing was closed, only moved. */
 function moveTab(tab, from, to, index, { activate = true, focus = true, keepEmpty = false } = {}) {
+  const fromIndex = from.tabs.indexOf(tab)
+  if (fromIndex < 0) return
   if (from === to) {
-    const fromIndex = from.tabs.indexOf(tab)
     const at = tabsLib.moveTarget(fromIndex, index, from.tabs.length)
     from.tabs.splice(fromIndex, 1)
     from.tabs.splice(at, 0, tab)
@@ -1050,7 +1060,11 @@ function ensureOverview(frame) {
   const wc = view.webContents
   watchCmdHold(wc, () => overviewOf(wc))
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
-  wc.on('will-navigate', (e, to) => { if (!to.endsWith('/tab-overview')) e.preventDefault() })
+  const keepOverview = (e, to) => {
+    if (!links.isOverviewUrl(to, isAppUrl)) e.preventDefault()
+  }
+  wc.on('will-navigate', keepOverview)
+  wc.on('will-redirect', keepOverview)
   void wc.loadURL(`${running.url}/tab-overview`)
   return view
 }
@@ -1522,6 +1536,7 @@ function appBridge() {
     const at = tabOfContents(e.sender)
     if (!at) return false
     const { frame: f, tab } = at
+    if (!f || tab !== f.active) return false
     if (on) {
       f.videoFull = tab
       if (!f.win.isFullScreen() && !f.enteredSimpleForVideo) {
@@ -1697,10 +1712,13 @@ async function start() {
     }
     const bridge = await startOpenServer()
     openServer = bridge.server
+    startupAbort = new AbortController()
     running = await services.startAll({
       home: HOME, resources, execPath: process.execPath,
       openUrl: bridge.url, openToken: bridge.token,
+      signal: startupAbort.signal,
     })
+    startupAbort = null
     running.backend.child.on('exit', () => {
       if (quitting) return
       for (const f of frameList()) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`, f)
@@ -1721,7 +1739,8 @@ async function start() {
     pendingPath = null
     if (link && link !== '/') openTab(link)
   } catch (e) {
-    await showStatus("YT Feed couldn't start.", String(e && e.message ? e.message : e))
+    startupAbort = null
+    if (!quitting) await showStatus("YT Feed couldn't start.", String(e && e.message ? e.message : e))
   }
 }
 
@@ -1741,10 +1760,12 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (e) => {
     if (!quitting) saveSession()
     quitting = true
+    startupAbort?.abort()
     endDragPreview()
     openServer?.close()
     openServer = null
-    if (stopped || !running) {
+    const hasServices = Boolean(running) || services.hasActive()
+    if (stopped || !hasServices) {
       // A staged update replaces the app once this process has gone.
       updater?.installOnQuit({ relaunch: relaunchAfterQuit })
       return
@@ -1752,7 +1773,8 @@ if (!app.requestSingleInstanceLock()) {
     // Stop the services first: a backend killed mid-write is how SQLite files
     // get hurt, and orphans would hold the ports against the next launch.
     e.preventDefault()
-    running.stop().finally(() => { stopped = true; app.quit() })
+    const stopAll = running ? running.stop() : services.stopAll()
+    stopAll.finally(() => { stopped = true; app.quit() })
   })
   app.whenReady().then(start).catch((e) => {
     dialog.showErrorBox("YT Feed couldn't start", String(e))

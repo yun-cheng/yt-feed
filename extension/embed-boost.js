@@ -15,8 +15,21 @@
  *                 {op: 'result', ok, value, balanced} what actually happened
  */
 (() => {
-  const APP_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
+  const LOCAL_APP_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
   const MAX = 6
+
+  function isAllowedOrigin(origin) {
+    if (typeof origin !== 'string' || !origin) return false
+    if (LOCAL_APP_ORIGIN.test(origin)) return true
+    if (!document.referrer) return false
+    try {
+      const originUrl = new URL(origin)
+      if (originUrl.protocol !== 'https:' || originUrl.origin !== origin) return false
+      return new URL(document.referrer).origin === origin
+    } catch {
+      return false
+    }
+  }
 
   // Real-time loudness leveling parameters (mirrors frontend/src/hooks/audioBoost.ts).
   const TARGET_RMS = 0.11       // ~-19 dBFS comfortable speech/video target
@@ -29,7 +42,9 @@
   const TICK_MS = 100
 
   const Ctx = window.AudioContext || window.webkitAudioContext
+  const wired = new WeakMap()
   let graph = null  // { ctx, el, analyser, samples, autoGain, manualGain, compressor }
+  let buildPromise = null
   let wantBoost = 1
   let wantBalanced = false
   let currentAuto = 1
@@ -104,30 +119,43 @@
 
   /** Route this frame's player through the WebAudio graph, once. */
   async function build() {
-    const el = document.querySelector('video')
-    if (!el || !Ctx) return null
-    const ctx = new Ctx()
+    if (graph) return graph
+    if (buildPromise) return buildPromise
+    buildPromise = (async () => {
+      const el = document.querySelector('video')
+      if (!el || !Ctx) return null
+      const existing = wired.get(el)
+      if (existing) return existing
+      const ctx = new Ctx()
+      try {
+        await ctx.resume()
+      } catch {
+        /* fall through to the state check */
+      }
+      if (ctx.state !== 'running') {
+        void ctx.close().catch(() => {})
+        return null
+      }
+      const source = ctx.createMediaElementSource(el)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 1024
+      const samples = new Float32Array(analyser.fftSize)
+      const autoGain = ctx.createGain()
+      const manualGain = ctx.createGain()
+      const compressor = ctx.createDynamicsCompressor()
+      configureCompressor(compressor, wantBalanced)
+      source.connect(analyser)
+      source.connect(autoGain).connect(manualGain).connect(compressor).connect(ctx.destination)
+      el.addEventListener('play', () => { void ctx.resume().catch(() => {}) })
+      const created = { ctx, el, analyser, samples, autoGain, manualGain, compressor }
+      wired.set(el, created)
+      return created
+    })()
     try {
-      await ctx.resume()
-    } catch {
-      /* fall through to the state check */
+      return await buildPromise
+    } finally {
+      buildPromise = null
     }
-    if (ctx.state !== 'running') {
-      void ctx.close().catch(() => {})
-      return null
-    }
-    const source = ctx.createMediaElementSource(el)
-    const analyser = ctx.createAnalyser()
-    analyser.fftSize = 1024
-    const samples = new Float32Array(analyser.fftSize)
-    const autoGain = ctx.createGain()
-    const manualGain = ctx.createGain()
-    const compressor = ctx.createDynamicsCompressor()
-    configureCompressor(compressor, wantBalanced)
-    source.connect(analyser)
-    source.connect(autoGain).connect(manualGain).connect(compressor).connect(ctx.destination)
-    el.addEventListener('play', () => { void ctx.resume().catch(() => {}) })
-    return { ctx, el, analyser, samples, autoGain, manualGain, compressor }
   }
 
   function applyState() {
@@ -142,27 +170,32 @@
   function scheduleRetry() {
     if (pendingRetry) return
     pendingRetry = true
+    const el = document.querySelector('video')
+    const onTrigger = () => {
+      if (el) el.removeEventListener('play', onTrigger)
+      window.removeEventListener('pointerdown', onTrigger, true)
+      window.removeEventListener('keydown', onTrigger, true)
+      void retry()
+    }
     const retry = async () => {
-      if (graph || (!wantBalanced && wantBoost <= 1)) {
-        pendingRetry = false
-        return
-      }
+      pendingRetry = false
+      if (graph || (!wantBalanced && wantBoost <= 1)) return
       graph = await build()
       if (graph) {
-        pendingRetry = false
         applyState()
+      } else if (wantBalanced || wantBoost > 1) {
+        scheduleRetry()
       }
     }
-    const el = document.querySelector('video')
-    if (el) el.addEventListener('play', () => { void retry() }, { once: true })
-    window.addEventListener('pointerdown', () => { void retry() }, { once: true, capture: true })
-    window.addEventListener('keydown', () => { void retry() }, { once: true, capture: true })
+    if (el) el.addEventListener('play', onTrigger, { once: true })
+    window.addEventListener('pointerdown', onTrigger, { once: true, capture: true })
+    window.addEventListener('keydown', onTrigger, { once: true, capture: true })
   }
 
   window.addEventListener('message', async (e) => {
     const d = e.data
     if (!d || d.__ytFeed !== 'boost' || e.source !== window.parent) return
-    if (!APP_ORIGIN.test(e.origin)) return
+    if (!isAllowedOrigin(e.origin)) return
 
     if (d.op === 'ping') {
       if (Ctx) reply(e.origin, { op: 'ready' })
@@ -191,19 +224,23 @@
 
     if (d.op !== 'set') return
 
-    wantBoost = Math.max(1, Math.min(MAX, Number(d.value) || 1))
-    if (typeof d.balanced === 'boolean') wantBalanced = d.balanced
+    const nextBoost = Math.max(1, Math.min(MAX, Number(d.value) || 1))
+    const nextBalanced = typeof d.balanced === 'boolean' ? d.balanced : wantBalanced
     if (!graph) {
-      if (wantBoost === 1 && !wantBalanced) {
+      if (nextBoost === 1 && !nextBalanced) {
+        wantBoost = 1
+        wantBalanced = false
         reply(e.origin, { op: 'result', ok: true, value: 1, balanced: false })
         return
       }
       graph = await build()
       if (!graph) {
-        reply(e.origin, { op: 'result', ok: false, value: 1, balanced: wantBalanced })
+        reply(e.origin, { op: 'result', ok: false, value: wantBoost, balanced: wantBalanced })
         return
       }
     }
+    wantBoost = nextBoost
+    wantBalanced = nextBalanced
     applyState()
     reply(e.origin, { op: 'result', ok: true, value: wantBoost, balanced: wantBalanced })
   })

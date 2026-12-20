@@ -9,6 +9,9 @@
 // eleven characters and `t` a whole number, so a link can't point the window
 // anywhere but a watch page.
 
+const path = require('node:path')
+const { fileURLToPath } = require('node:url')
+
 const SCHEME = 'ytfeed'
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/
 // Appended to YouTube links opened deliberately in the browser ("Open on
@@ -67,4 +70,37 @@ function markBrowserUrl(raw) {
   return url.href
 }
 
-module.exports = { SCHEME, BROWSER_HASH, pathFor, youtubePath, markBrowserUrl }
+/** Only http(s) URLs may be handed to shell.openExternal (blocks file:, smb:, javascript:, etc.). */
+function isSafeExternalUrl(raw) {
+  if (typeof raw !== 'string') return false
+  try {
+    const { protocol } = new URL(raw)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/** Only explicit bundled desktop HTML files under `desktopDir` may be loaded over file:. */
+function isBundledDesktopFile(raw, desktopDir, allowedFiles = ['status.html']) {
+  if (typeof raw !== 'string' || typeof desktopDir !== 'string') return false
+  let url
+  try { url = new URL(raw) } catch { return false }
+  if (url.protocol !== 'file:') return false
+  if (url.hostname && url.hostname !== 'localhost') return false
+  let filePath
+  try { filePath = path.resolve(fileURLToPath(url)) } catch { return false }
+  const base = path.resolve(desktopDir)
+  return allowedFiles.some((name) => filePath === path.join(base, name))
+}
+
+/** Only the app's own /tab-overview page may be loaded inside the overview view. */
+function isOverviewUrl(raw, isAppUrl) {
+  if (typeof raw !== 'string' || !isAppUrl(raw)) return false
+  try { return new URL(raw).pathname === '/tab-overview' } catch { return false }
+}
+
+module.exports = {
+  SCHEME, BROWSER_HASH, pathFor, youtubePath, markBrowserUrl,
+  isSafeExternalUrl, isBundledDesktopFile, isOverviewUrl,
+}
