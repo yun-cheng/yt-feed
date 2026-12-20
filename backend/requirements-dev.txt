@@ -11,3 +11,7 @@ pytest-asyncio>=1.0
 # report --skip-covered --sort=miss`. Most of what it reports missing here is
 # the HTTP boundary (youtube_api, fetcher, llm) — see README.
 coverage>=7.6
+
+# Pure-Python Simplified -> Traditional Chinese converter exercised by
+# tests/test_generated_captions.py (optional at runtime alongside mlx-whisper).
+opencc-python-reimplemented>=0.1.7
