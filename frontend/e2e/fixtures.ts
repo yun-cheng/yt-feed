@@ -80,9 +80,21 @@ async function stubYouTube(page: Page) {
   })
 }
 
+/** Forget the window settings the account keeps (the watch filter, volume, the
+ *  panel's side…): they follow a person from one browser to the next, so
+ *  otherwise they'd follow one spec into the next too. */
+async function forgetPrefs(page: Page) {
+  const kept = Object.keys(await (await page.request.get('/api/prefs')).json())
+  for (const key of kept) {
+    const res = await page.request.put(`/api/prefs/${encodeURIComponent(key)}`, { data: { value: null } })
+    expect(res.ok()).toBe(true)
+  }
+}
+
 export const test = base.extend({
   page: async ({ page }, use) => {
     await stubYouTube(page)
+    await forgetPrefs(page)
     await use(page)
   },
 })

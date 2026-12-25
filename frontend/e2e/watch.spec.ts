@@ -8,7 +8,7 @@ const panel = (page: Page) => page.getByRole('complementary', { name: 'Panel on 
 
 async function openTab(page: Page, tab: string) {
   await page.keyboard.press('g')
-  await panel(page).getByRole('tab', { name: tab }).click()
+  await panel(page).getByRole('tab', { name: tab, exact: true }).click()
 }
 
 test('a card opens its video in the app, and the browser’s Back returns to the feed', async ({ page }) => {
@@ -44,13 +44,14 @@ test.describe('the panel', () => {
 
   test('Ask AI streams its answer, and a time in it seeks', async ({ page }) => {
     await openTab(page, 'Ask AI')
-    // The suggestions show once the thread so far has loaded. Asked before
-    // then, the empty thread arriving late would wipe the question.
-    await expect(panel(page).getByRole('button', { name: 'Short summary' })).toBeVisible()
+    // Opened on a video not asked about yet, it starts with a short summary.
+    const answers = panel(page).getByText('where the second caption comes in.')
+    await expect(answers).toHaveCount(1)
     await panel(page).getByPlaceholder('Ask about this video').fill('When does it change?')
     await page.keyboard.press('Enter')
-    await expect(panel(page).getByText('where the second caption comes in.')).toBeVisible()
-    await panel(page).getByRole('button', { name: '0:06' }).click()
+    await expect(panel(page).getByText('When does it change?')).toBeVisible()
+    await expect(answers).toHaveCount(2)
+    await panel(page).getByRole('button', { name: '0:06' }).last().click()
     await expect.poll(() => currentTime(page)).toBeCloseTo(6, 0)
   })
 
@@ -58,7 +59,7 @@ test.describe('the panel', () => {
     const empty = { labels: [], fields: [], note: '' }
     await page.request.put('/api/notes/video/e2eMarks000', { data: empty })
     await page.request.put('/api/notes/video/e2eLibOne00', { data: empty })
-    await page.reload()
+    await watch(page, 'e2eMarks000')
     await pause(page)
 
     await openTab(page, 'Notes')
@@ -80,7 +81,7 @@ test.describe('the panel', () => {
     await saved
     await expect(notes.getByText('Saved')).toBeVisible()
 
-    await page.reload()
+    await watch(page, 'e2eMarks000')
     await pause(page)
     await openTab(page, 'Notes')
     await expect(notes.getByText('comedy', { exact: true })).toBeVisible()

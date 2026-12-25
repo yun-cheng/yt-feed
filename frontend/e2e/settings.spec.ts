@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => { restore = await keepSettings(page, ['app_l
 test.afterEach(async () => { await restore() })
 
 test('the app language switches every label, and holds across a reload', async ({ page }) => {
-  await page.goto('/settings')
+  await page.goto('/settings/language')
   await choice(page, 'App language').selectOption('zh-Hant')
   await expect(page.getByRole('button', { name: '設定', exact: true }).first()).toBeVisible()
 
@@ -22,7 +22,7 @@ test('the app language switches every label, and holds across a reload', async (
 })
 
 test('the light theme lands on the page, and holds across a reload', async ({ page }) => {
-  await page.goto('/settings')
+  await page.goto('/settings/appearance')
   await choice(page, 'Theme').selectOption('light')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
 

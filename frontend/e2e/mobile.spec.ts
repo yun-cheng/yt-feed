@@ -29,7 +29,8 @@ test('the sidebar opens from its button', async ({ page }) => {
 })
 
 test('a notice above the page rides in the top bar, where it can be seen and dismissed', async ({ page }) => {
-  // The scratch server holds no YouTube token, so it always has this to say.
+  // Said when a YouTube connection has died; the scratch server never had one.
+  await page.route('**/api/youtube-token*', (route) => route.fulfill({ json: { ok: false } }))
   // Out of the fixed bar, the bar covered it and its height opened a gap
   // above the page instead.
   await page.goto('/')

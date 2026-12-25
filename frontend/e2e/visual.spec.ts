@@ -83,7 +83,7 @@ test.describe('the captions', () => {
   test('centred on the whole picture beside the panel', async ({ page }) => {
     await page.keyboard.press('g')
     const panel = page.getByRole('complementary', { name: 'Panel on the video' })
-    await expect(panel.getByRole('tab', { name: 'Comments' })).toHaveAttribute('aria-selected', 'true')
+    await expect(panel.getByRole('tab', { name: 'Comments', exact: true })).toHaveAttribute('aria-selected', 'true')
     await expect(panel.getByText('Skip to 0:12 for the good part.')).toBeVisible()
     // The player: the panel's box is its height, and the player's its width.
     const player = page.locator('video').first().locator('xpath=..')

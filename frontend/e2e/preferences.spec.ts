@@ -14,7 +14,7 @@ const muted = (page: Page) => player(page).evaluate((v: HTMLVideoElement) => v.m
 const rate = (page: Page) => player(page).evaluate((v: HTMLVideoElement) => v.playbackRate)
 
 test('a shortcut moved to another key answers there, and not on the old one', async ({ page }) => {
-  await page.goto('/settings')
+  await page.goto('/settings/player')
   const mute = page.getByRole('button', { name: 'Shortcut for Mute' })
   await mute.click()
   await page.keyboard.press('q')
@@ -29,7 +29,7 @@ test('a shortcut moved to another key answers there, and not on the old one', as
 })
 
 test('the speeds listed are the steps . takes', async ({ page }) => {
-  await page.goto('/settings')
+  await page.goto('/settings/player')
   const speeds = page.getByRole('textbox', { name: 'Playback speeds' })
   await speeds.fill('1, 1.5, 3')
   await speeds.press('Enter')
@@ -43,7 +43,7 @@ test('the speeds listed are the steps . takes', async ({ page }) => {
 })
 
 test('Home opens on the time window set in Pages', async ({ page }) => {
-  await page.goto('/settings')
+  await page.goto('/settings/pages')
   // Home's row comes first.
   const saved = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT')
   await page.getByRole('button', { name: '1w', exact: true }).first().click()
@@ -54,7 +54,7 @@ test('Home opens on the time window set in Pages', async ({ page }) => {
 })
 
 test('the panel opens on the tab Settings names', async ({ page }) => {
-  await page.goto('/settings')
+  await page.goto('/settings/player')
   await page.locator('div')
     .filter({ has: page.getByText('Panel on the video opens on', { exact: true }) })
     .filter({ has: page.locator('select') })

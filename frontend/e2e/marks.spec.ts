@@ -18,7 +18,8 @@ test('a bookmark shows a picture of its moment, and is still there after a reloa
 
   await page.keyboard.press('g')
   const panel = page.getByRole('complementary', { name: 'Panel on the video' })
-  await panel.getByRole('tab', { name: 'Bookmarks' }).click()
+  await panel.getByRole('tab', { name: 'Chapters, Bookmarks & Repeat' }).click()
+  await panel.getByRole('tab', { name: /^Bookmarks/ }).click()
   const row = panel.getByRole('button', { name: /0:05/ })
   await expect(row).toBeVisible()
   await expect(row.getByTestId('moment-thumb')).toHaveAttribute('src', /^blob:/)
@@ -26,7 +27,8 @@ test('a bookmark shows a picture of its moment, and is still there after a reloa
   // Opened afresh: the bookmark comes back from the server, not the page.
   await watch(page, VIDEO)
   await page.keyboard.press('g')
-  await panel.getByRole('tab', { name: 'Bookmarks' }).click()
+  await panel.getByRole('tab', { name: 'Chapters, Bookmarks & Repeat' }).click()
+  await panel.getByRole('tab', { name: /^Bookmarks/ }).click()
   await expect(panel.getByRole('button', { name: /0:05/ })).toBeVisible()
 })
 
