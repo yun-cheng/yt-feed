@@ -1016,8 +1016,7 @@ YouTube IFrame player over the thumbnail and drives it directly:
 - **Mute is per-video**; only **volume** is shared and persisted, via
   `hooks/audioStore.ts` (a tiny `useSyncExternalStore`). Every value it takes is
   **snapped to a multiple of 5** (`VOLUME_STEP`), so a drag can't leave it on 48.
-  The **boost** (`hooks/audioBoost.ts`) is the opposite scope — see the control
-  bar below.
+  **Balanced volume** is kept with it — see the control bar below.
 - The thumbnail is held over the player until real frames render (avoids a blank
   card during the ~1–2s embed load), with a dim-to-black loading cue.
 - Captions are **rendered by us** from the `/api/feed/captions` transcript (not
@@ -2343,8 +2342,8 @@ never revisited:
 **Our own control bar** replaces the browser's native one, which can't show a
 scrub preview. It carries play/pause, mute + a volume slider with the level beside it as a
 percentage (the shared, persisted store, so a level set here follows you to the
-next video; the slider pops up over the button on hover, but the percentage is
-always on the bar), a **boost** slider as that popup's second column (below), a
+next video; the slider is in a panel that opens over the button on hover, with the
+**volume balance** settings (below) above it, but the percentage is always on the bar), a
 **speed** menu (below), the clock,
 the CC button, pin and fullscreen — everything with a keyboard equivalent
 (`k`, `m`, `c`, `p`, `f`, `,`/`.`). It shows while the pointer is over the player or while paused,
@@ -2371,40 +2370,55 @@ raises it, pausing included.
   does; the key handler is bound once, so it would otherwise keep answering with
   whatever the setting was when the page opened.
 
-The **volume boost** (`hooks/audioBoost.ts`) is the volume popup's second
-column, and deliberately not the same thing as the first. The shared volume is one level
-for everything you watch and stops at 100% — the loudest the file is. Some videos
-are simply mixed quiet, and turning the shared level up to compensate makes the
-*next* video shout. So the boost belongs to the video instead: 1× to 6× (+10) in
-half steps, multiplying the element's own volume, **reset whenever `src`
-changes**. The chain ends in a **limiter** (a `DynamicsCompressorNode` at −6dB,
-12:1, 3ms attack): plain gain on a track that already peaks near full scale
-clips rather than gets louder, so past about 4× the extra range is only worth
-having if the peaks are held down while the quiet parts keep climbing. The
-column's head is its level, and a click on it toggles 1× ↔ 2×; the slider is
-the fine control. The level is counted in steps above normal — +0, +1, +2 for
-1×, 1.5×, 2× (`boostLabel`) — since a multiplier's halves read as more precision
-than a "louder, by this much" control has; the tooltip keeps the multiplier. On
-the bar itself it shows only while it's above +0, since there it would be a
-number that never moves next to one that does.
+**Balanced volume** (`hooks/balancedVolume.ts`) lets the shared volume stay where
+you like it. Its three settings are in the volume panel, over the slider,
+kept for every video and across refreshes. The dot by the percentage means
+Balanced; Even voices shows its own sign there.
 
-- **It needs the audio**, so the page can only do this where we serve the file — a
-  download or a local folder. The embed is a cross-origin iframe: its audio is
-  not ours to route, and nothing in the IFrame API amplifies.
-- **Over the embed the same control works through the extension** — `useRemoteBoost`
-  pings the iframe, and `extension/embed-boost.js`, which runs *inside* it, applies
-  the gain there and reports back. The control appears only once that ping is
-  answered, so without the extension there's no button rather than a dead one, and
-  a `result` saying the frame couldn't do it puts the slider back to 1×. The
-  protocol is in [extension/README.md](../extension/README.md).
-- **The WebAudio graph is built lazily**, on the first raise above 1×.
-  `createMediaElementSource` is a one-way door — from then on the element's sound
-  reaches the speakers only through our graph — so a context that couldn't start
-  would mean silence, not a missing boost. That first raise is a click, which is
-  the gesture that lets the context run. Untouched, the ordinary path never goes
-  near WebAudio.
-- **The graph belongs to the element, not the video.** Moving to the next video
-  reuses it (an element can only be tapped once) and just sets the gain back to 1.
+| Setting | What it does |
+|---|---|
+| Off | the sound as it was uploaded |
+| **Balanced** (`video`, the default) | one gain for the whole video, to −14 LUFS, so its soft and loud parts keep their difference |
+| Even voices (`voices`) | follows the sound as it goes, bringing up a quiet speaker within a video. It flattens music |
+
+**Balanced** needs to know how loud the whole video is. YouTube says so of its own
+(`playerConfig.audioConfig.loudnessDb`), and the backend measures a file the first
+time it's played (`/loudness`, see [backend/README.md](../backend/README.md)). For a
+broadcast, a direct stream, or a file still being measured, `learnLevel` works it out
+from what has played: freely for five seconds, then half a decibel a second, and down
+at once for something loud.
+
+- **YouTube turns loud videos down itself** and leaves quiet ones quiet, so over the
+  embed only the quiet ones are turned up.
+- **Turned down, the sound is only turned down.** Turned up (18dB at most), it goes
+  through a limiter that catches the peaks.
+- **An ad in front of a quiet video isn't turned up** with it.
+
+**Even voices** takes the loudness of the last moment ten times a second, weighted
+the way loudness is measured (rumble counts for little, voices for more), follows it,
+and sets a gain between −12dB and +18dB. A light compressor evens out the rest.
+
+- **Pauses hold the gain.** Anything 15dB under the programme is a pause in it
+  until it has lasted two seconds, so the room isn't lifted between sentences.
+  Below −50dB nothing is followed at all.
+- **Down fast, up slowly**: a shout is caught in a quarter of a second, and the
+  gain at most doubles in one.
+
+For both:
+
+- **The slider still means what it says.** An element's volume is applied before
+  WebAudio sees the sound, so it's divided back out of what's measured. YouTube's
+  own turning-down goes through the same volume and stays in: it's what you hear.
+- **Off is off**: the sound goes round both the gain and the compressor.
+- **The embed is levelled by the extension.** Its audio is out of a page's reach, so
+  `useEmbedBalance` asks `extension/embed-boost.js`, which runs inside the frame, and
+  the button shows once that has answered. The numbers and the levelling are mirrored
+  there, and `embedBoost.test.ts` holds the two to the same gains. The protocol is in
+  [extension/README.md](../extension/README.md).
+- **An element is tapped only while it plays aloud and the context runs.**
+  `createMediaElementSource` is a one-way door — from then on the element is heard
+  only through our graph — so a context that couldn't start would mean silence.
+  Paused for five seconds, the context is suspended and lets the audio device go.
 
 **Playback speed** is the last of the per-video controls in that row, and the one
 thing `controls=0` takes away from the embed that we hand straight back. It ships
@@ -2621,16 +2635,11 @@ to the rule that hides it, at equal specificity, on a desktop as well.
 
 What that covers today: deleting a playlist, deleting a mark, dismissing a
 summary notification, removing a local folder, hiding a channel, and the volume
-and audio-boost sliders in our own control bar (`SLIDER_POPUP`: with a pointer
-they pop up together over the mute button, flush against it, as two columns
-(`SliderColumn`) — volume the button's width and straight above it, boost to its
-right — each with its value at the top and ruler ticks along the track, long and
-short alternating (volume every 10%, boost every half). Opening it moves nothing
-else in the row; without a pointer the same two sit in the row as plain
-horizontal sliders, always open, each after its value. The input fills its column
-and is transparent, and the component draws the track, fill and ticks behind it
-on the thumb's centre, whose diameter `THUMB` has to match `.popup-slider` in
-`index.css`). Three reveals are deliberately
+slider in our own control bar (with a pointer it's in a panel that opens over the
+mute button, under the balance settings; without one it sits in the row, always open,
+and a button beside it opens those settings. The input is transparent, and
+the component draws the track and fill behind it; `.volume-slider` in `index.css`
+is the thumb). Three reveals are deliberately
 left alone — the preview's volume slider and scrubber knob, and the up-next
 peek — because they live inside a hover preview a phone never opens.
 
@@ -2806,7 +2815,7 @@ own Chromium can't decode H.264, and Chrome needs no download.
 | `history.spec.ts` | a video reopens where it was left, one left near its end starts over, and History lists it and gives it back after a removal is undone |
 | `library.spec.ts` | Save to Watch Later and find it there; a playlist made from a card's menu holding the video, with a removal undone; the card's playlist badge appearing on a save, left off on that playlist's own page, and gone after a removal; a card badging its video's labels and fields but not its note; Imported listing its videos, with a removal undone; and the page-scoped search on Downloads, History, Watch Later and Imported narrowing each list |
 | `local.spec.ts` | a folder added by path lists its files with the lengths ffprobe read, and plays one |
-| `player.spec.ts` | the keys, read off the `<video>` itself: `k` play/pause, `j` `l` and the arrows seeking by their step, `.` `,` the speed (and the bar showing it), `m` and the volume arrows; the volume boost switching on without an error from its WebAudio graph and gone on coming back; and focus mode keeping the bar down while paused until the pointer is over the video, and holding across a reload |
+| `player.spec.ts` | the keys, read off the `<video>` itself: `k` play/pause, `j` `l` and the arrows seeking by their step, `.` `,` the speed (and the bar showing it), `m` and the volume arrows; balanced volume on from the start, each setting chosen in the volume panel with the video playing on through its WebAudio graph, and the choice holding on the next video; and focus mode keeping the bar down while paused until the pointer is over the video, and holding across a reload |
 | `settings.spec.ts` | the app language and the light theme taking over the page and holding across a reload — then put back, since the whole suite shares one account |
 | `mobile.spec.ts` | at 375px wide, the feed, Settings, History, Downloads and the watch page never scroll sideways, the watch page's Back stays on screen, the sidebar opens from its button, and a notice above the page rides in the fixed top bar, where it can be read and dismissed without leaving a gap |
 | `filters.spec.ts` | Shorts as a feed of its own; the watched hidden until Watched is picked; a length chip; a tag chip and its − exclusion; Summarised |

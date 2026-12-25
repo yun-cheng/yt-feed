@@ -10,9 +10,10 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { useVolume, setAudioVolume, useBalancedVolume, setBalancedVolume, VOLUME_STEP } from '../hooks/audioStore'
+import { useVolume, setAudioVolume, useBalance, setBalance, BALANCES, VOLUME_STEP } from '../hooks/audioStore'
+import type { Balance } from '../hooks/audioStore'
 import { useFocusMode, setFocusMode } from '../hooks/focusMode'
-import { useBoost, useRemoteBoost, boostSupported, MAX_BOOST } from '../hooks/audioBoost'
+import { useFileBalance, useFileLoudness, useEmbedBalance, balanceSupported } from '../hooks/balancedVolume'
 import { formatTime } from '../lib/time'
 import { storyboardFrame, scaleToWidth } from '../lib/storyboard'
 import type { StoryboardInfo } from '../lib/storyboard'
@@ -54,34 +55,6 @@ import { BadgeWhen, MenuColumn, SkipColumn, SkipLabel, SpeedStepper } from './Sp
  */
 export const BAR_BUTTON =
   'flex h-10 w-12 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10'
-
-/** Unified horizontal volume + boost scale:
- *  - 0..100: normal global volume (0%..100%, step 5)
- *  - 105..150: per-video boost past 100% (125%..350%, +25% per 5 slider units)
- *  Giving 0..100% two-thirds of the track keeps everyday volume control precise
- *  while letting you drag or scroll smoothly into boost on the same bar. */
-export const UNIFIED_MAX = 150
-
-export function unifiedToAudio(u: number): { volume: number; boost: number } {
-  const clamped = Math.max(0, Math.min(UNIFIED_MAX, u))
-  if (clamped <= 100) return { volume: clamped, boost: 1 }
-  const boost = Math.round((1 + (clamped - 100) * 0.05) * 100) / 100
-  return { volume: 100, boost: Math.min(MAX_BOOST, boost) }
-}
-
-export function audioToUnified(volume: number, muted: boolean, boost: number, canBoost: boolean): number {
-  if (muted || volume <= 0) return 0
-  if (canBoost && boost > 1) {
-    return Math.min(UNIFIED_MAX, 100 + Math.round((boost - 1) / 0.05))
-  }
-  return Math.max(0, Math.min(100, volume))
-}
-
-export function volumeDisplayPercent(volume: number, muted: boolean, boost: number, canBoost: boolean): number {
-  if (muted || volume <= 0) return 0
-  if (canBoost && boost > 1) return Math.round(boost * 100)
-  return volume
-}
 
 // The scrub popup's size. Both sources render into it: the local <video>, and a
 // storyboard frame scaled to match (see `sbFrame` below).
@@ -212,6 +185,24 @@ export function playerIsLive(p: PlayerApi | null | undefined): boolean {
  *  tighter than it would leave the "jump to live" button lit the whole time. */
 export const LIVE_EDGE_SEC = 10
 
+const balanceName = (b: Balance) =>
+  b === 'off' ? t('Off') : b === 'video' ? t('Balanced') : t('Even voices')
+const balanceHint = (b: Balance) =>
+  b === 'off' ? t('The sound as it was uploaded')
+    : b === 'video' ? t('Videos match each other. Best for music')
+      : t('Also brings up quiet speakers in a video')
+
+/** Bars for the level; for Even voices, someone talking. */
+function BalanceIcon({ balance, className }: { balance: Balance; className: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" aria-hidden>
+      {balance === 'voices'
+        ? <path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.3 2.9-5.5 6.5-5.5s6.5 2.2 6.5 5.5M16.5 5.5a4 4 0 0 1 0 4M19.5 3a8 8 0 0 1 0 9" />
+        : <path d="M4 10v4M8 6v12M12 9v6M16 5v14M20 10v4" />}
+    </svg>
+  )
+}
+
 /** Our control bar, in place of the player's own.
  *
  *  For a file on disk it replaces the browser's native bar, which can't show a
@@ -244,7 +235,7 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   audioRef?: RefObject<HTMLAudioElement | null>
   player?: RefObject<PlayerApi | null>
   src?: string
-  /** Video identifier for embed bridges (boost + quality) so per-video state resets cleanly. */
+  /** Video identifier for embed bridges (balance + quality) so per-video state resets cleanly. */
   embedKey?: string
   /** Channel ID for per-channel audio track memory. */
   channelId?: string | null
@@ -253,8 +244,8 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   storyboard?: StoryboardInfo | null
   hovering: boolean
   onFullscreen: () => void
-  // Where the embed's iframe lives, for the per-video boost: the gain happens
-  // inside that frame (see audioBoost's useRemoteBoost). Unused with `videoRef`,
+  // Where the embed's iframe lives, for balanced volume: the levelling happens
+  // inside that frame (see balancedVolume's useEmbedBalance). Unused with `videoRef`,
   // whose element we can route ourselves.
   embedHost?: RefObject<HTMLElement | null>
   // The page's "next video" button, sitting where YouTube puts it: immediately
@@ -324,6 +315,7 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   const [qualityMenu, setQualityMenu] = useState(false)
   const qualityRef = useRef<HTMLDivElement>(null)
   const qualityHoverRef = useRef(false)
+  const [balanceMenu, setBalanceMenu] = useState(false)
   const [audioMenu, setAudioMenu] = useState(false)
   const audioMenuRef = useRef<HTMLDivElement>(null)
   const audioHoverRef = useRef(false)
@@ -331,17 +323,16 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   // The slider reads and writes the SHARED volume (the same store the previews
   // and the embed use), so a level set here follows you to the next video.
   const volume = useVolume()
-  const balanced = useBalancedVolume()
-  // Per-video boost past 100% + real-time Balanced Volume loudness leveling.
+  const balance = useBalance()
   const noElement = useRef<HTMLMediaElement | null>(null)
   const noHost = useRef<HTMLElement | null>(null)
-  const boostElRef: RefObject<HTMLMediaElement | null> = audioRef ?? videoRef ?? noElement
-  const local = useBoost(boostElRef, embedKey ?? src, Boolean(videoRef && balanced))
-  const remote = useRemoteBoost(embedHost ?? noHost, embedKey ?? src, Boolean(!videoRef && balanced))
+  const soundRef: RefObject<HTMLMediaElement | null> = audioRef ?? videoRef ?? noElement
+  const fileBalance = videoRef ? balance : 'off'
+  useFileBalance(soundRef, embedKey ?? src, fileBalance, useFileLoudness(src, fileBalance === 'video'))
+  const embedBalance = useEmbedBalance(embedHost ?? noHost, embedKey ?? src, videoRef ? 'off' : balance, volume)
   const remoteQuality = useRemoteQuality(embedHost ?? noHost, embedKey ?? src, !videoRef)
   const remoteAudio = useRemoteAudioTrack(embedHost ?? noHost, embedKey ?? src, channelId, !videoRef)
-  const { boost, setBoost } = videoRef ? local : remote
-  const canBoost = videoRef ? boostSupported() : remote.available
+  const canBalance = videoRef ? balanceSupported() : embedBalance.available
   const volGroupRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const scrubRef = useRef<HTMLVideoElement>(null)
@@ -456,6 +447,15 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   }, [qualityMenu])
 
   useEffect(() => {
+    if (!balanceMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (volGroupRef.current && !volGroupRef.current.contains(e.target as Node)) setBalanceMenu(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [balanceMenu])
+
+  useEffect(() => {
     if (!audioMenu) return
     const onDown = (e: MouseEvent) => {
       if (audioMenuRef.current && !audioMenuRef.current.contains(e.target as Node)) setAudioMenu(false)
@@ -501,7 +501,7 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   const focus = useFocusMode()
   // An open menu keeps the bar up in either mode: it's a menu you opened, and
   // fading it out from under the cursor would be the bar cancelling a choice.
-  const show = (focus ? hovering : hovering || paused) || rateMenu || qualityMenu || audioMenu
+  const show = (focus ? hovering : hovering || paused) || rateMenu || qualityMenu || audioMenu || balanceMenu
   useEffect(() => { onShown?.(show) }, [show])  // eslint-disable-line react-hooks/exhaustive-deps
   // On a broadcast the track's length is an edge the play head is allowed to
   // pass (see sync), and reads a hair past even at the real one (the two are
@@ -541,32 +541,25 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   // beneath, the way it does on any player. The controls' padding counts as
   // controls: a press on the strip under the buttons used to fall through to
   // the video and play or pause it.
-  const unifiedMax = canBoost ? UNIFIED_MAX : 100
-  const unifiedValue = audioToUnified(volume, muted, boost, canBoost)
-  const displayPct = volumeDisplayPercent(volume, muted, boost, canBoost)
-  const isBoosted = canBoost && !muted && volume > 0 && boost > 1
+  const shownVolume = muted ? 0 : volume
 
-  const applyUnified = (u: number) => {
-    const capped = Math.max(0, Math.min(unifiedMax, u))
-    const next = unifiedToAudio(capped)
-    if (next.volume > 0) api()?.unMute()
-    setAudioVolume(next.volume)
-    if (canBoost) setBoost(next.boost)
+  const applyVolume = (v: number) => {
+    if (v > 0) api()?.unMute()
+    setAudioVolume(v)
   }
 
   // Non-passive wheel listener on the volume cluster so scrolling over the
   // mute icon, slider, or percentage steps volume smoothly without scrolling the page.
-  const wheelStateRef = useRef({ unifiedValue, unifiedMax, applyUnified })
-  wheelStateRef.current = { unifiedValue, unifiedMax, applyUnified }
+  const wheelStateRef = useRef({ shownVolume, applyVolume })
+  wheelStateRef.current = { shownVolume, applyVolume }
   useEffect(() => {
     const el = volGroupRef.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY === 0) return
       e.preventDefault()
-      const { unifiedValue: cur, unifiedMax: max, applyUnified: apply } = wheelStateRef.current
-      const step = e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP
-      apply(Math.max(0, Math.min(max, cur + step)))
+      const { shownVolume: cur, applyVolume: apply } = wheelStateRef.current
+      apply(cur + (e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
@@ -711,16 +704,10 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
             </svg>
           </button>
           {nextControl}
-          {/* Mute, and the volume popup over it (see SLIDER_POPUP). Boost is the
-              popup's second column, deliberately NOT the same scope as the
-              first: volume is how loud you like things; boost is how quiet this
-              particular video was mixed, and it goes with the video rather than
-              with you. */}
-          {/* Unified volume + boost + Balanced Volume: hovering reveals a single
-              vertical column directly above the mute button (0–100% white on the
-              bottom two-thirds, 100% notch, amber 125–350% boost on top, Balanced
-              Volume toggle at the bottom closest to the cursor), while mouse wheel
-              adjusts anywhere over the cluster. */}
+          {/* Mute, and the volume over it: hovering opens one panel, the slider
+              at its foot, closest to the cursor, and how the volume is balanced
+              above. On touch the slider sits in the row and a button opens the
+              rest. The mouse wheel adjusts the volume anywhere over the cluster. */}
           <div ref={volGroupRef} className="group/vol relative flex items-center" data-testid="volume-group">
             <button
               onClick={() => { const p = api(); if (!p) return; if (p.isMuted()) p.unMute(); else p.mute() }}
@@ -736,103 +723,92 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
             <div
               className="flex items-center hoverable:invisible hoverable:absolute hoverable:bottom-full hoverable:left-0 hoverable:z-10 hoverable:pb-1 hoverable:opacity-0 transition-opacity duration-150 hoverable:group-hover/vol:visible hoverable:group-hover/vol:opacity-100 hoverable:group-has-[:focus-visible]/vol:visible hoverable:group-has-[:focus-visible]/vol:opacity-100 hoverable:group-has-[:active]/vol:visible hoverable:group-has-[:active]/vol:opacity-100"
             >
-              <div className="flex items-center gap-2 hoverable:w-12 hoverable:flex-col hoverable:gap-1.5 hoverable:rounded-xl hoverable:bg-shade-28/95 hoverable:pb-1.5 hoverable:pt-2 hoverable:shadow-2xl hoverable:ring-1 hoverable:ring-white/10 hoverable:backdrop-blur-md">
-                <span className={`hidden text-[11px] font-semibold leading-none tabular-nums hoverable:inline ${isBoosted ? 'text-amber-300' : 'text-white'}`}>
-                  {displayPct}%
-                </span>
-                {/* Slider track: horizontal on touch, vertical bottom-to-top in the hover popup. */}
-                <div className="relative flex h-6 w-24 shrink-0 items-center hoverable:h-32 hoverable:w-full hoverable:justify-center">
-                  {/* Horizontal track (touch only) */}
-                  <div aria-hidden className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-white/30 hoverable:hidden" />
-                  <div
-                    aria-hidden
-                    className="pointer-events-none absolute left-0 h-1 rounded-full bg-white hoverable:hidden"
-                    style={{ width: `${(Math.min(unifiedValue, 100) / unifiedMax) * 100}%` }}
-                  />
-                  {canBoost && unifiedValue > 100 && (
+              <div className={`flex items-center gap-2 hoverable:flex-col-reverse hoverable:items-stretch hoverable:gap-0 hoverable:overflow-hidden hoverable:rounded-lg hoverable:bg-shade-28 hoverable:shadow-2xl hoverable:ring-1 hoverable:ring-white/10 ${canBalance ? 'hoverable:w-72' : 'hoverable:w-44'}`}>
+                <div className="hoverable:px-3 hoverable:py-2">
+                  <div className="relative flex h-6 w-24 shrink-0 items-center hoverable:w-full">
+                    <div aria-hidden className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-white/30" />
                     <div
                       aria-hidden
-                      className="pointer-events-none absolute h-1 rounded-r-full bg-amber-400 hoverable:hidden"
-                      style={{
-                        left: `${(100 / unifiedMax) * 100}%`,
-                        width: `${((unifiedValue - 100) / unifiedMax) * 100}%`,
-                      }}
+                      className="pointer-events-none absolute left-0 h-1 rounded-full bg-white"
+                      // To the middle of the 12px thumb, which stops at the ends.
+                      style={{ width: `calc(6px + (100% - 12px) * ${shownVolume / 100})` }}
                     />
-                  )}
-                  {/* Vertical track (hover popup) */}
-                  <div aria-hidden className="pointer-events-none absolute inset-0 hidden hoverable:block">
-                    <div className="absolute left-1/2 w-1 -translate-x-1/2 rounded-full bg-white/30" style={{ top: 6, bottom: 6 }} />
-                    <div
-                      className="absolute left-1/2 w-1 -translate-x-1/2 rounded-full bg-white"
-                      style={{
-                        bottom: 6,
-                        height: `calc((100% - 12px) * ${Math.min(unifiedValue, 100) / unifiedMax})`,
-                      }}
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={VOLUME_STEP}
+                      value={shownVolume}
+                      onChange={(e) => applyVolume(Number(e.target.value))}
+                      title={t('Volume ({up}/{down})', { up: shortcutLabel('volumeUp'), down: shortcutLabel('volumeDown') })}
+                      aria-label={t('Volume')}
+                      className="volume-slider relative h-full w-full cursor-pointer"
                     />
-                    {canBoost && (
-                      <>
-                        {unifiedValue > 100 && (
-                          <div
-                            className="absolute left-1/2 w-1 -translate-x-1/2 rounded-t-full bg-amber-400"
-                            style={{
-                              bottom: `calc(6px + (100% - 12px) * ${100 / unifiedMax})`,
-                              height: `calc((100% - 12px) * ${(unifiedValue - 100) / unifiedMax})`,
-                            }}
-                          />
-                        )}
-                        <div
-                          className="absolute left-1/2 h-0.5 w-3.5 -translate-x-1/2 rounded-full bg-white/75"
-                          style={{ bottom: `calc(6px + (100% - 12px) * ${100 / unifiedMax})` }}
-                        />
-                      </>
-                    )}
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={unifiedMax}
-                    step={VOLUME_STEP}
-                    value={unifiedValue}
-                    onChange={(e) => applyUnified(Number(e.target.value))}
-                    title={t('Volume ({up}/{down})', { up: shortcutLabel('volumeUp'), down: shortcutLabel('volumeDown') })}
-                    aria-label={t('Volume')}
-                    className="volume-slider relative h-full w-full cursor-pointer"
-                  />
                 </div>
-                {canBoost && (
-                  <div className="hoverable:flex hoverable:w-full hoverable:justify-center hoverable:border-t hoverable:border-white/10 hoverable:pt-1.5">
+                {canBalance && (
+                  <>
                     <button
                       type="button"
-                      onClick={() => setBalancedVolume(!balanced)}
-                      aria-pressed={balanced}
-                      aria-label={t('Balanced volume')}
-                      title={balanced
-                        ? t('Balanced volume: on — auto-levels quiet and loud videos')
-                        : t('Balanced volume: off — auto-level quiet and loud videos')}
-                      data-testid="balanced-volume-button"
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors ${
-                        balanced
-                          ? 'bg-tint-3ea6ff/20 text-tint-3ea6ff ring-1 ring-tint-3ea6ff/40 hover:bg-tint-3ea6ff/30'
-                          : 'text-white/70 hover:bg-white/15 hover:text-white'
+                      onClick={() => setBalanceMenu((v) => !v)}
+                      aria-expanded={balanceMenu}
+                      aria-label={t('Volume balance')}
+                      title={t('Volume balance: {mode}', { mode: balanceName(balance) })}
+                      data-testid="balance-button"
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors hoverable:hidden ${
+                        balance !== 'off' ? 'bg-tint-3ea6ff/20 text-tint-3ea6ff ring-1 ring-tint-3ea6ff/40' : 'text-white/70'
                       }`}
                     >
-                      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" aria-hidden>
-                        <path d="M4 10v4M8 6v12M12 9v6M16 5v14M20 10v4" />
-                      </svg>
+                      <BalanceIcon balance={balance} className="h-4 w-4" />
                     </button>
-                  </div>
+                    <div
+                      role="radiogroup"
+                      aria-label={t('Volume balance')}
+                      data-testid="balance-options"
+                      className={`${balanceMenu ? '' : 'hidden'} absolute bottom-full left-0 z-10 w-72 rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10 hoverable:static hoverable:block hoverable:w-full hoverable:rounded-none hoverable:border-b hoverable:border-white/10 hoverable:shadow-none hoverable:ring-0`}
+                    >
+                      {/* Not on touch, where a small player hasn't the height for it. */}
+                      <div className="hidden px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/50 hoverable:block">
+                        {t('Volume balance')}
+                      </div>
+                      {BALANCES.map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          role="radio"
+                          aria-checked={balance === b}
+                          onClick={() => { setBalance(b); setBalanceMenu(false) }}
+                          className="flex w-full items-start gap-2 px-3 py-1.5 text-left transition-colors hover:bg-white/10"
+                          data-testid={`balance-option-${b}`}
+                        >
+                          <span className="w-3.5 shrink-0 text-center text-xs leading-5 text-white">
+                            {balance === b ? '✓' : ''}
+                          </span>
+                          <span className="flex-1">
+                            <span className="block leading-5">{balanceName(b)}</span>
+                            <span className="block text-xs leading-4 text-white/60">{balanceHint(b)}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
                 )}
               </div>
             </div>
             <span
               data-testid="volume-readout"
-              className={`-ml-1.5 mr-1 inline-flex min-w-[2.25rem] items-center gap-1 text-left text-xs font-medium tabular-nums transition-colors ${
-                isBoosted ? 'text-amber-300' : 'text-white/90'
-              }`}
+              className="ml-1.5 mr-1 inline-flex min-w-[2.25rem] hoverable:-ml-1.5 items-center gap-1 text-left text-xs font-medium tabular-nums text-white/90"
             >
-              {displayPct}%
-              {canBoost && balanced && (
-                <span className="h-1.5 w-1.5 rounded-full bg-tint-3ea6ff" title={t('Balanced volume')} aria-hidden />
+              {shownVolume}%
+              {/* A dot for Balanced; Even voices shows its own sign, as it's the
+                  one worth remembering to turn off before music. */}
+              {canBalance && balance === 'video' && (
+                <span className="h-1.5 w-1.5 rounded-full bg-tint-3ea6ff" title={t('Balanced')} aria-hidden />
+              )}
+              {canBalance && balance === 'voices' && (
+                <span title={t('Even voices')} data-testid="even-voices-sign">
+                  <BalanceIcon balance="voices" className="h-3.5 w-3.5 text-tint-3ea6ff" />
+                </span>
               )}
             </span>
           </div>

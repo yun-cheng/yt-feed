@@ -17,7 +17,7 @@ function build() {
   return player.buildPlayerExtension({ sourceDir: extensionDir, outDir: out })
 }
 
-test("it carries the extension's own stylesheet and boost script, unchanged", () => {
+test("it carries the extension's own stylesheet and volume script, unchanged", () => {
   const out = build()
   for (const name of player.SOURCES) {
     assert.equal(fs.readFileSync(path.join(out, name), 'utf8'),
@@ -28,12 +28,13 @@ test("it carries the extension's own stylesheet and boost script, unchanged", ()
 test('they run where the browser extension runs them: in YouTube\'s embeds, at document start', () => {
   const ours = JSON.parse(fs.readFileSync(path.join(build(), 'manifest.json'), 'utf8'))
   const theirs = JSON.parse(fs.readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'))
-  const embed = (m) => m.content_scripts.find((c) => c.js?.includes('embed-boost.js'))
-  const quality = (m) => m.content_scripts.find((c) => c.js?.includes('embed-quality.js'))
+  const style = (m) => m.content_scripts.find((c) => c.css?.includes('embed.css'))
+  const scripts = (m) => m.content_scripts.find((c) => c.js?.includes('embed-boost.js'))
   const pick = ({ matches, all_frames, run_at, world, css, js }) => ({ matches, all_frames, run_at, world, css, js })
-  assert.deepEqual(pick(embed(ours)), pick(embed(theirs)))
-  assert.deepEqual(pick(quality(ours)), pick(quality(theirs)))
-  assert.equal(quality(ours).world, 'MAIN')
+  assert.deepEqual(pick(style(ours)), pick(style(theirs)))
+  assert.deepEqual(pick(scripts(ours)), pick(scripts(theirs)))
+  assert.equal(scripts(ours).world, 'MAIN')
+  assert.deepEqual(scripts(ours).js, ['embed-boost.js', 'embed-quality.js'])
 })
 
 test("the app's pages get the flag before any of the app's own code runs", () => {

@@ -358,6 +358,7 @@ class Download(Base):
     status = Column(String, default="downloading")  # downloading | ready | error
     error = Column(Text, default="")
     filesize = Column(BigInteger, default=0)
+    loudness = Column(Float, nullable=True)  # LUFS; NULL until measured (loudness.py)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -542,6 +543,7 @@ class LocalVideo(Base):
     probed = Column(Boolean, nullable=False, default=False, server_default="0")
     filesize = Column(BigInteger, default=0)
     mtime = Column(Float, default=0.0)
+    loudness = Column(Float, nullable=True)  # LUFS; NULL until measured (loudness.py)
     position_seconds = Column(Float, nullable=False, default=0.0)
     watched = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime, default=datetime.utcnow)

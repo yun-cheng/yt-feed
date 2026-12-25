@@ -387,8 +387,8 @@ button, a, [role="button"] {
   cursor: pointer;
 }
 
-/* Unified volume + boost range input in LocalControls: horizontal inline on
-   touch devices, vertical bottom-to-top inside the hover popup with a pointer. */
+/* Volume range input in LocalControls: in the row on touch devices, at the foot
+   of the hover panel with a pointer. */
 .volume-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -421,15 +421,6 @@ button, a, [role="button"] {
 .volume-slider:focus-visible::-moz-range-thumb {
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.4);
 }
-@media (hover: hover) {
-  .volume-slider {
-    writing-mode: vertical-lr;
-    direction: rtl;
-    width: 100%;
-    height: 100%;
-  }
-}
-
 .no-scrollbar {
   scrollbar-width: none !important;
 }

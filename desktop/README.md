@@ -9,7 +9,7 @@ Built in stages, all four done:
 
 1. **App shell**: the window, the services behind it, a data folder of its
    own, the menu-bar icon. Runs from the repository.
-2. **The player**: YouTube's overlays hidden and the volume boost, built in
+2. **The player**: YouTube's overlays hidden and balanced volume, built in
    rather than from the extension; sound without a click.
 3. **The extension**: its youtube.com buttons reach the app, and "open in YT
    Feed" opens videos in it through `ytfeed://` links.
@@ -190,8 +190,8 @@ everything else works.
   crashed run left behind is stopped on the next launch (its pid is in `run/`).
 - **The player** gets what the extension's player half does in a browser,
   built in (`player.js`): at launch the app makes a small extension of its own
-  from `extension/embed.css` and `extension/embed-boost.js` (one copy of each,
-  shared with the browser extension) plus the flag that tells the app they're
+  from `extension/embed.css`, `embed-boost.js` and `embed-quality.js` (one copy of
+  each, shared with the browser extension) plus the flag that tells the app they're
   there, and loads it into the window. Electron runs its content scripts as
   Chrome would, at document start in YouTube's frames. The window also lets a
   video start with sound without a click, which a browser allows only after
@@ -241,7 +241,7 @@ npm run smoke:packaged   # the same, against dist/mac-arm64/YT Feed.app (npm run
 The smoke run checks a first launch (opens on the feed, set up and signed in;
 it skips the welcome screen), a
 watch page (plays with sound without a click, under the app's own bar with
-YouTube's overlays hidden, and the volume boost answers), that closing the
+YouTube's overlays hidden, and the volume script answers), that closing the
 window keeps it serving, that Quit stops both services, that a second launch
 opens onto the same install, that a `ytfeed://` link opens its video in a new
 tab while one naming none goes nowhere, that New Tab, New Window, a link opened

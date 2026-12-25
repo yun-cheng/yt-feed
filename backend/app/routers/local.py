@@ -29,7 +29,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import auth
+from app import auth, loudness
 from app.config import settings
 from app.database import async_session
 from app.models import LocalFolder, LocalVideo, User
@@ -223,11 +223,12 @@ async def _sync_folder(db: AsyncSession, folder: LocalFolder) -> list[LocalVideo
             )
             db.add(row)
         if row.filesize != st.st_size or row.mtime != st.st_mtime:
-            # New, or replaced since we last looked: the cached duration and the
-            # poster frame both describe a file that no longer exists.
+            # New, or replaced since we last looked: the cached duration, loudness
+            # and poster frame all describe a file that no longer exists.
             row.filesize = st.st_size
             row.mtime = st.st_mtime
             row.probed = False
+            row.loudness = None
             _drop_thumb(row.id)
         live.append(row)
 
@@ -451,6 +452,31 @@ async def get_video_file(
         raise HTTPException(status_code=404, detail="File is gone")
     media_type = mimetypes.guess_type(path)[0] or "video/mp4"
     return FileResponse(path, media_type=media_type)
+
+
+@router.get("/videos/{video_id}/loudness")
+async def get_video_loudness(video_id: str, _user: User = Depends(auth.account)):
+    """How loud the file is overall. Measured on the first ask, which takes as
+    long as reading the file does, so no database session is held meanwhile."""
+    async with async_session() as db:
+        row = await db.get(LocalVideo, video_id)
+        folder = await db.get(LocalFolder, row.folder_id) if row else None
+    if row is None or folder is None:
+        raise HTTPException(status_code=404, detail="No such video")
+    if row.loudness is not None:
+        return loudness.answer(row.loudness)
+    path = _abs_path(folder, row.rel_path)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="File is gone")
+    measured = await loudness.measure(path)
+    if measured is not None:
+        async with async_session() as db:
+            now = await db.get(LocalVideo, video_id)
+            # Not if the file was replaced while it was being read.
+            if now is not None and now.mtime == row.mtime and now.filesize == row.filesize:
+                now.loudness = measured
+                await db.commit()
+    return loudness.answer(measured)
 
 
 @router.get("/videos/{video_id}/thumb")

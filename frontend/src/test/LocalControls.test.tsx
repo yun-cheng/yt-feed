@@ -7,15 +7,13 @@
 import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRef } from 'react'
-import LocalControls, {
-  UNIFIED_MAX, audioToUnified, localPlayer, playerIsLive, previewLeft,
-  unifiedToAudio, volumeDisplayPercent,
-} from '../components/LocalControls'
-import { setAudioVolume, setBalancedVolume } from '../hooks/audioStore'
+import LocalControls, { localPlayer, playerIsLive, previewLeft } from '../components/LocalControls'
+import { setAudioVolume, setBalance } from '../hooks/audioStore'
 import { DEFAULT_SPEEDS, setSpeedDefaults } from '../lib/playbackSpeeds'
 import type { PlayerApi } from '../components/LocalControls'
 import type { StoryboardInfo } from '../lib/storyboard'
 import { setFocusMode } from '../hooks/focusMode'
+import { stubAudio } from './stubAudio'
 import { _resetMinQualityCache } from '../hooks/videoQuality'
 import { setAudioLangDefault, setAudioMemory, loadChannelAudioLang, resolvedAudioLang } from '../lib/audioLang'
 
@@ -420,7 +418,7 @@ describe('LocalControls — the volume group', () => {
   it('writes to the shared volume, so a level set here follows you', () => {
     renderOverEmbed()
     fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '40' } })
-    expect(JSON.parse(localStorage.getItem('yt-feed-audio-v1')!)).toEqual({ volume: 40 })
+    expect(JSON.parse(localStorage.getItem('yt-feed-audio-v1')!)).toMatchObject({ volume: 40 })
   })
 
   it('dragging off zero unmutes, so the slider is never moving in silence', () => {
@@ -533,141 +531,70 @@ describe('previewLeft — where the popup sits', () => {
   })
 })
 
-describe('LocalControls — unified volume, boost, wheel, and Balanced Volume', () => {
-  // jsdom has no WebAudio, so the graph is stubbed. What's worth testing is
-  // WHEN it's built, what gain it sets, and how the unified slider / wheel /
-  // Balanced Volume toggle behave.
-  function stubAudio() {
-    const gains: { gain: { value: number } }[] = []
-    const node = { connect: () => node }
-    const param = () => ({ value: 0 })
-    const compressor = {
-      ...node, threshold: param(), knee: param(), ratio: param(),
-      attack: param(), release: param(),
-    }
-    const ctx = {
-      currentTime: 0,
-      createGain: () => { const g = { gain: { value: 1 } }; gains.push(g); return g },
-      createDynamicsCompressor: () => compressor,
-      createMediaElementSource: () => node,
-      resume: () => Promise.resolve(),
-      close: () => Promise.resolve(),
-    }
-    const ctor = vi.fn(function () { return ctx })
-    ;(window as unknown as { AudioContext: unknown }).AudioContext = ctor
-    // Second gain node in the graph is manualGain (first is autoGain).
-    return { gains, compressor, ctor }
-  }
-
-  function renderLocal(src = '/api/downloads/a/file') {
-    const videoRef = createRef<HTMLVideoElement>() as { current: HTMLVideoElement | null }
-    videoRef.current = withDuration(videoEl(), 600)
-    const out = render(
-      <LocalControls videoRef={videoRef} src={src} hovering onFullscreen={vi.fn()} />
-    )
-    return { ...out, videoRef }
+describe('LocalControls — volume, wheel and volume balance', () => {
+  function renderLocal(el = withDuration(videoEl(), 600)) {
+    return render(<LocalControls videoRef={{ current: el }} src="/a" hovering onFullscreen={vi.fn()} />)
   }
 
   afterEach(() => {
-    setBalancedVolume(false)
+    setBalance('video')
     setAudioVolume(50)
-    delete (window as unknown as { AudioContext?: unknown }).AudioContext
+    vi.unstubAllGlobals()
   })
 
-  it('offers boost headroom and Balanced Volume on a file we serve', () => {
+  it('goes to 100%, the loudest the video is', () => {
     stubAudio()
     renderLocal()
-    expect(screen.getByLabelText('Volume')).toHaveAttribute('max', String(UNIFIED_MAX))
-    expect(screen.getByTestId('balanced-volume-button')).toBeInTheDocument()
-  })
-
-  it('caps at 100% and omits Balanced Volume over an embed without extension support', () => {
-    stubAudio()
-    renderOverEmbed()
     expect(screen.getByLabelText('Volume')).toHaveAttribute('max', '100')
-    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
-  })
-
-  it('caps at 100% without WebAudio', () => {
-    renderLocal()
-    expect(screen.getByLabelText('Volume')).toHaveAttribute('max', '100')
-    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
-  })
-
-  it('builds nothing until you boost past 100% or turn on Balanced Volume', () => {
-    const { ctor } = stubAudio()
-    renderLocal()
     fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '80' } })
-    expect(ctor).not.toHaveBeenCalled()
-    fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '120' } })
-    expect(ctor).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('volume-readout')).toHaveTextContent('80%')
   })
 
-  it('maps the unified slider cleanly across 0–100% and 125–350% boost', () => {
-    expect(unifiedToAudio(50)).toEqual({ volume: 50, boost: 1 })
-    expect(unifiedToAudio(100)).toEqual({ volume: 100, boost: 1 })
-    expect(unifiedToAudio(105)).toEqual({ volume: 100, boost: 1.25 })
-    expect(unifiedToAudio(120)).toEqual({ volume: 100, boost: 2 })
-    expect(unifiedToAudio(150)).toEqual({ volume: 100, boost: 3.5 })
-    expect(audioToUnified(100, false, 2, true)).toBe(120)
-    expect(volumeDisplayPercent(100, false, 2, true)).toBe(200)
-  })
-
-  it('amplifies past 100% on the unified slider and shows the boosted percentage', () => {
-    const { gains } = stubAudio()
-    renderLocal()
-    // 130 => 100% normal + 2.5× boost => 250%
-    fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '130' } })
-    expect(gains[1].gain.value).toBe(2.5)
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('250%')
-  })
-
-  it('adjusts volume and crosses smoothly into boost with the mouse wheel', () => {
-    const { gains } = stubAudio()
+  it('steps with the mouse wheel, and stops at 100%', () => {
     setAudioVolume(95)
     renderLocal()
     const group = screen.getByTestId('volume-group')
-    fireEvent.wheel(group, { deltaY: -100 })
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('100%')
-    fireEvent.wheel(group, { deltaY: -100 })
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('125%')
-    expect(gains[1].gain.value).toBe(1.25)
-    fireEvent.wheel(group, { deltaY: 100 })
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('100%')
-    expect(gains[1].gain.value).toBe(1)
+    for (const [deltaY, shown] of [[-100, '100%'], [-100, '100%'], [100, '95%']] as const) {
+      fireEvent.wheel(group, { deltaY })
+      expect(screen.getByTestId('volume-readout')).toHaveTextContent(shown)
+    }
   })
 
-  it('toggles Balanced Volume and configures the leveling compressor', () => {
-    const { compressor, ctor } = stubAudio()
+  it('shows 0% while muted', () => {
+    renderLocal(withDuration(videoEl({ muted: true }), 600))
+    expect(screen.getByTestId('volume-readout')).toHaveTextContent('0%')
+  })
+
+  it('balances whole videos until you choose another way, beside the slider', () => {
+    stubAudio()
     renderLocal()
-    const btn = screen.getByTestId('balanced-volume-button')
-    expect(btn).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(btn)
-    expect(btn).toHaveAttribute('aria-pressed', 'true')
-    expect(ctor).toHaveBeenCalledTimes(1)
-    expect(compressor.threshold.value).toBe(-14)
-    fireEvent.click(btn)
-    expect(btn).toHaveAttribute('aria-pressed', 'false')
-    expect(compressor.threshold.value).toBe(-6)
+    const checked = () => within(screen.getByTestId('balance-options')).getAllByRole('radio')
+      .map((o) => o.getAttribute('aria-checked'))
+    expect(checked()).toEqual(['false', 'true', 'false'])
+    fireEvent.click(screen.getByTestId('balance-option-voices'))
+    expect(checked()).toEqual(['false', 'false', 'true'])
+    // On the bar too, with the panel closed: it's the one to turn off for music.
+    expect(screen.getByTestId('even-voices-sign')).toBeInTheDocument()
   })
 
-  it('drops manual boost back to normal on the next video', () => {
-    const { gains, ctor } = stubAudio()
-    const videoRef = createRef<HTMLVideoElement>() as { current: HTMLVideoElement | null }
-    videoRef.current = withDuration(videoEl(), 600)
-    const { rerender } = render(
-      <LocalControls videoRef={videoRef} src="/one" hovering onFullscreen={vi.fn()} />
-    )
-    fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '140' } })
-    expect(gains[1].gain.value).toBe(3)
-    rerender(<LocalControls videoRef={videoRef} src="/two" hovering onFullscreen={vi.fn()} />)
-    expect(gains[1].gain.value).toBe(1)
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('100%')
-    expect(ctor).toHaveBeenCalledTimes(1)
+  it('opens the choice from a button where there’s no hover, and closes it once chosen', () => {
+    stubAudio()
+    renderLocal()
+    const btn = screen.getByTestId('balance-button')
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByTestId('balance-option-off'))
+    expect(btn).toHaveAttribute('aria-expanded', 'false')
+    expect(btn).toHaveAttribute('title', 'Volume balance: Off')
+  })
+
+  it('omits volume balance where nothing can do it', () => {
+    renderLocal()  // no WebAudio
+    expect(screen.queryByTestId('balance-button')).not.toBeInTheDocument()
   })
 })
 
-describe('LocalControls — the boost and Balanced Volume over the embed', () => {
+describe('LocalControls — volume balance over the embed', () => {
   function sendMsg(data: unknown, origin: string, source: unknown) {
     const ev = new MessageEvent('message', { data, origin })
     Object.defineProperty(ev, 'source', { value: source })
@@ -692,15 +619,14 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
   }
 
   afterEach(() => {
-    setBalancedVolume(false)
+    setBalance('video')
     setAudioVolume(50)
   })
 
-  it('offers nothing until the frame answers — no extension, no boost headroom', () => {
+  it('offers nothing until the frame answers — no extension, no button', () => {
     renderWithFrame()
     act(() => { vi.advanceTimersByTime(1000) })
-    expect(screen.getByLabelText('Volume')).toHaveAttribute('max', '100')
-    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('balance-button')).not.toBeInTheDocument()
   })
 
   it('pings the frame at its own origin, looking for the extension', () => {
@@ -712,17 +638,16 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
     )
   })
 
-  it('unlocks boost headroom and Balanced Volume once the frame answers', () => {
+  it('offers volume balance once the frame answers', () => {
     const { ready } = renderWithFrame()
     ready()
-    expect(screen.getByLabelText('Volume')).toHaveAttribute('max', String(UNIFIED_MAX))
-    expect(screen.getByTestId('balanced-volume-button')).toBeInTheDocument()
+    expect(screen.getByTestId('balance-button')).toBeInTheDocument()
   })
 
   it('accepts messages from youtube-nocookie.com as well', () => {
     const { ready } = renderWithFrame('https://www.youtube-nocookie.com/embed/abc')
     ready()
-    expect(screen.getByTestId('balanced-volume-button')).toBeInTheDocument()
+    expect(screen.getByTestId('balance-button')).toBeInTheDocument()
   })
 
   it('rejects postMessage from untrusted origins or wrong source windows', () => {
@@ -732,36 +657,22 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
       sendMsg({ __ytFeed: 'boost', op: 'ready' }, origin, { postMessage: vi.fn() })
       sendMsg({ __ytFeed: 'boost', op: 'ready' }, origin, null)
     })
-    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Volume')).toHaveAttribute('max', '100')
+    expect(screen.queryByTestId('balance-button')).not.toBeInTheDocument()
   })
 
-  it('sends boost and Balanced Volume messages into the frame', () => {
+  it('tells the frame what to do, and your volume, which it can’t see', () => {
     const { post, ready } = renderWithFrame()
     ready()
-    fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '130' } })
-    expect(post).toHaveBeenCalledWith(
-      { __ytFeed: 'boost', op: 'set', value: 2.5 },
-      'https://www.youtube.com',
-    )
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('250%')
-
-    fireEvent.click(screen.getByTestId('balanced-volume-button'))
-    expect(post).toHaveBeenCalledWith(
-      { __ytFeed: 'boost', op: 'balanced', enabled: true },
-      'https://www.youtube.com',
-    )
-  })
-
-  it('takes the frame’s word for it when the boost did not happen', () => {
-    const { frameWindow, origin, ready } = renderWithFrame()
-    ready()
-    fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '130' } })
-    act(() => {
-      sendMsg({ __ytFeed: 'boost', op: 'result', ok: false }, origin, frameWindow)
-    })
-    expect(screen.getByTestId('volume-readout')).toHaveTextContent('100%')
-    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
+    const told = (enabled: boolean, volume: number, balance: string) => expect(post).toHaveBeenLastCalledWith(
+      { __ytFeed: 'boost', op: 'balanced', enabled, balance, volume }, 'https://www.youtube.com')
+    const choose = (balance: string) => fireEvent.click(screen.getByTestId(`balance-option-${balance}`))
+    told(true, 50, 'video')
+    fireEvent.change(screen.getByLabelText('Volume'), { target: { value: '80' } })
+    told(true, 80, 'video')
+    choose('voices')
+    told(true, 80, 'voices')
+    choose('off')
+    told(false, 80, 'off')
   })
 
   it('ignores messages that are not ours', () => {
@@ -770,7 +681,7 @@ describe('LocalControls — the boost and Balanced Volume over the embed', () =>
       sendMsg({ op: 'ready' }, origin, frameWindow)
       sendMsg('ready', origin, frameWindow)
     })
-    expect(screen.queryByTestId('balanced-volume-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('balance-button')).not.toBeInTheDocument()
   })
 
   it('gives up pinging rather than asking forever', () => {

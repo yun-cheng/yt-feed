@@ -92,6 +92,9 @@ _COLUMN_MIGRATIONS = [
     ("quota_ledger", "breakdown", "TEXT NOT NULL DEFAULT '{}'"),
     # Multiple Ask AI conversations per video.
     ("chat_messages", "thread_id", "TEXT NOT NULL DEFAULT ''"),
+    # No default → NULL, "not measured yet" (see loudness.py).
+    ("local_videos", "loudness", "FLOAT"),
+    ("downloads", "loudness", "FLOAT"),
 ]
 
 # The tables whose primary key gained `user_id`. A row here that still lacks the

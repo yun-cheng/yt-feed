@@ -85,15 +85,15 @@ try {
   assert.deepEqual(playing, { muted: false, overlays: 'none' })
   step("a watch page plays with sound, under the app's own bar, YouTube's overlays hidden")
 
-  const boost = await page.evaluate(() => new Promise((resolve) => {
+  const volume = await page.evaluate(() => new Promise((resolve) => {
     addEventListener('message', (e) => {
       if (e.data?.__ytFeed === 'boost' && e.data.op === 'ready') resolve(true)
     })
     document.querySelector('iframe[src*="/embed/"]').contentWindow.postMessage({ __ytFeed: 'boost', op: 'ping' }, '*')
     setTimeout(() => resolve(false), 5000)
   }))
-  assert.equal(boost, true, 'the boost script answers in the player')
-  step('the volume boost is there')
+  assert.equal(volume, true, 'the volume script answers in the player')
+  step('balanced volume is there')
   assert.equal(await page.evaluate(() => document.documentElement.dataset.ytfeedEmbedClean), '1')
   await page.goto(origin)
   await page.getByText('My Feed').first().waitFor()

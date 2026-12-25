@@ -825,6 +825,21 @@ the YouTube embed — so downloaded videos preview and play fully offline.
 
 ---
 
+## How loud a file is (`loudness.py`)
+
+Balanced volume gives a whole video one level, so it has to know how loud the video
+is overall. YouTube says so of its own; for a file, `/loudness` on a download or a
+local video reads all of its sound once through ffmpeg's `ebur128` and answers in
+LUFS. The first play asks for it, and the player learns the level by ear until the
+answer comes.
+
+The figure is kept on the row (`loudness`) and cleared when the file is replaced. A
+file with no sound is stored as −70, the meter's floor, and answered as null; a
+failure isn't stored, so the next play asks again. Two files are read at a time, and
+asking twice for one shares the reading.
+
+---
+
 ## Watch history (`routers/history.py`)
 
 One row per video ever played, upserted every ten seconds by whatever is playing
@@ -2407,6 +2422,7 @@ offending process frees them instantly (16,350 → 4). `lsof -nP -iTCP
 | GET | `/api/local/folders/{id}/videos` | that folder's videos (`?rescan=false` = cached listing, used by the scanning poll) |
 | DELETE | `/api/local/folders/{id}` | forget a folder — our rows and thumbnails only, never the files |
 | GET | `/api/local/videos/{id}/file` \| `/thumb` | the file itself (range requests) / its poster frame |
+| GET | `/api/local/videos/{id}/loudness`, `/api/downloads/{id}/loudness` | how loud the file is overall, `{lufs}`, measured on the first ask |
 | POST/DELETE | `/api/local/videos/{id}/progress` | record / clear where playback got to |
 | POST | `/api/subscriptions/resync` | sync DB to live YouTube subs — prune unsubscribed, add new (`?dry_run=true` to preview). Also runs daily on its own |
 | GET | `/api/settings` | every app setting, with the spec the settings page renders itself from |
@@ -2442,6 +2458,7 @@ no per-test decorator). What's covered:
 | `test_history.py` | `is_watched` at both rules' boundaries, upsert, the sticky `watched` flag, the snapshot, reporting from an id alone (resolved once rather than every ten seconds, one row shared with the app), and undo: the receipt a removal hands back, a restore that is verbatim and keeps its place, and one that leaves a row you have since watched alone |
 | `test_bookmarks.py` | ordering, per-video scoping, the toggle's clamp, `/id/` not shadowing the video lookup, a note written later (trimmed, cleared by empty, bounded) — and saved loops: several per video, only one active at a time, a half-set one kept as it is, stopping keeping the passage where deleting drops it, a note that touches nothing else and survives moving an end |
 | `test_next_video.py` | the up-next walk: the immediate successor rather than the newest, nothing ahead of the channel's latest, shorts and long-form as separate sequences, videos sharing a timestamp staying reachable — and the channel page's filters narrowing which videos are eligible without touching the order |
+| `test_loudness.py` | reading ffmpeg's report, measuring a file once until it changes, and remembering silence |
 | `test_local.py` | the directory walk, path-escape refusal, rescan reconcile, resume |
 | `test_playlists.py` | counts, covers, item ordering, cascade on delete, adding by id alone (the extension's menu), and a removed item restored to its position rather than to the top |
 | `test_downloads.py` | what a deletion hands back — enough to fetch the file again, since undoing one is a re-download |

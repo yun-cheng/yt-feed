@@ -38,10 +38,14 @@ test('the seek keys move the play head by their step', async ({ page }) => {
   await expect.poll(() => currentTime(page)).toBeCloseTo(22, 0)
   await page.keyboard.press('j')
   await expect.poll(() => currentTime(page)).toBeCloseTo(12, 0)
+  // The arrows skip by the length `e` picks: 10 at first, then round to 2.
   await page.keyboard.press('ArrowLeft')
-  await expect.poll(() => currentTime(page)).toBeCloseTo(7, 0)
+  await expect.poll(() => currentTime(page)).toBeCloseTo(2, 0)
   await page.keyboard.press('ArrowRight')
   await expect.poll(() => currentTime(page)).toBeCloseTo(12, 0)
+  await page.keyboard.press('e')
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(() => currentTime(page)).toBeCloseTo(10, 0)
 })
 
 test('. and , step the speed, and the bar says so', async ({ page }) => {
@@ -210,23 +214,25 @@ async function volumePopup(page: Page) {
   await page.getByRole('button', { name: /^Mute/ }).hover()
 }
 
-test('the boost raises just this video, and is gone on coming back', async ({ page }) => {
+test('balanced volume is on, plays through it, and the way you choose holds on the next video', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
+  const chosen = (way: string) => expect(page.getByTestId(`balance-option-${way}`)).toHaveAttribute('aria-checked', 'true')
   await volumePopup(page)
-  const boost = page.getByTestId('boost-button')
-  await boost.click()
-  await expect(boost).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByTestId('boost-readout')).toBeAttached()
-  // The audio now runs through WebAudio — which a file served from another
-  // origin, or a graph built wrong, would have refused.
-  expect(errors).toEqual([])
+  await chosen('video')
+  for (const way of ['voices', 'off']) {
+    await volumePopup(page)
+    await page.getByTestId(`balance-option-${way}`).click()
+    await chosen(way)
+    // The sound runs through WebAudio, and the video plays on through it.
+    const from = await currentTime(page)
+    await expect.poll(() => currentTime(page)).toBeGreaterThan(from + 1)
+  }
 
   await watch(page, 'e2eMarks000')
-  await watch(page, VIDEO)
   await volumePopup(page)
-  await expect(page.getByTestId('boost-button')).toHaveAttribute('aria-pressed', 'false')
-  await expect(page.getByTestId('boost-readout')).toHaveCount(0)
+  await chosen('off')
+  expect(errors).toEqual([])
 })
 
 test('focus mode keeps the bar down while paused, until the pointer is over the video', async ({ page }) => {

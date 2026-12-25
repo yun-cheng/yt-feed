@@ -2,14 +2,14 @@
 //
 // In a browser, the extension does three things to the watch page's player:
 // hides YouTube's overlays so the app's own bar sits on bare video (embed.css),
-// boosts the volume past 100% (embed-boost.js), and tells the app both are there
+// balances the volume (embed-boost.js), and tells the app both are there
 // (marker.js) — which the app has to know before its first player is built,
 // because whether it draws its own bar is baked into the player's URL.
 //
 // The window can't install a Chrome extension, but Electron runs an extension's
 // content scripts with the same timing (document_start, in YouTube's frames).
 // So the app loads a small one of its own, made at launch from the extension's
-// own files: one copy of the stylesheet and the boost script, used by both.
+// own files: one copy of the stylesheet and the volume script, used by both.
 
 const fs = require('node:fs')
 const path = require('node:path')
@@ -27,9 +27,9 @@ function manifest() {
     description: "The extension's player half, built into the Mac app.",
     content_scripts: [
       { matches: EMBEDS, all_frames: true, run_at: 'document_start',
-        css: ['embed.css'], js: ['embed-boost.js'] },
+        css: ['embed.css'] },
       { matches: EMBEDS, all_frames: true, run_at: 'document_start',
-        world: 'MAIN', js: ['embed-quality.js'] },
+        world: 'MAIN', js: ['embed-boost.js', 'embed-quality.js'] },
       // The app's own pages. Only ever loaded from this Mac, so any port.
       { matches: ['http://localhost/*', 'http://127.0.0.1/*'], all_frames: false,
         run_at: 'document_start', js: ['marker.js'] },

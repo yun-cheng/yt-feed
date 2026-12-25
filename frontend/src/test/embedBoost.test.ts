@@ -1,311 +1,235 @@
 /**
- * The extension's side of the embed boost (`extension/embed-boost.js`).
+ * The extension's side of balanced volume (`extension/embed-boost.js`).
  *
  * It runs in the YouTube frame, which is the only place the player's <video> is
- * reachable, and takes a level from the app over postMessage. Tested here rather
- * than in the extension because this is where a test runner already lives — and
- * because the interesting parts are the protocol and the refusals, both of which
- * are plain DOM.
- *
- * The script keeps ONE graph per frame, so each suite imports a fresh module
- * after removing the previous window listeners.
+ * reachable, and takes its orders from the app over postMessage. Tested here
+ * rather than in the extension because this is where a test runner already
+ * lives.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { playing, stubAudio } from './stubAudio'
+import { followLevel, freshLearned, freshLevel, learnLevel, levelFor } from '../hooks/balancedVolume'
 
 const APP = 'http://localhost:5173'
-
 const parent = { postMessage: vi.fn() }
-type GainStub = { gain: { value: number }; connect: <T>(dest: T) => T }
-type CompressorStub = {
-  connect: <T>(dest: T) => T
-  threshold: { value: number }
-  knee: { value: number }
-  ratio: { value: number }
-  attack: { value: number }
-  release: { value: number }
-}
+const replies = () => parent.postMessage.mock.calls
 
-let ctxState: 'running' | 'suspended' = 'running'
-let autoGain: GainStub
-let manualGain: GainStub
-let compressor: CompressorStub
-let analyserSample = 0.03
-let connected: unknown[] = []
-let built = 0
-let resumeGate: Promise<void> | null = null
+let audio: ReturnType<typeof stubAudio>
+/** What the script listens to, so the next case starts without the last one's. */
+let undo: (() => void)[] = []
 
-function stubAudio() {
-  connected = []
-  const makeGain = (): GainStub => ({
-    gain: { value: 1 },
-    connect: <T>(dest: T) => dest,
-  })
-  const param = () => ({ value: 0 })
-  const ctx = {
-    currentTime: 0,
-    get state() { return ctxState },
-    createAnalyser: () => ({
-      fftSize: 1024,
-      connect: <T>(dest: T) => dest,
-      getFloatTimeDomainData: (buf: Float32Array) => {
-        buf.fill(analyserSample)
-      },
-    }),
-    createGain: () => {
-      const g = makeGain()
-      if (!autoGain) autoGain = g
-      else manualGain = g
-      return g
-    },
-    createDynamicsCompressor: () => {
-      compressor = {
-        connect: <T>(dest: T) => dest,
-        threshold: param(), knee: param(), ratio: param(),
-        attack: param(), release: param(),
-      }
-      return compressor
-    },
-    createMediaElementSource: (el: unknown) => {
-      connected.push(el)
-      return { connect: <T>(dest: T) => dest }
-    },
-    resume: () => resumeGate ?? Promise.resolve(),
-    close: () => Promise.resolve(),
-    destination: {},
-  }
-  // An arrow function can't be `new`ed, and that's how it's used.
-  vi.stubGlobal('AudioContext', function () {
-    built++
-    autoGain = undefined as unknown as GainStub
-    manualGain = undefined as unknown as GainStub
-    return ctx
-  })
-}
-
-/** Track window listeners added by embed-boost.js so fresh suites can clean up. */
-const trackedWindowListeners: Array<[string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined]> = []
-const origAddWindowListener = window.addEventListener.bind(window)
-
-async function loadFreshScript() {
-  for (const [type, listener, opts] of trackedWindowListeners.splice(0)) {
-    window.removeEventListener(type, listener, opts)
-  }
-  document.body.innerHTML = ''
-  const video = document.createElement('video')
-  Object.defineProperty(video, 'paused', { value: false, configurable: true })
-  Object.defineProperty(video, 'ended', { value: false, configurable: true })
-  Object.defineProperty(video, 'muted', { value: false, configurable: true })
-  Object.defineProperty(video, 'volume', { value: 1, configurable: true })
-  document.body.appendChild(video)
-
-  stubAudio()
-  built = 0
-  ctxState = 'running'
-  resumeGate = null
+/** A frame with the script in it and `video` playing. */
+async function frame(video = playing()) {
+  document.body.replaceChildren(video)
+  audio = stubAudio()
   vi.resetModules()
-
-  const spy = vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, opts) => {
-    trackedWindowListeners.push([type, listener, opts])
-    return origAddWindowListener(type, listener, opts)
+  const spies = [window, document].map((target) => {
+    const add = target.addEventListener.bind(target)
+    return vi.spyOn(target, 'addEventListener').mockImplementation((type: string, fn: unknown, opts?: unknown) => {
+      undo.push(() => target.removeEventListener(type, fn as EventListener, opts as boolean))
+      add(type, fn as EventListener, opts as boolean)
+    })
   })
-  try {
-    // Plain JS from the extension, outside the app's own sources: there's no
-    // declaration for it and there shouldn't be — it isn't a module the app links.
-    // @ts-expect-error -- untyped side-effect import
-    await import('../../../extension/embed-boost.js')
-  } finally {
-    spy.mockRestore()
-  }
+  // Plain JS from the extension, outside the app's own sources: there's no
+  // declaration for it and there shouldn't be — it isn't a module the app links.
+  // @ts-expect-error -- untyped side-effect import
+  await import('../../../extension/embed-boost.js')
+  spies.forEach((s) => s.mockRestore())
   return video
-}
-
-/** Dispatch a message synchronously (useful under fake timers). */
-function dispatchMsg(data: unknown, origin = APP, source: unknown = parent) {
-  const e = new MessageEvent('message', { data, origin })
-  Object.defineProperty(e, 'source', { value: source })
-  window.dispatchEvent(e)
 }
 
 /** A message as the app sends it: from the parent frame, from the app's origin. */
 function send(data: unknown, origin = APP, source: unknown = parent) {
-  dispatchMsg(data, origin, source)
-  return new Promise((r) => setTimeout(r, 0))  // the handler awaits the context
+  const e = new MessageEvent('message', { data, origin })
+  Object.defineProperty(e, 'source', { value: source })
+  window.dispatchEvent(e)
 }
+const balance = (enabled: boolean, volume?: number, balance: string | undefined = 'voices') =>
+  send({ __ytFeed: 'boost', op: 'balanced', enabled, balance, volume })
 
-const replies = () => parent.postMessage.mock.calls.map((c) => c[0])
+/** YouTube's player, saying it's playing `id`, `over` dB louder than its target. */
+function moviePlayer(id: string, over?: number) {
+  const mp = document.createElement('div')
+  mp.id = 'movie_player'
+  const says = { id, over }
+  Object.assign(mp, { getPlayerResponse: () => ({
+    videoDetails: { videoId: says.id }, playerConfig: { audioConfig: { loudnessDb: says.over } },
+  }) })
+  document.body.append(mp)
+  return { mp, says }
+}
+const db = (x: number) => 20 * Math.log10(x)
+const run = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 function setReferrer(ref: string) {
   Object.defineProperty(document, 'referrer', { value: ref, configurable: true })
 }
 
-beforeAll(async () => {
-  Object.defineProperty(window, 'parent', { value: parent, configurable: true })
-  setReferrer('')
-  await loadFreshScript()
+beforeAll(() => { Object.defineProperty(window, 'parent', { value: parent, configurable: true }) })
+beforeEach(() => { vi.useFakeTimers(); parent.postMessage.mockClear(); setReferrer('') })
+afterEach(() => {
+  undo.forEach((f) => f())
+  undo = []
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
-afterAll(() => {
-  for (const [type, listener, opts] of trackedWindowListeners.splice(0)) {
-    window.removeEventListener(type, listener, opts)
-  }
-  setReferrer('')
-})
+describe('embed-boost — who it answers', () => {
+  const ping = { __ytFeed: 'boost', op: 'ping' }
 
-// `built` counts constructions since the last case, not since the file began.
-beforeEach(() => { parent.postMessage.mockClear(); built = 0; setReferrer('') })
-
-describe('embed-boost — what it answers', () => {
-  it('says it is here when the app pings', async () => {
-    await send({ __ytFeed: 'boost', op: 'ping' })
-    expect(replies()).toEqual([{ __ytFeed: 'boost', op: 'ready' }])
+  it('says it is here when the app pings, to the app and nowhere else', async () => {
+    await frame()
+    send(ping)
+    expect(replies()).toEqual([[{ __ytFeed: 'boost', op: 'ready' }, APP]])
   })
 
-  it('replies to the app’s origin, so the reply goes nowhere else', async () => {
-    await send({ __ytFeed: 'boost', op: 'ping' })
-    expect(parent.postMessage.mock.calls[0][1]).toBe(APP)
-  })
-
-  it('accepts an https origin matching document.referrer for self-hosted setups', async () => {
+  it('answers a self-hosted app over https, when it’s the page holding the frame', async () => {
+    await frame()
     setReferrer('https://feed.myhome.example/watch/jNQXAC9IVRw')
-    await send({ __ytFeed: 'boost', op: 'ping' }, 'https://feed.myhome.example')
-    expect(replies()).toEqual([{ __ytFeed: 'boost', op: 'ready' }])
-    expect(parent.postMessage.mock.calls[0][1]).toBe('https://feed.myhome.example')
+    send(ping, 'https://feed.myhome.example')
+    expect(replies()).toHaveLength(1)
   })
 
-  it('ignores a page that is not the app', async () => {
+  it('ignores other pages, other frames and messages that aren’t ours', async () => {
+    await frame()
     setReferrer('https://feed.myhome.example/watch/jNQXAC9IVRw')
-    await send({ __ytFeed: 'boost', op: 'ping' }, 'https://evil.example')
-    await send({ __ytFeed: 'boost', op: 'set', value: 4 }, 'https://evil.example')
-    await send({ __ytFeed: 'boost', op: 'ping' }, 'http://feed.myhome.example')
+    send(ping, 'https://evil.example')
+    send(ping, 'http://feed.myhome.example')
+    send(ping, APP, { postMessage: vi.fn() })
+    send({ op: 'ping' })
+    send('ping')
+    send(null)
+    send({ __ytFeed: 'boost', op: 'balanced', enabled: true }, 'https://evil.example')
+    await run(1000)
     expect(replies()).toEqual([])
-  })
-
-  it('ignores anything that is not the parent frame', async () => {
-    await send({ __ytFeed: 'boost', op: 'ping' }, APP, { postMessage: vi.fn() })
-    expect(replies()).toEqual([])
-  })
-
-  it('ignores messages that are not ours', async () => {
-    await send({ op: 'ping' })
-    await send('ping')
-    await send(null)
-    expect(replies()).toEqual([])
+    expect(audio.ctor).not.toHaveBeenCalled()
   })
 })
 
-describe('embed-boost — the gain', () => {
-  it('takes no audio to leave it alone at 1×', async () => {
-    await send({ __ytFeed: 'boost', op: 'set', value: 1 })
-    expect(built).toBe(0)
-    expect(replies()).toEqual([{ __ytFeed: 'boost', op: 'result', ok: true, value: 1, balanced: false }])
+describe('embed-boost — the levelling', () => {
+  it('leaves the player alone until it’s asked', async () => {
+    await frame()
+    balance(false, 100)
+    await run(1000)
+    expect(audio.ctor).not.toHaveBeenCalled()
   })
 
-  it('leaves the player untouched and keeps wantBoost at 1 when the context will not start', async () => {
-    // The click that asked for this happened in the app's frame, not ours, so
-    // the autoplay policy can refuse. Routing anyway would be silence.
-    ctxState = 'suspended'
-    await send({ __ytFeed: 'boost', op: 'set', value: 2 })
-    expect(connected).toEqual([])
-    expect(replies()).toEqual([{ __ytFeed: 'boost', op: 'result', ok: false, value: 1, balanced: false }])
-    ctxState = 'running'
-  })
-
-  it('routes the player through distinct auto and manual gain nodes and says what it did', async () => {
-    await send({ __ytFeed: 'boost', op: 'set', value: 2 })
-    expect(built).toBe(1)
-    expect(connected).toEqual([document.querySelector('video')])
-    expect(autoGain).not.toBe(manualGain)
-    expect(autoGain.gain.value).toBe(1)
-    expect(manualGain.gain.value).toBe(2)
-    expect(replies()).toEqual([{ __ytFeed: 'boost', op: 'result', ok: true, value: 2, balanced: false }])
-  })
-
-  it('builds once and reuses it', async () => {
-    await send({ __ytFeed: 'boost', op: 'set', value: 3 })
-    expect(built).toBe(0)  // nothing new; the graph from the last case still stands
-    expect(manualGain.gain.value).toBe(3)
-  })
-
-  it('clamps to the range the app offers', async () => {
-    await send({ __ytFeed: 'boost', op: 'set', value: 99 })
-    expect(manualGain.gain.value).toBe(6)
-    await send({ __ytFeed: 'boost', op: 'set', value: -5 })
-    expect(manualGain.gain.value).toBe(1)
-  })
-
-  it('treats a value it cannot read as normal', async () => {
-    await send({ __ytFeed: 'boost', op: 'set', value: 'loud' })
-    expect(manualGain.gain.value).toBe(1)
-  })
-
-  it('levels loudness via autoGain when balanced volume is enabled and resets when disabled', async () => {
-    vi.useFakeTimers()
-    try {
-      analyserSample = 0.03 // quiet dialogue (~-30 dBFS) -> autoGain should lift above 1
-      dispatchMsg({ __ytFeed: 'boost', op: 'balanced', enabled: true })
-      await Promise.resolve()
-      expect(compressor.threshold.value).toBe(-14)
-      expect(compressor.ratio.value).toBe(4)
-
-      vi.advanceTimersByTime(350)
-      expect(autoGain.gain.value).toBeGreaterThan(1.1)
-
-      analyserSample = 0.5 // loud shout -> autoGain should duck below 1
-      vi.advanceTimersByTime(1500)
-      expect(autoGain.gain.value).toBeLessThan(0.8)
-
-      dispatchMsg({ __ytFeed: 'boost', op: 'balanced', enabled: false })
-      await Promise.resolve()
-      expect(autoGain.gain.value).toBe(1)
-      expect(compressor.threshold.value).toBe(-6)
-      expect(compressor.ratio.value).toBe(12)
-    } finally {
-      vi.useRealTimers()
+  it('follows the level exactly as the app does for its own files', async () => {
+    await frame()
+    balance(true, 100)
+    const level = freshLevel()
+    for (const sample of [0.02, 0.4, 0.004, 0.05]) {
+      audio.sound.sample = sample
+      for (let i = 0; i < 40; i++) {
+        await run(100)
+        followLevel(level, sample ** 2, 0.1)
+      }
+      expect(audio.gain).toBeCloseTo(level.gain, 2)
     }
   })
-})
 
-describe('embed-boost — retry & concurrency regressions', () => {
-  it('retries building again after a failed retry attempt instead of wedging pendingRetry', async () => {
-    await loadFreshScript()
-    ctxState = 'suspended'
-
-    await send({ __ytFeed: 'boost', op: 'balanced', enabled: true })
-    expect(built).toBe(1)
-    expect(connected).toEqual([])
-    expect(replies()).toEqual([{ __ytFeed: 'boost', op: 'result', ok: true, value: 1, balanced: true }])
-
-    // First user gesture happens while AudioContext is still blocked -> build fails.
-    window.dispatchEvent(new Event('pointerdown'))
-    await new Promise((r) => setTimeout(r, 0))
-    expect(built).toBe(2)
-    expect(connected).toEqual([])
-
-    // Second gesture once AudioContext can run -> retry succeeds and wires the graph.
-    ctxState = 'running'
-    window.dispatchEvent(new Event('pointerdown'))
-    await new Promise((r) => setTimeout(r, 0))
-    expect(built).toBe(3)
-    expect(connected).toEqual([document.querySelector('video')])
-    expect(compressor.threshold.value).toBe(-14)
-
-    // Turn balanced off to clear the interval timer.
-    await send({ __ytFeed: 'boost', op: 'balanced', enabled: false })
+  it('gives a quiet video one gain, from what YouTube says of it', async () => {
+    await frame()
+    const { says } = moviePlayer('quiet', -11.24)
+    balance(true, 100, 'video')
+    for (const sample of [0.2, 0.002, 0.05]) {
+      audio.sound.sample = sample
+      await run(3000)
+      expect(audio.gain).toBeCloseTo(levelFor(-25.24))
+      expect(audio.dry).toBe(0)
+    }
+    Object.assign(says, { id: 'next', over: -2 })
+    await run(100)
+    expect(db(audio.gain)).toBeCloseTo(2)
   })
 
-  it('guards concurrent build() calls so createMediaElementSource is called only once', async () => {
-    await loadFreshScript()
-    let releaseResume!: () => void
-    resumeGate = new Promise<void>((resolve) => { releaseResume = resolve })
+  it('leaves a loud video as YouTube turned it down', async () => {
+    await frame(playing({ volume: 0.46 }))
+    moviePlayer('loud', 6.69)
+    balance(true, 100, 'video')
+    await run(3000)
+    expect([audio.dry, audio.wet]).toEqual([1, 0])
+  })
 
-    dispatchMsg({ __ytFeed: 'boost', op: 'set', value: 2 })
-    dispatchMsg({ __ytFeed: 'boost', op: 'set', value: 3 })
-    await new Promise((r) => setTimeout(r, 0))
-    releaseResume()
-    await new Promise((r) => setTimeout(r, 0))
+  it('doesn’t turn up the ad in front of a quiet video', async () => {
+    await frame()
+    const { mp } = moviePlayer('quiet', -11)
+    mp.classList.add('ad-showing')
+    balance(true, 100, 'video')
+    await run(1000)
+    expect([audio.dry, audio.wet]).toEqual([1, 0])
+    mp.classList.remove('ad-showing')
+    await run(200)
+    expect(db(audio.gain)).toBeCloseTo(11)
+  })
 
-    expect(built).toBe(1)
-    expect(connected).toHaveLength(1)
-    expect(manualGain.gain.value).toBe(3)
+  it('learns the level of a broadcast exactly as the app does', async () => {
+    await frame()
+    moviePlayer('live')
+    balance(true, 100, 'video')
+    const learned = freshLearned()
+    for (const sample of [0.02, 0.3, 0.004, 0.05]) {
+      audio.sound.sample = sample
+      for (let i = 0; i < 40; i++) {
+        await run(100)
+        learnLevel(learned, sample ** 2, 0.1)
+      }
+      expect(learned.gain > 1 ? audio.gain : audio.dry).toBeCloseTo(learned.gain, 2)
+    }
+  })
+
+  it('does what an app from before the choice meant by on', async () => {
+    await frame()
+    moviePlayer('quiet', -11)
+    send({ __ytFeed: 'boost', op: 'balanced', enabled: true, volume: 100 })
+    audio.sound.sample = 0.13
+    await run(5000)
+    expect(audio.gain).toBeCloseTo(1, 1)
+    expect([audio.dry, audio.wet]).toEqual([0, 1])
+  })
+
+  it('counts YouTube’s own turning-down of a loud video, so it isn’t done twice', async () => {
+    // YouTube plays this one at 46%: 0.25 loud in the file, 0.115 as it's heard.
+    await frame(playing({ volume: 0.46 }))
+    audio.sound.sample = 0.115
+    balance(true, 100)
+    await run(8000)
+    expect(audio.gain).toBeGreaterThan(1)
+  })
+
+  it('divides your own volume out, so the slider still means what it says', async () => {
+    await frame(playing({ volume: 0.5 }))
+    audio.sound.sample = 0.05
+    balance(true, 50)
+    await run(8000)
+    const half = audio.gain
+    undo.forEach((f) => f())
+    await frame()
+    audio.sound.sample = 0.1
+    balance(true, 100)
+    await run(8000)
+    expect(half).toBeCloseTo(audio.gain, 2)
+  })
+
+  it('goes round the levelling and the compressor when it’s turned off', async () => {
+    await frame()
+    balance(true, 100)
+    await run(500)
+    expect([audio.dry, audio.wet]).toEqual([0, 1])
+    balance(false, 100)
+    await run(200)
+    expect([audio.dry, audio.wet]).toEqual([1, 0])
+  })
+
+  it('takes the sound once, and only when the browser lets the context run', async () => {
+    const video = await frame()
+    audio.ctx.state = 'suspended'
+    audio.ctx.allowed = false
+    balance(true, 100)
+    await run(3000)
+    expect(audio.tapped).toEqual([])
+    audio.ctx.allowed = true
+    await run(3000)
+    expect(audio.tapped).toEqual([video])
   })
 })

@@ -44,9 +44,11 @@ stripped and the app draws its own control bar:
 - **Bookmarks** (`b`) and **repeat passages** (`[`, `]`) sit on the bar, each with
   a picture of its moment and an optional note. A video keeps as many passages
   as you mark
-- **Speed** at the steps you choose, a **volume boost** to 6× for the one video
-  that was mixed too quietly, **focus mode** for watching by keyboard, and a
+- **Speed** at the steps you choose, **focus mode** for watching by keyboard, and a
   **next** button
+- **Balanced volume** brings quiet and loud videos to the same level and keeps
+  each one's own soft and loud parts, so music sounds as it was made. **Even
+  voices** also brings up a quiet speaker within a video
 - Every **keyboard shortcut** is a key you can rebind
 - **Live streams** get a LIVE pill: red at the edge, grey once you've fallen
   behind. The track holds still while you watch behind the edge, and speeding
@@ -149,7 +151,7 @@ leaves a video, and controls that only appeared on hover stay put.
 On **youtube.com** it puts *open in YT Feed*, *Watch Later* and *save to playlist*
 buttons on every thumbnail. It also adds a channel from its page, and records
 what you watch there into your History. On the **embedded player** it strips
-YouTube's overlays, so the app can draw its own bar, and it boosts a quiet video
+YouTube's overlays, so the app can draw its own bar, and it balances the volume
 from inside the player's frame. Everything works without it; the app then keeps
 YouTube's controls and lays its marks over them. Setup is
 [below](#browser-extension-optional).

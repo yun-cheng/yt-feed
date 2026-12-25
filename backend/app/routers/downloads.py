@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import auth, ytdl
+from app import auth, loudness, ytdl
 from app.config import settings
 from app.database import async_session
 from app.models import Download, User
@@ -114,6 +114,7 @@ async def _run_download(video_id: str):
         if rec:
             rec.status = status
             rec.filesize = size
+            rec.loudness = None
             rec.error = err
             await session.commit()
 
@@ -175,6 +176,27 @@ async def get_download_file(video_id: str, _user: User = Depends(auth.account)):
     if not resolved.exists():
         raise HTTPException(status_code=404, detail="Not downloaded")
     return FileResponse(str(resolved), media_type="video/mp4")
+
+
+@router.get("/{video_id}/loudness")
+async def get_download_loudness(video_id: str, _user: User = Depends(auth.account)):
+    """How loud the file is overall, measured on the first ask (see local.py's)."""
+    path = _file_path(video_id)
+    async with async_session() as db:
+        rec = await db.get(Download, video_id)
+    if rec is None or rec.status != "ready" or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Not downloaded")
+    if rec.loudness is not None:
+        return loudness.answer(rec.loudness)
+    measured = await loudness.measure(path)
+    if measured is not None:
+        async with async_session() as db:
+            now = await db.get(Download, video_id)
+            # Not if it was downloaded afresh while it was being read.
+            if now is not None and now.status == "ready" and now.filesize == rec.filesize:
+                now.loudness = measured
+                await db.commit()
+    return loudness.answer(measured)
 
 
 @router.delete("/{video_id}")

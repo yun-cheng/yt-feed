@@ -1,6 +1,7 @@
 /**
  * Shared preview volume. There is deliberately no global MUTE here — previews
- * always start muted and unmuting is per-video — so these only cover volume.
+ * always start muted and unmuting is per-video — so these cover volume and
+ * whether it's balanced.
  */
 import { render, screen, act } from '@testing-library/react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
@@ -36,7 +37,7 @@ describe('audioStore', () => {
   it('persists a change', async () => {
     const { setAudioVolume } = await load()
     act(() => { setAudioVolume(55) })
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ volume: 55 })
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ volume: 55, balance: 'video' })
   })
 
   it('updates every subscriber, which is the point of sharing it', async () => {
@@ -119,5 +120,25 @@ describe('audioStore', () => {
       window.dispatchEvent(new StorageEvent('storage', { key: 'something-else' }))
     })
     expect(screen.getByTestId('vol')).toHaveTextContent('50')
+  })
+
+  it('balances whole videos until you choose otherwise, and remembers what you chose', async () => {
+    const Shown = ({ use }: { use: () => string }) => <div data-testid="balance">{use()}</div>
+    // Saved before there was a choice of ways, and by something newer than this.
+    for (const saved of [{ volume: 40 }, { volume: 40, balanced: true }, { volume: 40, balance: 'other' }]) {
+      localStorage.setItem(KEY, JSON.stringify(saved))
+      const { useBalance } = await load()
+      const { unmount } = render(<Shown use={useBalance} />)
+      expect(screen.getByTestId('balance')).toHaveTextContent('video')
+      unmount()
+    }
+    for (const mode of ['voices', 'off'] as const) {
+      const { setBalance } = await load()
+      setBalance(mode)
+      const { useBalance } = await load()
+      const { unmount } = render(<Shown use={useBalance} />)
+      expect(screen.getByTestId('balance')).toHaveTextContent(mode)
+      unmount()
+    }
   })
 })

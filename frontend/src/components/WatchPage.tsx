@@ -4573,7 +4573,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         {/* A finished download (or a direct-stream fallback for embed-disabled
             videos) plays in our native <video> player: no ads, no embed
             restrictions, and everything on this page (captions, history,
-            shortcuts, boost) drives it through the same PlayerApi. */}
+            shortcuts, balanced volume) drives it through the same PlayerApi. */}
         {useNativeVideo ? (
           <>
             <video
