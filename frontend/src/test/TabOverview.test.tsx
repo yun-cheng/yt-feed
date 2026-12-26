@@ -130,8 +130,11 @@ describe('the tab overview', () => {
     render(<TabOverview api={api} />)
     await screen.findByRole('heading', { name: 'Settings' })
     expect(screen.getAllByTestId('tab-key').map((k) => k.textContent)).toEqual(['1', '2', 'q'])
-    fireEvent.keyDown(window, { key: 'q' })
-    expect(api.select).toHaveBeenLastCalledWith(20)
+    // The cards are drawn a moment before the page listens for their keys.
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: 'q' })
+      expect(api.select).toHaveBeenLastCalledWith(20)
+    })
     fireEvent.keyDown(window, { key: '2' })
     expect(api.select).toHaveBeenLastCalledWith(11)
     // Shifted, it's the same key; with ⌘ it's a shortcut, not a tab.
