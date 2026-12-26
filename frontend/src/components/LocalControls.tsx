@@ -13,6 +13,7 @@ import type { ReactNode, RefObject } from 'react'
 import { useVolume, setAudioVolume, useBalance, useDefaultBalance, setBalance, setDefaultBalance, BALANCES, VOLUME_STEP } from '../hooks/audioStore'
 import type { Balance } from '../hooks/audioStore'
 import { useFocusMode, setFocusMode } from '../hooks/focusMode'
+import VolumeBlocks, { VOLUME_BLOCK } from './VolumeBlocks'
 import { useFileBalance, useFileLoudness, useEmbedBalance, balanceSupported } from '../hooks/balancedVolume'
 import { formatTime } from '../lib/time'
 import { storyboardFrame, scaleToWidth } from '../lib/storyboard'
@@ -184,9 +185,6 @@ export function playerIsLive(p: PlayerApi | null | undefined): boolean {
  *  have done nothing but press play — that gap IS the buffer — and a threshold
  *  tighter than it would leave the "jump to live" button lit the whole time. */
 export const LIVE_EDGE_SEC = 10
-
-/** How much of the volume each block of its bar stands for. */
-const VOLUME_BLOCK = 10
 
 const balanceName = (b: Balance) =>
   b === 'off' ? t('Off') : b === 'video' ? t('Balanced') : t('Even voices')
@@ -732,18 +730,7 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
               <div className={`flex items-center gap-2 hoverable:flex-col-reverse hoverable:items-stretch hoverable:gap-0 hoverable:overflow-hidden hoverable:rounded-lg hoverable:bg-shade-28 hoverable:shadow-2xl hoverable:ring-1 hoverable:ring-white/10 ${canBalance ? 'hoverable:w-72' : 'hoverable:w-44'}`}>
                 <div className="hoverable:px-3 hoverable:py-2">
                   <div className="relative ml-2 flex h-6 w-24 shrink-0 items-center rounded has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white/40 hoverable:ml-0 hoverable:w-full">
-                    {/* A block for each 10%; a key or the wheel, which move by 5,
-                        can leave one half full. */}
-                    <div aria-hidden data-testid="volume-blocks" className="pointer-events-none flex h-1.5 w-full gap-px hoverable:gap-0.5">
-                      {Array.from({ length: 100 / VOLUME_BLOCK }, (_, i) => (
-                        <div key={i} className="flex-1 overflow-hidden rounded-[2px] bg-white/25 first:rounded-l-[3px] last:rounded-r-[3px]">
-                          <div
-                            className="h-full bg-white"
-                            style={{ width: `${Math.max(0, Math.min(1, shownVolume / VOLUME_BLOCK - i)) * 100}%` }}
-                          />
-                        </div>
-                      ))}
-                    </div>
+                    <VolumeBlocks volume={shownVolume} className="w-full gap-px hoverable:gap-0.5" />
                     <input
                       type="range"
                       min={0}

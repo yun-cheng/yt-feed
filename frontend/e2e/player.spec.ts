@@ -1,5 +1,5 @@
 import { test, expect, watch, seek, pause, player, currentTime } from './fixtures'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 
 // The player's keys, on a real <video>: what each does to the element itself.
 
@@ -23,6 +23,10 @@ test.afterEach(async ({ page }) => {
     })
   })), BADGE_PREFS)
 })
+
+const barOpacity = (page: Page) =>
+  page.getByTestId('track-rail').locator('xpath=ancestor::div[contains(@class, "bg-gradient-to-t")]')
+    .evaluate((el) => Number(getComputedStyle(el).opacity))
 
 test('k pauses and plays', async ({ page }) => {
   await page.keyboard.press('k')
@@ -214,6 +218,41 @@ async function volumePopup(page: Page) {
   await page.getByRole('button', { name: /^Mute/ }).hover()
 }
 
+test('a volume key shows a hint over the video only while the bar is down', async ({ page }) => {
+  const hint = page.getByTestId('volume-hint')
+  const v = (await player(page).boundingBox())!
+  await page.mouse.move(v.x + v.width / 2, v.y + v.height + 40)  // below the player
+  await expect.poll(() => barOpacity(page)).toBe(0)
+  await page.keyboard.press('ArrowUp')
+  await expect(hint).toContainText('55%')
+  const shape = (bar: Locator) => bar.evaluate((el) => {
+    const [a, b] = [...el.children].map((c) => c.getBoundingClientRect())
+    return [el.childElementCount, el.clientWidth, a.height, b.left - a.right].map((n) => Math.round(n * 10) / 10)
+  })
+  const hintShape = await shape(hint.getByTestId('volume-blocks'))
+  await expect(hint).toBeHidden()
+
+  await page.mouse.move(v.x + v.width / 2, v.y + v.height / 2)
+  await expect.poll(() => barOpacity(page)).toBe(1)
+  await page.keyboard.press('ArrowUp')
+  await expect(page.getByTestId('volume-readout')).toHaveText('60%')
+  await page.getByRole('button', { name: /^Mute/ }).hover()  // opens the volume panel
+  await expect(page.getByTestId('volume-blocks')).toBeVisible()
+  expect(hintShape).toEqual(await shape(page.getByTestId('volume-blocks')))
+  await page.mouse.move(v.x + v.width / 2, v.y + v.height / 2)
+  await expect(hint).toHaveCount(0)
+  await page.keyboard.press('m')
+  await expect(page.getByTestId('volume-readout')).toHaveText('0%')
+  await expect(hint).toHaveCount(0)
+
+  // Left still, the pointer lets the bar go down; the key brings it back at once.
+  await page.keyboard.press('m')
+  await expect.poll(() => barOpacity(page), { timeout: 8000 }).toBe(0)
+  await page.keyboard.press('ArrowDown')
+  expect(await hint.count()).toBe(0)
+  await expect.poll(() => barOpacity(page)).toBe(1)
+})
+
 test('pressing a block of the volume bar fills up to it, and the left end is silence', async ({ page }) => {
   await volumePopup(page)
   const blocks = page.getByTestId('volume-blocks').locator('> div')
@@ -258,8 +297,7 @@ test('balanced volume is on, plays through it, and another way is for this video
 })
 
 test('focus mode keeps the bar down while paused, until the pointer is over the video', async ({ page }) => {
-  const bar = page.getByTestId('track-rail').locator('xpath=ancestor::div[contains(@class, "bg-gradient-to-t")]')
-  const opacity = () => bar.evaluate((el) => Number(getComputedStyle(el).opacity))
+  const opacity = () => barOpacity(page)
   const away = async () => {
     const v = (await player(page).boundingBox())!
     await page.mouse.move(v.x + v.width / 2, v.y + v.height + 40)  // below the player

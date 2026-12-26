@@ -9,6 +9,7 @@ import { pushToast } from '../hooks/toastStore'
 import { useFocusMode } from '../hooks/focusMode'
 import { formatTime, timeAgo } from '../lib/time'
 import LocalControls, { localPlayer, playerIsLive, BAR_BUTTON } from './LocalControls'
+import VolumeBlocks from './VolumeBlocks'
 import { getMinQualityPref } from '../lib/quality'
 import { baseAudioLang, pickPreferredAudioTrack, resolvedAudioLang, saveChannelAudioLang } from '../lib/audioLang'
 import type { AudioTrackInfo } from '../hooks/videoAudioTrack'
@@ -761,7 +762,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const transcriptLangRef = useRef<HTMLDivElement>(null)
   const [showPanelTranscriptLangMenu, setShowPanelTranscriptLangMenu] = useState(false)
   const panelTranscriptLangRef = useRef<HTMLDivElement>(null)
-  // Transient volume HUD shown while adjusting with the keyboard, YouTube-style.
+  // Transient volume HUD shown while adjusting with the keyboard, when our bar,
+  // which shows the volume itself, is down.
   const [volHint, setVolHint] = useState<{ vol: number; muted: boolean } | null>(null)
   const volHintTimer = useRef<number | undefined>(undefined)
   const showVolHint = (vol: number, muted: boolean) => {
@@ -2699,13 +2701,14 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
       if (!p) return
       // Any shortcut counts as being here — in fullscreen it's the only activity
       // we can see at all (see chromeAwake). Safe from this once-bound listener:
-      // it only writes a ref.
+      // it only writes a ref and sets state. Set here rather than left to the
+      // timer, so a volume key brings up the bar without a flash of the hint.
       //
       // Not in focus mode, where the whole point is that steering by keyboard
       // doesn't paint the bar back over the picture. The volume HUD, which
       // answers a keypress directly, is separate and still shows; it's the bar
       // that stays down.
-      if (!focusModeRef.current) wakeChrome()
+      if (!focusModeRef.current) { wakeChrome(); setChromeIdle(false) }
       // What the key means, not which key it is: the binding is a setting
       // (lib/shortcuts.ts), so this handler asks the table rather than
       // comparing letters. `space` is the one key not in it — every player
@@ -3497,9 +3500,11 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         avoid={{ rect: () => (panelOpen ? panelBoxRef.current?.getBoundingClientRect() ?? null : null), side: panelSide }}
       />
 
-      {/* Volume HUD — a brief overlay while adjusting volume / mute by keyboard. */}
-      {volHint && (
-        <div className="pointer-events-none absolute left-1/2 top-4 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/75 px-3 py-1.5 text-white shadow-lg">
+      {/* Volume HUD — a brief overlay while adjusting volume / mute by keyboard,
+          unless our bar is up, where the volume already shows. chromeUp is what
+          raises the bar; barShown, its report back, comes a render later. */}
+      {volHint && !(ownBar && (barShown || chromeUp)) && (
+        <div data-testid="volume-hint" className="pointer-events-none absolute left-1/2 top-4 z-20 flex w-max -translate-x-1/2 items-center gap-2 rounded-full bg-black/75 px-3 py-1.5 text-white shadow-lg">
           <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
             {volHint.muted || volHint.vol === 0 ? (
               <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3 2.7-2.7a1 1 0 0 0-1.4-1.4L14.1 10.6l-.1.1V13.4l2.9 2.9a1 1 0 0 0 1.4-1.4L16.5 12z" />
@@ -3511,9 +3516,8 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             <span className="text-sm font-medium">{t('Muted')}</span>
           ) : (
             <>
-              <div className="h-1.5 w-24 overflow-hidden rounded-full bg-white/25">
-                <div className="h-full rounded-full bg-white" style={{ width: `${volHint.vol}%` }} />
-              </div>
+              {/* As wide as the one in the volume panel, so it's the same bar. */}
+              <VolumeBlocks volume={volHint.vol} className="w-[min(16.5rem,40vw)] gap-0.5" />
               <span className="w-9 text-right text-sm font-medium tabular-nums">{volHint.vol}%</span>
             </>
           )}

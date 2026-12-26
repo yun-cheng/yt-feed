@@ -1101,7 +1101,7 @@ Other details:
   handlers at once (see "Shortcuts are a setting" below). We focus our
   box, not the iframe, and pull focus back whenever a click lands in the video —
   a cross-origin iframe otherwise swallows its own keys. A brief volume HUD shows
-  while adjusting.
+  while adjusting, when the control bar, which shows the volume too, is down.
 
   Every shortcut is a **bare** key: both handlers (here and `PlayerMarks`) return
   early on `metaKey`/`ctrlKey`/`altKey`. They match on `e.key`, so without that
@@ -2816,7 +2816,7 @@ own Chromium can't decode H.264, and Chrome needs no download.
 | `history.spec.ts` | a video reopens where it was left, one left near its end starts over, and History lists it and gives it back after a removal is undone |
 | `library.spec.ts` | Save to Watch Later and find it there; a playlist made from a card's menu holding the video, with a removal undone; the card's playlist badge appearing on a save, left off on that playlist's own page, and gone after a removal; a card badging its video's labels and fields but not its note; Imported listing its videos, with a removal undone; and the page-scoped search on Downloads, History, Watch Later and Imported narrowing each list |
 | `local.spec.ts` | a folder added by path lists its files with the lengths ffprobe read, and plays one |
-| `player.spec.ts` | the keys, read off the `<video>` itself: `k` play/pause, `j` `l` and the arrows seeking by their step, `.` `,` the speed (and the bar showing it), `m` and the volume arrows; balanced volume on from the start, each setting chosen in the volume panel with the video playing on through its WebAudio graph, a choice staying with its video, and one set as default holding on the next; and focus mode keeping the bar down while paused until the pointer is over the video, and holding across a reload |
+| `player.spec.ts` | the keys, read off the `<video>` itself: `k` play/pause, `j` `l` and the arrows seeking by their step, `.` `,` the speed (and the bar showing it), `m` and the volume arrows, with a hint over the video only while the bar is down; balanced volume on from the start, each setting chosen in the volume panel with the video playing on through its WebAudio graph, a choice staying with its video, and one set as default holding on the next; and focus mode keeping the bar down while paused until the pointer is over the video, and holding across a reload |
 | `settings.spec.ts` | the app language and the light theme taking over the page and holding across a reload — then put back, since the whole suite shares one account |
 | `mobile.spec.ts` | at 375px wide, the feed, Settings, History, Downloads and the watch page never scroll sideways, the watch page's Back stays on screen, the sidebar opens from its button, and a notice above the page rides in the fixed top bar, where it can be read and dismissed without leaving a gap |
 | `filters.spec.ts` | Shorts as a feed of its own; the watched hidden until Watched is picked; a length chip; a tag chip and its − exclusion; Summarised |
