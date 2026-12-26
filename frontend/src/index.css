@@ -387,40 +387,32 @@ button, a, [role="button"] {
   cursor: pointer;
 }
 
-/* Volume range input in LocalControls: in the row on touch devices, at the foot
-   of the hover panel with a pointer. */
+/* Volume range input in LocalControls: unseen, over the blocks that show the
+   level. It's set half a step (2.5%) to the left, and wider by its 12px thumb, so
+   that each half of a block is one 5% step and before the first is 0. */
 .volume-slider {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
   margin: 0;
   outline: none;
+  left: calc(-6px - 2.5%);
+  width: calc(100% + 12px);
 }
 .volume-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
-  cursor: pointer;
+  height: 24px;
+  background: transparent;
 }
 .volume-slider::-moz-range-thumb {
   width: 12px;
-  height: 12px;
+  height: 24px;
   border: none;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
-  cursor: pointer;
+  background: transparent;
 }
-.volume-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.4);
-}
-.volume-slider:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.4);
-}
+
 .no-scrollbar {
   scrollbar-width: none !important;
 }

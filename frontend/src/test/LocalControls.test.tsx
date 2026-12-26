@@ -8,7 +8,7 @@ import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRef } from 'react'
 import LocalControls, { localPlayer, playerIsLive, previewLeft } from '../components/LocalControls'
-import { setAudioVolume, setBalance } from '../hooks/audioStore'
+import { setAudioVolume, setDefaultBalance } from '../hooks/audioStore'
 import { DEFAULT_SPEEDS, setSpeedDefaults } from '../lib/playbackSpeeds'
 import type { PlayerApi } from '../components/LocalControls'
 import type { StoryboardInfo } from '../lib/storyboard'
@@ -537,7 +537,7 @@ describe('LocalControls — volume, wheel and volume balance', () => {
   }
 
   afterEach(() => {
-    setBalance('video')
+    setDefaultBalance('video')
     setAudioVolume(50)
     vi.unstubAllGlobals()
   })
@@ -565,27 +565,58 @@ describe('LocalControls — volume, wheel and volume balance', () => {
     expect(screen.getByTestId('volume-readout')).toHaveTextContent('0%')
   })
 
-  it('balances whole videos until you choose another way, beside the slider', () => {
+  it('shows the level in ten blocks, and a key’s 5% as half of one', () => {
     stubAudio()
     renderLocal()
-    const checked = () => within(screen.getByTestId('balance-options')).getAllByRole('radio')
-      .map((o) => o.getAttribute('aria-checked'))
-    expect(checked()).toEqual(['false', 'true', 'false'])
-    fireEvent.click(screen.getByTestId('balance-option-voices'))
-    expect(checked()).toEqual(['false', 'false', 'true'])
-    // On the bar too, with the panel closed: it's the one to turn off for music.
-    expect(screen.getByTestId('even-voices-sign')).toBeInTheDocument()
+    const slider = screen.getByLabelText('Volume')
+    const full = () => [...screen.getByTestId('volume-blocks').children]
+      .map((b) => parseFloat((b.firstElementChild as HTMLElement).style.width) / 100)
+    for (const volume of [0, 45, 70, 100]) {
+      fireEvent.change(slider, { target: { value: String(volume) } })
+      expect(full()).toHaveLength(10)
+      expect(full().reduce((a, b) => a + b)).toBeCloseTo(volume / 10)
+    }
+    fireEvent.pointerDown(slider)
+    fireEvent.change(slider, { target: { value: '35' } })
+    fireEvent.pointerUp(slider)
+    expect(screen.getByTestId('volume-readout')).toHaveTextContent('40%')
   })
 
-  it('opens the choice from a button where there’s no hover, and closes it once chosen', () => {
+  it('balances this video as you choose, beside the slider, and can make that the default', () => {
+    stubAudio()
+    const { unmount } = renderLocal()
+    const checked = () => within(screen.getByTestId('balance-options')).getAllByRole('radio')
+      .map((o) => o.getAttribute('aria-checked'))
+    const def = () => screen.getByText('Default').closest('[role=radio]')!.getAttribute('data-testid')
+    expect(checked()).toEqual(['false', 'true', 'false'])
+    expect(screen.getByTestId('balance-sign-video')).toBeInTheDocument()
+    expect(screen.queryByTestId('balance-set-default')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('balance-option-voices'))
+    expect(checked()).toEqual(['false', 'false', 'true'])
+    expect(def()).toBe('balance-option-video')
+    expect(screen.getByText('This video only')).toBeInTheDocument()
+    // On the bar too, with the panel closed: it's the one to turn off for music.
+    expect(screen.getByTestId('balance-sign-voices')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('balance-set-default'))
+    expect(def()).toBe('balance-option-voices')
+    expect(screen.queryByText('This video only')).not.toBeInTheDocument()
+    unmount()
+    render(<LocalControls videoRef={{ current: withDuration(videoEl(), 600) }} src="/b" hovering onFullscreen={vi.fn()} />)
+    expect(checked()).toEqual(['false', 'false', 'true'])
+  })
+
+  it('opens the choice from a button where there’s no hover, and stays open to set the default', () => {
     stubAudio()
     renderLocal()
     const btn = screen.getByTestId('balance-button')
     fireEvent.click(btn)
-    expect(btn).toHaveAttribute('aria-expanded', 'true')
     fireEvent.click(screen.getByTestId('balance-option-off'))
-    expect(btn).toHaveAttribute('aria-expanded', 'false')
+    expect(btn).toHaveAttribute('aria-expanded', 'true')
     expect(btn).toHaveAttribute('title', 'Volume balance: Off')
+    fireEvent.mouseDown(document.body)
+    expect(btn).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('omits volume balance where nothing can do it', () => {
@@ -619,7 +650,7 @@ describe('LocalControls — volume balance over the embed', () => {
   }
 
   afterEach(() => {
-    setBalance('video')
+    setDefaultBalance('video')
     setAudioVolume(50)
   })
 

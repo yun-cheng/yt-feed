@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { useVolume, setAudioVolume, useBalance, setBalance, BALANCES, VOLUME_STEP } from '../hooks/audioStore'
+import { useVolume, setAudioVolume, useBalance, useDefaultBalance, setBalance, setDefaultBalance, BALANCES, VOLUME_STEP } from '../hooks/audioStore'
 import type { Balance } from '../hooks/audioStore'
 import { useFocusMode, setFocusMode } from '../hooks/focusMode'
 import { useFileBalance, useFileLoudness, useEmbedBalance, balanceSupported } from '../hooks/balancedVolume'
@@ -185,6 +185,9 @@ export function playerIsLive(p: PlayerApi | null | undefined): boolean {
  *  tighter than it would leave the "jump to live" button lit the whole time. */
 export const LIVE_EDGE_SEC = 10
 
+/** How much of the volume each block of its bar stands for. */
+const VOLUME_BLOCK = 10
+
 const balanceName = (b: Balance) =>
   b === 'off' ? t('Off') : b === 'video' ? t('Balanced') : t('Even voices')
 const balanceHint = (b: Balance) =>
@@ -323,7 +326,9 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   // The slider reads and writes the SHARED volume (the same store the previews
   // and the embed use), so a level set here follows you to the next video.
   const volume = useVolume()
-  const balance = useBalance()
+  const balanceKey = embedKey ?? src ?? ''
+  const balance = useBalance(balanceKey)
+  const defaultBalance = useDefaultBalance()
   const noElement = useRef<HTMLMediaElement | null>(null)
   const noHost = useRef<HTMLElement | null>(null)
   const soundRef: RefObject<HTMLMediaElement | null> = audioRef ?? videoRef ?? noElement
@@ -334,6 +339,7 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
   const remoteAudio = useRemoteAudioTrack(embedHost ?? noHost, embedKey ?? src, channelId, !videoRef)
   const canBalance = videoRef ? balanceSupported() : embedBalance.available
   const volGroupRef = useRef<HTMLDivElement>(null)
+  const volumePressRef = useRef(false)
   const barRef = useRef<HTMLDivElement>(null)
   const scrubRef = useRef<HTMLVideoElement>(null)
   const draggingRef = useRef(false)
@@ -725,24 +731,36 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
             >
               <div className={`flex items-center gap-2 hoverable:flex-col-reverse hoverable:items-stretch hoverable:gap-0 hoverable:overflow-hidden hoverable:rounded-lg hoverable:bg-shade-28 hoverable:shadow-2xl hoverable:ring-1 hoverable:ring-white/10 ${canBalance ? 'hoverable:w-72' : 'hoverable:w-44'}`}>
                 <div className="hoverable:px-3 hoverable:py-2">
-                  <div className="relative flex h-6 w-24 shrink-0 items-center hoverable:w-full">
-                    <div aria-hidden className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-white/30" />
-                    <div
-                      aria-hidden
-                      className="pointer-events-none absolute left-0 h-1 rounded-full bg-white"
-                      // To the middle of the 12px thumb, which stops at the ends.
-                      style={{ width: `calc(6px + (100% - 12px) * ${shownVolume / 100})` }}
-                    />
+                  <div className="relative ml-2 flex h-6 w-24 shrink-0 items-center rounded has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white/40 hoverable:ml-0 hoverable:w-full">
+                    {/* A block for each 10%; a key or the wheel, which move by 5,
+                        can leave one half full. */}
+                    <div aria-hidden data-testid="volume-blocks" className="pointer-events-none flex h-1.5 w-full gap-px hoverable:gap-0.5">
+                      {Array.from({ length: 100 / VOLUME_BLOCK }, (_, i) => (
+                        <div key={i} className="flex-1 overflow-hidden rounded-[2px] bg-white/25 first:rounded-l-[3px] last:rounded-r-[3px]">
+                          <div
+                            className="h-full bg-white"
+                            style={{ width: `${Math.max(0, Math.min(1, shownVolume / VOLUME_BLOCK - i)) * 100}%` }}
+                          />
+                        </div>
+                      ))}
+                    </div>
                     <input
                       type="range"
                       min={0}
                       max={100}
                       step={VOLUME_STEP}
                       value={shownVolume}
-                      onChange={(e) => applyVolume(Number(e.target.value))}
+                      onPointerDown={() => { volumePressRef.current = true }}
+                      onPointerUp={() => { volumePressRef.current = false }}
+                      onPointerCancel={() => { volumePressRef.current = false }}
+                      // Pressed anywhere, a block fills whole.
+                      onChange={(e) => {
+                        const v = Number(e.target.value)
+                        applyVolume(volumePressRef.current ? Math.ceil(v / VOLUME_BLOCK) * VOLUME_BLOCK : v)
+                      }}
                       title={t('Volume ({up}/{down})', { up: shortcutLabel('volumeUp'), down: shortcutLabel('volumeDown') })}
                       aria-label={t('Volume')}
-                      className="volume-slider relative h-full w-full cursor-pointer"
+                      className="volume-slider absolute inset-y-0 cursor-pointer touch-none"
                     />
                   </div>
                 </div>
@@ -768,27 +786,44 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
                       className={`${balanceMenu ? '' : 'hidden'} absolute bottom-full left-0 z-10 w-72 rounded-lg bg-shade-28 py-1.5 text-sm text-white shadow-2xl ring-1 ring-white/10 hoverable:static hoverable:block hoverable:w-full hoverable:rounded-none hoverable:border-b hoverable:border-white/10 hoverable:shadow-none hoverable:ring-0`}
                     >
                       {/* Not on touch, where a small player hasn't the height for it. */}
-                      <div className="hidden px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-white/50 hoverable:block">
-                        {t('Volume balance')}
+                      <div className="hidden justify-between px-3 pb-1 text-[11px] font-medium text-white/50 hoverable:flex">
+                        <span className="uppercase tracking-wider">{t('Volume balance')}</span>
+                        {balance !== defaultBalance && <span>{t('This video only')}</span>}
                       </div>
+                      {/* Choosing is for this video; the chosen one can then be
+                          made the default, which is marked as such. */}
                       {BALANCES.map((b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          role="radio"
-                          aria-checked={balance === b}
-                          onClick={() => { setBalance(b); setBalanceMenu(false) }}
-                          className="flex w-full items-start gap-2 px-3 py-1.5 text-left transition-colors hover:bg-white/10"
-                          data-testid={`balance-option-${b}`}
-                        >
-                          <span className="w-3.5 shrink-0 text-center text-xs leading-5 text-white">
-                            {balance === b ? '✓' : ''}
-                          </span>
-                          <span className="flex-1">
-                            <span className="block leading-5">{balanceName(b)}</span>
-                            <span className="block text-xs leading-4 text-white/60">{balanceHint(b)}</span>
-                          </span>
-                        </button>
+                        <div key={b} className="relative">
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={balance === b}
+                            onClick={() => setBalance(balanceKey, b)}
+                            className="flex w-full items-start gap-2 px-3 py-1.5 text-left transition-colors hover:bg-white/10"
+                            data-testid={`balance-option-${b}`}
+                          >
+                            <span className="w-3.5 shrink-0 text-center text-xs leading-5 text-white">
+                              {balance === b ? '✓' : ''}
+                            </span>
+                            <span className="flex-1">
+                              <span className="flex justify-between leading-5">
+                                {balanceName(b)}
+                                {defaultBalance === b && <span className="text-xs leading-5 text-white/50">{t('Default')}</span>}
+                              </span>
+                              <span className="block text-xs leading-4 text-white/60">{balanceHint(b)}</span>
+                            </span>
+                          </button>
+                          {balance === b && defaultBalance !== b && (
+                            <button
+                              type="button"
+                              onClick={() => setDefaultBalance(b)}
+                              className="absolute right-2 top-1.5 rounded px-1 text-xs leading-5 text-tint-3ea6ff transition-colors hover:bg-white/15"
+                              data-testid="balance-set-default"
+                            >
+                              {t('Set as default')}
+                            </button>
+                          )}
+                        </div>
                       ))}
                     </div>
                   </>
@@ -800,14 +835,11 @@ export default function LocalControls({ videoRef, audioRef, player, src, embedKe
               className="ml-1.5 mr-1 inline-flex min-w-[2.25rem] hoverable:-ml-1.5 items-center gap-1 text-left text-xs font-medium tabular-nums text-white/90"
             >
               {shownVolume}%
-              {/* A dot for Balanced; Even voices shows its own sign, as it's the
-                  one worth remembering to turn off before music. */}
-              {canBalance && balance === 'video' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-tint-3ea6ff" title={t('Balanced')} aria-hidden />
-              )}
-              {canBalance && balance === 'voices' && (
-                <span title={t('Even voices')} data-testid="even-voices-sign">
-                  <BalanceIcon balance="voices" className="h-3.5 w-3.5 text-tint-3ea6ff" />
+              {/* Which way it's balanced, with the panel closed: Even voices is
+                  the one worth remembering to turn off before music. */}
+              {canBalance && balance !== 'off' && (
+                <span title={balanceName(balance)} data-testid={`balance-sign-${balance}`}>
+                  <BalanceIcon balance={balance} className="h-3.5 w-3.5 text-tint-3ea6ff" />
                 </span>
               )}
             </span>

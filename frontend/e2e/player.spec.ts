@@ -214,7 +214,23 @@ async function volumePopup(page: Page) {
   await page.getByRole('button', { name: /^Mute/ }).hover()
 }
 
-test('balanced volume is on, plays through it, and the way you choose holds on the next video', async ({ page }) => {
+test('pressing a block of the volume bar fills up to it, and the left end is silence', async ({ page }) => {
+  await volumePopup(page)
+  const blocks = page.getByTestId('volume-blocks').locator('> div')
+  for (const [i, across] of [[0, 0.5], [3, 0.1], [6, 0.9], [9, 0.5]]) {
+    const b = (await blocks.nth(i).boundingBox())!
+    await page.mouse.click(b.x + b.width * across, b.y + b.height / 2)
+    await expect(page.getByTestId('volume-readout')).toHaveText(`${(i + 1) * 10}%`)
+  }
+  const first = (await blocks.first().boundingBox())!
+  await page.mouse.move(first.x + 40, first.y + 3)
+  await page.mouse.down()
+  await page.mouse.move(first.x - 8, first.y + 3, { steps: 4 })
+  await page.mouse.up()
+  await expect(page.getByTestId('volume-readout')).toHaveText('0%')
+})
+
+test('balanced volume is on, plays through it, and another way is for this video until it’s made the default', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const chosen = (way: string) => expect(page.getByTestId(`balance-option-${way}`)).toHaveAttribute('aria-checked', 'true')
@@ -231,7 +247,13 @@ test('balanced volume is on, plays through it, and the way you choose holds on t
 
   await watch(page, 'e2eMarks000')
   await volumePopup(page)
-  await chosen('off')
+  await chosen('video')
+  await page.getByTestId('balance-option-voices').click()
+  await page.getByTestId('balance-set-default').click()
+
+  await watch(page, 'e2ePlayer00')
+  await volumePopup(page)
+  await chosen('voices')
   expect(errors).toEqual([])
 })
 

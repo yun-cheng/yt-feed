@@ -122,23 +122,45 @@ describe('audioStore', () => {
     expect(screen.getByTestId('vol')).toHaveTextContent('50')
   })
 
-  it('balances whole videos until you choose otherwise, and remembers what you chose', async () => {
-    const Shown = ({ use }: { use: () => string }) => <div data-testid="balance">{use()}</div>
-    // Saved before there was a choice of ways, and by something newer than this.
-    for (const saved of [{ volume: 40 }, { volume: 40, balanced: true }, { volume: 40, balance: 'other' }]) {
-      localStorage.setItem(KEY, JSON.stringify(saved))
-      const { useBalance } = await load()
-      const { unmount } = render(<Shown use={useBalance} />)
-      expect(screen.getByTestId('balance')).toHaveTextContent('video')
-      unmount()
-    }
-    for (const mode of ['voices', 'off'] as const) {
-      const { setBalance } = await load()
-      setBalance(mode)
-      const { useBalance } = await load()
-      const { unmount } = render(<Shown use={useBalance} />)
-      expect(screen.getByTestId('balance')).toHaveTextContent(mode)
-      unmount()
-    }
+  describe('balance', () => {
+    const Shown = ({ use, id }: { use: () => string; id: string }) => <div data-testid={id}>{use()}</div>
+
+    it('is by whole videos until you set another default, which is remembered', async () => {
+      // Saved before there was a choice of ways, and by something newer than this.
+      for (const saved of [{ volume: 40 }, { volume: 40, balanced: true }, { volume: 40, balance: 'other' }]) {
+        localStorage.setItem(KEY, JSON.stringify(saved))
+        const { useDefaultBalance } = await load()
+        const { unmount } = render(<Shown use={useDefaultBalance} id="balance" />)
+        expect(screen.getByTestId('balance')).toHaveTextContent('video')
+        unmount()
+      }
+      for (const mode of ['voices', 'off'] as const) {
+        const { setDefaultBalance } = await load()
+        setDefaultBalance(mode)
+        const { useBalance } = await load()
+        const { unmount } = render(<Shown use={() => useBalance('a')} id="balance" />)
+        expect(screen.getByTestId('balance')).toHaveTextContent(mode)
+        unmount()
+      }
+    })
+
+    it('chosen for one video, leaves the others and the default as they were', async () => {
+      const { useBalance, useDefaultBalance, setBalance, setDefaultBalance } = await load()
+      render(<>
+        <Shown use={() => useBalance('a')} id="a" />
+        <Shown use={() => useBalance('b')} id="b" />
+        <Shown use={useDefaultBalance} id="default" />
+      </>)
+      const shown = () => ['a', 'b', 'default'].map((id) => screen.getByTestId(id).textContent)
+      act(() => { setBalance('a', 'voices') })
+      expect(shown()).toEqual(['voices', 'video', 'video'])
+      expect(localStorage.getItem(KEY)).toBeNull()
+      act(() => { setDefaultBalance('voices') })
+      expect(shown()).toEqual(['voices', 'voices', 'voices'])
+      act(() => { setBalance('a', 'off') })
+      act(() => { setBalance('a', 'voices') })  // back to the default: nothing left chosen
+      act(() => { setDefaultBalance('video') })
+      expect(shown()).toEqual(['video', 'video', 'video'])
+    })
   })
 })

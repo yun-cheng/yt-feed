@@ -2371,9 +2371,10 @@ raises it, pausing included.
   whatever the setting was when the page opened.
 
 **Balanced volume** (`hooks/balancedVolume.ts`) lets the shared volume stay where
-you like it. Its three settings are in the volume panel, over the slider,
-kept for every video and across refreshes. The dot by the percentage means
-Balanced; Even voices shows its own sign there.
+you like it. Its three settings are in the volume panel, over the slider. Choosing
+one is for the video you're on; **Set as default**, on the one chosen, makes it every
+video's, across refreshes and Macs. A small icon by the
+percentage says which is on: bars for Balanced, someone talking for Even voices.
 
 | Setting | What it does |
 |---|---|
@@ -2638,8 +2639,8 @@ summary notification, removing a local folder, hiding a channel, and the volume
 slider in our own control bar (with a pointer it's in a panel that opens over the
 mute button, under the balance settings; without one it sits in the row, always open,
 and a button beside it opens those settings. The input is transparent, and
-the component draws the track and fill behind it; `.volume-slider` in `index.css`
-is the thumb). Three reveals are deliberately
+the component draws a block for each 10% behind it; `.volume-slider` in `index.css`
+lines the two up). Three reveals are deliberately
 left alone — the preview's volume slider and scrubber knob, and the up-next
 peek — because they live inside a hover preview a phone never opens.
 
@@ -2815,7 +2816,7 @@ own Chromium can't decode H.264, and Chrome needs no download.
 | `history.spec.ts` | a video reopens where it was left, one left near its end starts over, and History lists it and gives it back after a removal is undone |
 | `library.spec.ts` | Save to Watch Later and find it there; a playlist made from a card's menu holding the video, with a removal undone; the card's playlist badge appearing on a save, left off on that playlist's own page, and gone after a removal; a card badging its video's labels and fields but not its note; Imported listing its videos, with a removal undone; and the page-scoped search on Downloads, History, Watch Later and Imported narrowing each list |
 | `local.spec.ts` | a folder added by path lists its files with the lengths ffprobe read, and plays one |
-| `player.spec.ts` | the keys, read off the `<video>` itself: `k` play/pause, `j` `l` and the arrows seeking by their step, `.` `,` the speed (and the bar showing it), `m` and the volume arrows; balanced volume on from the start, each setting chosen in the volume panel with the video playing on through its WebAudio graph, and the choice holding on the next video; and focus mode keeping the bar down while paused until the pointer is over the video, and holding across a reload |
+| `player.spec.ts` | the keys, read off the `<video>` itself: `k` play/pause, `j` `l` and the arrows seeking by their step, `.` `,` the speed (and the bar showing it), `m` and the volume arrows; balanced volume on from the start, each setting chosen in the volume panel with the video playing on through its WebAudio graph, a choice staying with its video, and one set as default holding on the next; and focus mode keeping the bar down while paused until the pointer is over the video, and holding across a reload |
 | `settings.spec.ts` | the app language and the light theme taking over the page and holding across a reload — then put back, since the whole suite shares one account |
 | `mobile.spec.ts` | at 375px wide, the feed, Settings, History, Downloads and the watch page never scroll sideways, the watch page's Back stays on screen, the sidebar opens from its button, and a notice above the page rides in the fixed top bar, where it can be read and dismissed without leaving a gap |
 | `filters.spec.ts` | Shorts as a feed of its own; the watched hidden until Watched is picked; a length chip; a tag chip and its − exclusion; Summarised |

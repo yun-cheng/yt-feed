@@ -10,7 +10,9 @@
  * read via useSyncExternalStore, so changing it on one preview updates them
  * all. Every value that lands here is SNAPPED to a multiple of VOLUME_STEP.
  *
- * Balance starts at 'video' and stays as you set it:
+ * Balance has a default, kept with the volume ('video' until you set another),
+ * and a choice for one video, which lasts while this page does and gives way to
+ * the default on every other video:
  *   off     the sound as it was uploaded
  *   video   one level for a whole video, so its soft and loud parts keep their
  *           difference and videos still match each other
@@ -52,6 +54,8 @@ function loadState(): { volume: number; balance: Balance } {
 let state = loadState()
 const listeners = new Set<() => void>()
 const balanceListeners = new Set<() => void>()
+/** The balance chosen for one video only. */
+let once: { video: string; balance: Balance } | null = null
 
 function emit() { listeners.forEach((l) => l()) }
 function emitBalance() { balanceListeners.forEach((l) => l()) }
@@ -81,7 +85,7 @@ function subscribeBalance(l: () => void) {
   balanceListeners.add(l)
   return () => { balanceListeners.delete(l) }
 }
-function getBalanceSnapshot(): Balance { return state.balance }
+function getDefaultBalance(): Balance { return state.balance }
 
 /** React hook: current shared volume (0–100). */
 export function useVolume(): number {
@@ -95,13 +99,29 @@ export function setAudioVolume(v: number) {
   persist(); emit()
 }
 
-/** React hook: how the volume is balanced. */
-export function useBalance(): Balance {
-  return useSyncExternalStore(subscribeBalance, getBalanceSnapshot, getBalanceSnapshot)
+/** React hook: how `video`'s volume is balanced. */
+export function useBalance(video: string): Balance {
+  const get = () => (once?.video === video ? once.balance : state.balance)
+  return useSyncExternalStore(subscribeBalance, get, get)
 }
 
-export function setBalance(next: Balance) {
-  if (state.balance === next) return
-  state = { ...state, balance: next }
-  persist(); emitBalance()
+/** React hook: how a video's volume is balanced when nothing was chosen for it. */
+export function useDefaultBalance(): Balance {
+  return useSyncExternalStore(subscribeBalance, getDefaultBalance, getDefaultBalance)
+}
+
+/** Balance `video` this way, and only it. */
+export function setBalance(video: string, balance: Balance) {
+  once = balance === state.balance ? null : { video, balance }
+  emitBalance()
+}
+
+/** Balance every video this way from now on. */
+export function setDefaultBalance(balance: Balance) {
+  once = null
+  if (state.balance !== balance) {
+    state = { ...state, balance }
+    persist()
+  }
+  emitBalance()
 }
