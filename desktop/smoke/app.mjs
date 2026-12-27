@@ -41,10 +41,30 @@ async function launch() {
   const app = await electron.launch(PACKAGED
     ? { executablePath: path.join(APP_BUNDLE, 'Contents', 'MacOS', 'YT Feed'), args: [], env }
     : { args: [desktop], env })
-  const page = await app.firstWindow()
-  await page.waitForURL((u) => u.href.startsWith(origin) && !u.pathname.startsWith('/api'), { timeout: 120000 })
+  // Found by its address: the tab strip is a page too, and on a slow machine
+  // it can be the first one Playwright hears of.
+  const onApp = (p) => {
+    if (p.isClosed() || !p.url().startsWith(`${origin}/`)) return false
+    return !new URL(p.url()).pathname.startsWith('/api')
+  }
+  const until = Date.now() + 120000
+  let page
+  while (!(page = app.windows().find(onApp))) {
+    if (Date.now() > until) {
+      throw new Error(`the window never reached the app; its pages: ${app.windows().map((p) => p.url()).join(' , ')}`)
+    }
+    await wait(100)
+  }
   await page.getByText('My Feed').first().waitFor({ timeout: 30000 })
   return { app, page }
+}
+
+/** What the services said, before the home they wrote it in goes. */
+function showLogs() {
+  const dir = path.join(home, 'logs')
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.log')) : []) {
+    console.error(`--- ${f}\n${fs.readFileSync(path.join(dir, f), 'utf8').split('\n').slice(-40).join('\n')}`)
+  }
 }
 
 async function youtubeFrame(page, ms = 90000) {
@@ -634,6 +654,9 @@ try {
   }
   await quit(app)
   console.log('ok')
+} catch (e) {
+  showLogs()
+  throw e
 } finally {
   fs.rmSync(home, { recursive: true, force: true })
 }
