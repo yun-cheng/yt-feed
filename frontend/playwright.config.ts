@@ -11,6 +11,9 @@ export default defineConfig({
   // worker would still be a second browser on the same account.
   workers: 1,
   fullyParallel: false,
+  // GitHub's machines have no graphics card and share their processors, so a
+  // video there can be late for its test. Here a failure is a failure.
+  retries: process.env.CI ? 2 : 0,
   timeout: 30_000,
   expect: {
     timeout: 10_000,

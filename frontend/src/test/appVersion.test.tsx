@@ -69,4 +69,25 @@ describe('AppVersion', () => {
     expect(await screen.findByText('YT Feed 2026.12.17.3')).toBeTruthy()
     expect(screen.queryByRole('button')).toBeNull()
   })
+
+  it('goes back to the version before, after asking', async () => {
+    const { app } = mac({ phase: 'idle' })
+    app.info = vi.fn(async () => ({ version: '2026.12.17.3', updates: { phase: 'idle' as const }, previous: '2026.12.16' }))
+    app.goBack = vi.fn(async () => { throw new Error('it is damaged') })
+    render(<AppVersion />)
+    fireEvent.click(await screen.findByText('Go back to 2026.12.16…'))
+    expect(screen.getByText(/Your library stays as it is/)).toBeTruthy()
+    expect(app.goBack).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Go back'))
+    expect(await screen.findByText('Couldn’t go back: it is damaged')).toBeTruthy()
+  })
+
+  it('leaves the version you went back from alone until you ask for it', async () => {
+    const { app } = mac({ phase: 'skipped', name: '2026.12.18', version: '2026.12.18' })
+    render(<AppVersion />)
+    expect(await screen.findByText(/the version you went back from/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Update to 2026.12.18'))
+    await act(async () => {})
+    expect(app.checkForUpdates).toHaveBeenCalledWith(true)
+  })
 })

@@ -954,4 +954,11 @@ export const th: Record<string, string> = {
   'Restore…': 'กู้คืน…',
   'Your library goes back to how it was then, and anything deleted since returns. What you have now is saved as a backup first. If you use sync, your other Macs follow.': 'คลังของคุณจะกลับไปเป็นเหมือนตอนนั้น และสิ่งที่ลบไปหลังจากนั้นจะกลับมา ข้อมูลปัจจุบันจะถูกสำรองไว้ก่อน หากใช้การซิงค์ Mac เครื่องอื่นจะเปลี่ยนตามด้วย',
   'Restore this backup': 'กู้คืนข้อมูลสำรองนี้',
+  '{name} is the version you went back from. The next one installs as usual.': '{name} คือเวอร์ชันที่คุณย้อนกลับออกมา เวอร์ชันถัดไปจะติดตั้งตามปกติ',
+  'Update to {name}': 'อัปเดตเป็น {name}',
+  'Couldn’t go back: {error}': 'ย้อนกลับไม่ได้: {error}',
+  'Go back to {name}…': 'ย้อนกลับไปเป็น {name}…',
+  'Go back': 'ย้อนกลับ',
+  'Restarting…': 'กำลังเริ่มใหม่…',
+  'YT Feed restarts as {name}. Your library stays as it is, and the copy made before the update is in Backups if you need it.': 'YT Feed จะเริ่มใหม่เป็น {name} คลังของคุณยังเหมือนเดิม และสำเนาก่อนอัปเดตอยู่ในข้อมูลสำรองหากต้องใช้',
 }

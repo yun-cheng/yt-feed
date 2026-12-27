@@ -3,6 +3,9 @@
 # by hand. Without Apple's paid Developer Program there's no Developer ID to sign
 # with, so the app is signed ad hoc and not notarized: macOS asks once, on each
 # Mac, before it first opens (desktop/README.md, "Releasing it").
+#
+# Every test runs first. When GitHub has no Mac free, retry-release.yml runs it
+# again. Run by hand on a branch, it does everything except publish.
 name: Mac release
 
 on:
@@ -26,15 +29,23 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # One release at a time, in order.
 concurrency:
-  group: mac-release
+  group: mac-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
   release:
+    needs: tests
+    permissions:
+      contents: write
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -50,15 +61,6 @@ jobs:
           cache-dependency-path: |
             frontend/package-lock.json
             desktop/package-lock.json
-            sync/package-lock.json
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
 
       # Python and Meilisearch, pinned and checksummed by build-resources.mjs.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -69,6 +71,13 @@ jobs:
       - name: Work out the version
         id: version
         run: |
+          # A release that waited for a Mac may find a newer one already out.
+          # Publishing this older code now would name it the newest.
+          newest=$(git tag --list 'mac-v*' --sort=-creatordate | head -1)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$newest" ] && git merge-base --is-ancestor HEAD "$newest"; then
+            echo "::error::$newest already has this commit, so there's nothing to release."
+            exit 1
+          fi
           # Named by the day of the commit: 2026.12.17, then 2026.12.17.2 for a
           # second release that day. The app's own version has to be semver, so
           # that one is 2026.12.17 or 2026.12.17-2.
@@ -88,25 +97,7 @@ jobs:
           # React 18 as its peer, and a plain npm ci refuses the tree.
           npm ci --prefix frontend --legacy-peer-deps
           npm ci --prefix desktop
-          npm ci --prefix sync
-          python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
           npm version "${{ steps.version.outputs.semver }}" --prefix desktop --no-git-tag-version --allow-same-version
-
-      - name: Test backend
-        working-directory: backend
-        run: python -m pytest -q
-
-      - name: Test frontend
-        working-directory: frontend
-        env:
-          NODE_OPTIONS: --no-experimental-webstorage
-        run: |
-          npx tsc -b --noEmit
-          npx vitest run
-
-      - name: Test sync worker
-        working-directory: sync
-        run: npm test
 
       - name: Test desktop
         working-directory: desktop
@@ -117,6 +108,12 @@ jobs:
         run: |
           npm run resources
           npx electron-builder --mac --arm64 --dir --publish never
+
+      # The app as it ships, driven through its own windows: it starts, comes back
+      # from a crash and a restored backup, quits clean, and opens again.
+      - name: Try the built app
+        working-directory: desktop
+        run: npm run smoke:packaged -- --no-youtube
 
       - name: Make the disk image
         env:
@@ -129,13 +126,6 @@ jobs:
           ditto "desktop/dist/mac-arm64/YT Feed.app" "$app"
           ln -s /Applications "$stage/Applications"
           codesign --verify --deep --strict "$app"
-          # It has to open: start it, and it must still be running a while later.
-          "$app/Contents/MacOS/YT Feed" &
-          opened=$!
-          sleep 20
-          kill -0 $opened
-          kill $opened
-          wait $opened || true
           # hdiutil now and then finds the folder busy on a fresh runner; it works on a second try.
           for try in 1 2 3; do
             hdiutil create -volname "YT Feed" -srcfolder "$stage" -fs APFS -format UDZO -ov "yt-feed-$VERSION.dmg" && break
@@ -160,6 +150,7 @@ jobs:
             --url "https://github.com/$GITHUB_REPOSITORY/releases/download/mac-v$VERSION/yt-feed-$VERSION.zip" > latest-mac.json
 
       - name: Publish the release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.name }}

@@ -955,4 +955,11 @@ export const zhHant: Record<string, string> = {
   'Restore…': '還原…',
   'Your library goes back to how it was then, and anything deleted since returns. What you have now is saved as a backup first. If you use sync, your other Macs follow.': '你的資料庫會回到當時的狀態，之後刪除的內容也會回來。目前的內容會先另存為備份。如果你有使用同步，其他 Mac 也會跟著變更。',
   'Restore this backup': '還原這份備份',
+  '{name} is the version you went back from. The next one installs as usual.': '{name} 是你退回前的版本。下一個版本會照常安裝。',
+  'Update to {name}': '更新到 {name}',
+  'Couldn’t go back: {error}': '無法退回：{error}',
+  'Go back to {name}…': '退回 {name}…',
+  'Go back': '退回',
+  'Restarting…': '正在重新啟動…',
+  'YT Feed restarts as {name}. Your library stays as it is, and the copy made before the update is in Backups if you need it.': 'YT Feed 會以 {name} 重新啟動。你的資料庫維持原狀；如有需要，更新前的備份在「備份」中。',
 }

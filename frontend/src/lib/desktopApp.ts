@@ -6,12 +6,15 @@
 
 export type UpdateState =
   | { phase: 'idle' | 'checking' }
-  | { phase: 'downloading' | 'ready' | 'available'; name: string; version: string }
+  | { phase: 'downloading' | 'ready' | 'available' | 'skipped'; name: string; version: string }
   | { phase: 'error'; error: string }
 
 export interface DesktopApp {
-  info(): Promise<{ version: string; updates: UpdateState | null }>
-  checkForUpdates(): Promise<UpdateState | null>
+  /** `previous`: the version goBack returns to. */
+  info(): Promise<{ version: string; updates: UpdateState | null; previous?: string | null }>
+  /** `anyway`: the one you went back from, too. */
+  checkForUpdates(anyway?: boolean): Promise<UpdateState | null>
+  goBack?(): Promise<void>
   restartToUpdate(): Promise<void>
   openDownloadPage(): Promise<void>
   onUpdateState(cb: (s: UpdateState) => void): () => void

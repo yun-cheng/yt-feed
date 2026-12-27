@@ -89,10 +89,10 @@ test('a whole update: checked, downloaded, verified, staged, and swapped in afte
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-update-'))
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
   fs.mkdirSync(path.join(tmp, 'Applications'))
-  const installed = makeApp(path.join(tmp, 'Applications'), 'old')
+  const installed = makeApp(path.join(tmp, 'Applications'), '2026.12.17')
   const build = path.join(tmp, 'build')
   fs.mkdirSync(build)
-  makeApp(build, 'new')
+  makeApp(build, '2026.12.18')
   const zip = path.join(tmp, 'u.zip')
   execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', path.join(build, 'YT Feed.app'), zip])
   const bytes = fs.readFileSync(zip)
@@ -123,9 +123,60 @@ test('a whole update: checked, downloaded, verified, staged, and swapped in afte
   assert.equal(u.installOnQuit({ pid: app.pid }), true)
   assert.equal(u.installOnQuit({ pid: app.pid }), false, 'once only')
   const plist = path.join(installed, 'Contents', 'Info.plist')
-  await waitFor(() => fs.existsSync(plist) && fs.readFileSync(plist, 'utf8').includes('<string>new</string>'))
+  await waitFor(() => fs.existsSync(plist) && fs.readFileSync(plist, 'utf8').includes('<string>2026.12.18</string>'))
   await waitFor(() => !fs.existsSync(`${installed}.replaced-by-update`))
   execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', installed])
+
+  // The version it replaced is kept, and going back swaps it in again.
+  const updater = (currentVersion, extra = {}) => createUpdater({
+    currentVersion, exePath: path.join(installed, 'Contents', 'MacOS', 'YT Feed'), home: path.join(tmp, 'home'),
+    publicKeyPem: PUBLIC, feedUrl: 'https://example.com/latest-mac.json', log: () => {},
+    fetchImpl: feed({ 'https://example.com/latest-mac.json': JSON.stringify(manifest), [zipUrl]: bytes }), ...extra,
+  })
+  const v18 = updater('2026.12.18')
+  assert.deepEqual(v18.previous, { name: '2026.12.17', version: '2026.12.17' })
+  await v18.goBack()
+  const quitting = spawn('/bin/sleep', ['0.3'])
+  assert.equal(v18.installOnQuit({ pid: quitting.pid }), true)
+  await waitFor(() => fs.existsSync(plist) && fs.readFileSync(plist, 'utf8').includes('<string>2026.12.17</string>'))
+  await waitFor(() => !fs.existsSync(`${installed}.replaced-by-update`))
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', installed])
+
+  // The one gone back from isn't installed again by itself, only when asked for.
+  const v17 = updater('2026.12.17')
+  assert.equal(v17.previous, null, 'one step back, not two')
+  await assert.rejects(v17.goBack())
+  assert.deepEqual(await v17.check(), { phase: 'skipped', name: '2026.12.18', version: '2026.12.18' })
+  assert.equal(v17.installOnQuit(), false)
+  assert.equal((await v17.check({ anyway: true })).phase, 'ready')
+  // And the next release installs as usual.
+  fs.writeFileSync(path.join(tmp, 'home', 'updates', 'skipped'), '2026.12.18')
+  const next = signManifest({ ...manifest, name: '2026.12.19', version: '2026.12.19' }, PRIVATE)
+  const later = updater('2026.12.17', {
+    fetchImpl: feed({ 'https://example.com/latest-mac.json': JSON.stringify(next), [zipUrl]: bytes }),
+  })
+  assert.equal((await later.check()).phase, 'ready')
+})
+
+test('a kept version that isn\'t whole, or isn\'t older, is not gone back to', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ytfeed-back-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(tmp, 'Applications'))
+  const installed = makeApp(path.join(tmp, 'Applications'), '2026.12.18')
+  const previous = path.join(tmp, 'home', 'updates', 'previous')
+  fs.mkdirSync(previous, { recursive: true })
+  fs.renameSync(makeApp(tmp, '2026.12.17'), path.join(previous, 'app'))
+  const updater = (currentVersion) => createUpdater({
+    currentVersion, exePath: path.join(installed, 'Contents', 'MacOS', 'YT Feed'), home: path.join(tmp, 'home'),
+    publicKeyPem: PUBLIC, log: () => {},
+  })
+  assert.equal(updater('2026.12.17').previous, null)
+  const u = updater('2026.12.18')
+  assert.equal(u.previous.name, '2026.12.17')
+  fs.appendFileSync(path.join(previous, 'app', 'Contents', 'Info.plist'), '<!-- changed -->')
+  await assert.rejects(u.goBack())
+  assert.equal(u.installOnQuit(), false)
+  assert.equal(fs.existsSync(path.join(tmp, 'home', 'updates', 'skipped')), false)
 })
 
 test('nothing newer, no manifest yet, or a forged one: nothing is downloaded', async (t) => {

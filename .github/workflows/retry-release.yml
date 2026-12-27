@@ -1,0 +1,31 @@
+# GitHub sometimes has no Mac free for a release: after 15 minutes in the queue
+# the job is given up without having started. This runs it again until one is.
+# A release that failed for any other reason is left as it is.
+name: Retry Mac release
+
+on:
+  workflow_run:
+    workflows: [Mac release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    if: ${{ github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run it again if no Mac was free
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/retry-release.sh "${{ github.event.workflow_run.id }}"

@@ -10,6 +10,9 @@ import type { Locator, Page } from '@playwright/test'
 // Kept still on purpose: the video paused (and its picture hidden, see
 // screenshot.css), the data seeded, nothing hovered that isn't the subject.
 
+// The baselines are a Mac's: Linux draws the same text differently.
+test.skip(process.platform !== 'darwin', 'its baselines were made on a Mac')
+
 /** A box around an element, grown by `pad` — for the track, whose pins and
  *  passage markers stand above and below the bar they're on. */
 async function around(el: Locator, pad: number) {

@@ -47,8 +47,19 @@ runners and publishes it as a release whenever what goes inside the app
 (`desktop/`, `backend/app`, `frontend/`, the player half of `extension/`)
 changes on `main`; run it from the Actions tab to release by hand. Releases are
 named by the day, `mac-v2026.12.17`, then `mac-v2026.12.17.2` for a second
-that day. Before it publishes, the workflow checks the app opens. The release
-gets `yt-feed-<day>.dmg`, the install steps in `.github/release-notes.md`, and
+that day.
+
+Nothing is published until every test has passed: the backend, frontend, sync
+and browser suites on Linux (`ci.yml`), then the desktop tests and the smoke run
+against the app as built, on the Mac that built it. Run by hand on a branch, the
+workflow does all of that and stops before publishing.
+
+GitHub sometimes has no Mac free and gives the job up after 15 minutes.
+`retry-release.yml` then runs it again until one is, for up to 12 tries; a
+release that failed for any other reason is left alone.
+`bash .github/retry-release.sh <run id> --check` says which it was.
+
+The release gets `yt-feed-<day>.dmg`, the install steps in `.github/release-notes.md`, and
 the commits since the last release.
 
 ## Updates
@@ -61,6 +72,13 @@ and says it's ready: a notification, and **Restart to Update** in the menu-bar
 menu. Otherwise it installs when you quit. The menu also has **Check for
 Updates…**. A copy that can't replace itself (still in the disk image, or in a
 folder you can't write to) offers the download instead.
+
+**Going back.** The version an update replaces is kept in `updates/previous`,
+and **Settings → Go back to …** restarts as it; if a new version can't start,
+the app offers the same. The library stays as it is, so an older version has to
+be able to open what a newer one leaves: schema changes only add columns, with a
+default (`backend/app/database.py`). The version you went back from isn't
+installed again unless you ask for it. The next one is.
 
 The release key is made once, by the repository's owner:
 
@@ -230,6 +248,7 @@ everything else works.
 | `data/` | the backend's data folder: the database, its backups, downloads, keys, the search index |
 | `logs/` | `backend.log` and `meili.log`, each line with its time, and the last five runs' beside each (`.1` is the latest) |
 | `run/` | pid files while it runs, and the player extension made at launch |
+| `updates/` | an update waiting to install, and the version before this one |
 | `browser/` | the windows' own cookies and caches, and the tabs to bring back (`tabs.json`) |
 
 It reads no `.env` and adopts nothing from the repository's `backend/config/`,
@@ -241,6 +260,7 @@ so a copy run from the repository starts as clean as an installed one.
 npm test          # the services and the built-in player extension
 npm run smoke     # the real app, in a temp folder on port 47850, hidden and muted
 npm run smoke:packaged   # the same, against dist/mac-arm64/YT Feed.app (npm run dist first)
+npm run smoke -- --no-youtube   # without playing a YouTube video, as the release does
 ```
 
 The smoke run checks a first launch (opens on the feed, set up and signed in;

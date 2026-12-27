@@ -6,6 +6,8 @@
 //   npm run smoke            (the frontend must be built: npm run build in frontend/)
 //   npm run smoke:packaged   the built YT Feed.app instead (npm run dist first),
 //                            plus a ytfeed:// link sent through macOS itself
+//   … -- --no-youtube        without playing a YouTube video, for GitHub's
+//                            machines, which YouTube may ask to sign in
 //
 // Nothing here touches a real install: the home is a temp folder, and the
 // window stays hidden.
@@ -31,6 +33,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const up = async (url) => { try { return (await fetch(url)).ok } catch { return false } }
 
 const PACKAGED = process.argv.includes('--packaged')
+const YOUTUBE = !process.argv.includes('--no-youtube')
 const APP_BUNDLE = path.join(desktop, 'dist', 'mac-arm64', 'YT Feed.app')
 const RESOURCES = path.join(APP_BUNDLE, 'Contents', 'Resources')
 
@@ -67,33 +70,35 @@ try {
     .find((wc) => wc.getURL().startsWith('http://localhost:')).navigationHistory.canGoBack()), false,
   'nothing before the feed to go back to: not the starting screen')
 
-  // First, before anything here runs script in the page: Playwright's evaluate
-  // counts as a click, and the point is that nobody clicked. The player decides
-  // muted or not as it's built, so what it decided can be read afterwards.
-  await page.goto(`${origin}/watch/${VIDEO}`)
-  const yt = await youtubeFrame(page)
-  assert.match(await page.evaluate(() => document.querySelector('iframe[src*="/embed/"]').src), /[?&]controls=0/)
-  await yt.waitForSelector('#player-controls', { state: 'attached', timeout: 60000 })
-  await yt.waitForFunction(() => {
-    const v = document.querySelector('video')
-    return v && !v.paused && v.currentTime > 1
-  }, null, { timeout: 60000 })
-  const playing = await yt.evaluate(() => ({
-    muted: document.querySelector('video').muted,
-    overlays: getComputedStyle(document.querySelector('#player-controls')).display,
-  }))
-  assert.deepEqual(playing, { muted: false, overlays: 'none' })
-  step("a watch page plays with sound, under the app's own bar, YouTube's overlays hidden")
+  if (YOUTUBE) {
+    // First, before anything here runs script in the page: Playwright's evaluate
+    // counts as a click, and the point is that nobody clicked. The player decides
+    // muted or not as it's built, so what it decided can be read afterwards.
+    await page.goto(`${origin}/watch/${VIDEO}`)
+    const yt = await youtubeFrame(page)
+    assert.match(await page.evaluate(() => document.querySelector('iframe[src*="/embed/"]').src), /[?&]controls=0/)
+    await yt.waitForSelector('#player-controls', { state: 'attached', timeout: 60000 })
+    await yt.waitForFunction(() => {
+      const v = document.querySelector('video')
+      return v && !v.paused && v.currentTime > 1
+    }, null, { timeout: 60000 })
+    const playing = await yt.evaluate(() => ({
+      muted: document.querySelector('video').muted,
+      overlays: getComputedStyle(document.querySelector('#player-controls')).display,
+    }))
+    assert.deepEqual(playing, { muted: false, overlays: 'none' })
+    step("a watch page plays with sound, under the app's own bar, YouTube's overlays hidden")
 
-  const volume = await page.evaluate(() => new Promise((resolve) => {
-    addEventListener('message', (e) => {
-      if (e.data?.__ytFeed === 'boost' && e.data.op === 'ready') resolve(true)
-    })
-    document.querySelector('iframe[src*="/embed/"]').contentWindow.postMessage({ __ytFeed: 'boost', op: 'ping' }, '*')
-    setTimeout(() => resolve(false), 5000)
-  }))
-  assert.equal(volume, true, 'the volume script answers in the player')
-  step('balanced volume is there')
+    const volume = await page.evaluate(() => new Promise((resolve) => {
+      addEventListener('message', (e) => {
+        if (e.data?.__ytFeed === 'boost' && e.data.op === 'ready') resolve(true)
+      })
+      document.querySelector('iframe[src*="/embed/"]').contentWindow.postMessage({ __ytFeed: 'boost', op: 'ping' }, '*')
+      setTimeout(() => resolve(false), 5000)
+    }))
+    assert.equal(volume, true, 'the volume script answers in the player')
+    step('balanced volume is there')
+  }
   assert.equal(await page.evaluate(() => document.documentElement.dataset.ytfeedEmbedClean), '1')
   await page.goto(origin)
   await page.getByText('My Feed').first().waitFor()
@@ -179,7 +184,7 @@ try {
   // Settings asks the app for its version and updates (preload.js). Updates
   // are off for this run, so: the version, and no update button.
   const version = JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version.replace('-', '.')
-  assert.deepEqual(await page.evaluate(() => window.ytfeedApp.info()), { version, updates: null })
+  assert.deepEqual(await page.evaluate(() => window.ytfeedApp.info()), { version, updates: null, previous: null })
   await page.goto(`${origin}/settings`)
   await page.getByText(`YT Feed ${version}`).waitFor({ timeout: 15000 })
   assert.equal(await page.getByText('Check for Updates').count(), 0)

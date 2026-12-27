@@ -4,11 +4,15 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('ytfeedApp', {
-  /** { version, updates }: `updates` is the updater's state, or null for a
-   *  copy that doesn't update itself (one run from the repository). */
+  /** { version, updates, previous }: `updates` is the updater's state, or null
+   *  for a copy that doesn't update itself (one run from the repository);
+   *  `previous` names the version goBack() returns to, or null. */
   info: () => ipcRenderer.invoke('app:info'),
-  /** Look for a newer release now; resolves to the state it ends in. */
-  checkForUpdates: () => ipcRenderer.invoke('updates:check'),
+  /** Look for a newer release now; resolves to the state it ends in. `anyway`
+   *  takes the one you went back from too. */
+  checkForUpdates: (anyway) => ipcRenderer.invoke('updates:check', anyway === true),
+  /** Restart as the version before this one; rejects if it can't. */
+  goBack: () => ipcRenderer.invoke('updates:go-back'),
   restartToUpdate: () => ipcRenderer.invoke('updates:restart'),
   openDownloadPage: () => ipcRenderer.invoke('updates:download-page'),
   /** Resolves once this page's tab is on screen: at once, unless it was

@@ -954,4 +954,11 @@ export const ja: Record<string, string> = {
   'Restore…': '復元…',
   'Your library goes back to how it was then, and anything deleted since returns. What you have now is saved as a backup first. If you use sync, your other Macs follow.': 'ライブラリはその時点の状態に戻り、それ以降に削除したものも戻ります。現在の内容は先にバックアップとして保存されます。同期を使っている場合、ほかの Mac にも反映されます。',
   'Restore this backup': 'このバックアップを復元',
+  '{name} is the version you went back from. The next one installs as usual.': '{name} は、前のバージョンに戻す前に使っていたものです。次のバージョンは通常どおりインストールされます。',
+  'Update to {name}': '{name} にアップデート',
+  'Couldn’t go back: {error}': '前のバージョンに戻せませんでした: {error}',
+  'Go back to {name}…': '{name} に戻す…',
+  'Go back': '戻す',
+  'Restarting…': '再起動しています…',
+  'YT Feed restarts as {name}. Your library stays as it is, and the copy made before the update is in Backups if you need it.': 'YT Feed は {name} として再起動します。ライブラリはそのままです。必要なら、アップデート前のコピーが「バックアップ」にあります。',
 }

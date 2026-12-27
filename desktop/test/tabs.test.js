@@ -111,3 +111,11 @@ test('going to an unrelated tab forgets the openers; within the family they stay
   assert.equal(tabs.keepsOpeners(t, 3, 2), false, 'to another tab')
   assert.equal(tabs.keepsOpeners(t, 2, 1), false)
 })
+
+test('back and forward go one page, past the player\'s own steps inside it', () => {
+  assert.equal(tabs.historyStep(['/', '/history', '/'], 2, -1), 1)
+  assert.equal(tabs.historyStep(['/', '/watch/a', '/watch/a', '/watch/a'], 3, -1), 0)
+  assert.equal(tabs.historyStep(['/watch/a', '/watch/a', '/'], 0, 1), 2)
+  assert.equal(tabs.historyStep(['/'], 0, -1), -1)
+  assert.equal(tabs.historyStep(['/', '/history'], 1, 1), -1)
+})

@@ -298,14 +298,9 @@ function navState(frame) {
   if (onApp) {
     try { isHome = new URL(current).pathname === '/' } catch { isHome = true }
   }
-  let hasAppBack = false
-  if (wc.navigationHistory.canGoBack()) {
-    const before = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1)
-    hasAppBack = !!(before && isAppUrl(before.url))
-  }
   return {
-    canBack: hasAppBack || (onApp && !isHome),
-    canForward: wc.navigationHistory.canGoForward(),
+    canBack: historyTarget(wc, -1) >= 0 || (onApp && !isHome),
+    canForward: historyTarget(wc, 1) >= 0,
     isHome,
   }
 }
@@ -935,6 +930,20 @@ function forgetStart(tab) {
   }
 }
 
+/** Where one page back (-1) or forward (1) is in the tab's history, or -1 when
+ *  there's none, or it isn't the app's. */
+function historyTarget(wc, by) {
+  const urls = wc.navigationHistory.getAllEntries().map((e) => e.url)
+  const to = tabsLib.historyStep(urls, wc.navigationHistory.getActiveIndex(), by)
+  return to >= 0 && isAppUrl(urls[to]) ? to : -1
+}
+
+function stepHistory(wc, by) {
+  const to = historyTarget(wc, by)
+  if (to >= 0) wc.navigationHistory.goToIndex(to)
+  return to >= 0
+}
+
 /** Back, forward, reload, and home in the tab shown: in `frame`, or the window
  *  you're in. Only to the app's own pages. When there is no earlier page in
  *  the tab's history and we aren't already on the homepage, Back returns to
@@ -945,13 +954,7 @@ function goBack(frame) {
   const wc = shownContents(f)
   if (!wc) return
   if (f && f.overviewShown) hideOverview(f, { focusPage: false })
-  if (wc.navigationHistory.canGoBack()) {
-    const before = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1)
-    if (before && isAppUrl(before.url)) {
-      wc.navigationHistory.goBack()
-      return
-    }
-  }
+  if (stepHistory(wc, -1)) return
   const current = wc.getURL()
   if (isAppUrl(current)) {
     try {
@@ -965,7 +968,7 @@ function goForward(frame) {
   const wc = shownContents(f)
   if (!wc) return
   if (f && f.overviewShown) hideOverview(f, { focusPage: false })
-  if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
+  stepHistory(wc, 1)
 }
 function reloadTab(frame) {
   const f = frame && frame.win ? frame : currentFrame()
@@ -1501,6 +1504,27 @@ function restartToUpdate() {
   app.quit()
 }
 
+/** Restart as the version before this one (updates.js, goBack). */
+async function goBackAVersion() {
+  await updater.goBack()
+  restartToUpdate()
+}
+
+/** The app can't run: said in the window, and if an update brought this
+ *  version, going back is offered. */
+async function offerGoingBack() {
+  if (quitting || !updater?.previous) return
+  const { name } = updater.previous
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    message: `Go back to YT Feed ${name}?`,
+    detail: `YT Feed ${versionName()} isn't working. Your library stays as it is.`,
+    buttons: [`Go Back to ${name}`, 'Not Now'], cancelId: 1,
+  })
+  if (response !== 0) return
+  await goBackAVersion().catch((e) => dialog.showErrorBox(`Couldn't go back to ${name}`, String(e && e.message ? e.message : e)))
+}
+
 function updateMenuItems() {
   if (!updater) return []
   const s = updater.state
@@ -1513,8 +1537,8 @@ function updateMenuItems() {
 }
 
 /** "Check for Updates…": the same check, with an answer either way. */
-async function checkForUpdates() {
-  const s = await updater.check()
+async function checkForUpdates(anyway = false) {
+  const s = await updater.check({ anyway })
   if (s.phase === 'ready') return // the notification and the menu say so
   if (s.phase === 'available') {
     const { response } = await dialog.showMessageBox({
@@ -1523,6 +1547,13 @@ async function checkForUpdates() {
       buttons: ['Download', 'Later'],
     })
     if (response === 0) void shell.openExternal(updates.RELEASES)
+  } else if (s.phase === 'skipped') {
+    const { response } = await dialog.showMessageBox({
+      message: `YT Feed ${s.name} is the version you went back from.`,
+      detail: 'The next one installs as usual.',
+      buttons: ['OK', `Update to ${s.name}`], cancelId: 0,
+    })
+    if (response === 1) await checkForUpdates(true)
   } else if (s.phase === 'error') {
     await dialog.showMessageBox({ type: 'warning', message: 'Couldn\'t check for updates.', detail: s.error })
   } else {
@@ -1541,8 +1572,11 @@ function appBridge() {
     if (!isAppUrl(e.senderFrame?.url || '')) throw new Error('not the app')
     return fn(...args)
   })
-  handle('app:info', () => ({ version: versionName(), updates: updater ? updater.state : null }))
-  handle('updates:check', () => (updater ? updater.check() : null))
+  handle('app:info', () => ({
+    version: versionName(), updates: updater ? updater.state : null, previous: updater?.previous?.name ?? null,
+  }))
+  handle('updates:check', (anyway) => (updater ? updater.check({ anyway: anyway === true }) : null))
+  handle('updates:go-back', () => { if (updater) return goBackAVersion() })
   handle('updates:restart', () => { if (updater?.state.phase === 'ready') restartToUpdate() })
   handle('updates:download-page', () => { void shell.openExternal(updates.RELEASES) })
   // A page asks whether its tab is on screen yet: at once if it is, else when
@@ -1748,6 +1782,7 @@ async function start() {
       onBackendGone: (service) => {
         if (quitting) return
         for (const f of frameList()) void showStatus('YT Feed keeps stopping.', `Quit it and open it again. If that doesn't help, see ${service.log}`, f)
+        void offerGoingBack()
       },
     })
     startupAbort = null
@@ -1769,6 +1804,7 @@ async function start() {
   } catch (e) {
     startupAbort = null
     if (!quitting) await showStatus("YT Feed couldn't start.", String(e && e.message ? e.message : e))
+    await offerGoingBack()
   }
 }
 

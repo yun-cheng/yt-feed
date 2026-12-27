@@ -137,4 +137,13 @@ function parseSession(raw, isAppUrl) {
   return windows
 }
 
-module.exports = { insertIndex, afterClose, linkInsertIndex, afterCloseWithOpener, keepsOpeners, indexForNumber, neighbour, moveTarget, serializeSession, parseSession, MAX_TABS_SAVED }
+/** The entry Back (-1) or Forward (1) goes to in a tab's history, or -1: the
+ *  nearest that shows another page. Electron's own goBack leaves out a page you
+ *  never clicked in, so Home from a page just opened lost the way back to it; an
+ *  entry with the same address is the player inside the page moving on. */
+function historyStep(urls, index, by) {
+  for (let i = index + by; i >= 0 && i < urls.length; i += by) if (urls[i] !== urls[index]) return i
+  return -1
+}
+
+module.exports = { historyStep, insertIndex, afterClose, linkInsertIndex, afterCloseWithOpener, keepsOpeners, indexForNumber, neighbour, moveTarget, serializeSession, parseSession, MAX_TABS_SAVED }

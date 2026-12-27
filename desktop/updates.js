@@ -16,12 +16,16 @@
 // opens it. A file this app downloads itself carries no quarantine flag, so
 // the new copy opens without macOS's "Open Anyway" step.
 //
+// The app it replaces is kept (updates/previous), so Settings can go back to it.
+// The version you went back from is then left alone (updates/skipped) until you
+// ask for it; the next one installs as usual.
+//
 // Apple's own updater (Squirrel, behind electron-updater) installs only apps
 // signed with a paid Developer ID; this app is signed ad hoc, hence this.
 //
 // Nothing here imports Electron, so the tests can run it under plain Node.
 
-const { execFile, spawn } = require('node:child_process')
+const { execFile, execFileSync, spawn } = require('node:child_process')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -100,17 +104,30 @@ function isWritable(p) {
   try { fs.accessSync(p, fs.constants.W_OK); return true } catch { return false }
 }
 
+/** The version of an app on disk, or '' if it can't be read. */
+function versionOf(app) {
+  try {
+    return execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-',
+      path.join(app, 'Contents', 'Info.plist')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch { return '' }
+}
+
 /** The script that swaps the staged app in once this process has quit. Paths
- *  come in as arguments, never pasted into the script. The old app is kept
- *  until the new one is in place, and put back if the move fails. */
+ *  come in as arguments, never pasted into the script. The old app stays until
+ *  the new one is in place, and is put back if the move fails; then it's kept at
+ *  `keep`, or deleted without one. */
 const SWAP_SCRIPT = `#!/bin/bash
-pid="$1"; staged="$2"; target="$3"; relaunch="$4"
+pid="$1"; staged="$2"; target="$3"; relaunch="$4"; keep="$5"
 for _ in $(seq 1 600); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
 if kill -0 "$pid" 2>/dev/null; then exit 1; fi
 old="$target.replaced-by-update"
 rm -rf "$old"
 if mv "$target" "$old"; then
   if mv "$staged" "$target"; then
+    if [ -n "$keep" ]; then
+      rm -rf "$keep"
+      mkdir -p "$(dirname "$keep")" && mv "$old" "$keep"
+    fi
     rm -rf "$old"
   else
     rm -rf "$target"
@@ -137,11 +154,12 @@ function firstLaunchOf(home, version) {
 /**
  * The updater. `onChange(state)` hears every change of `state`:
  *
- *   { phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'available' | 'error',
+ *   { phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'available' | 'skipped' | 'error',
  *     name?, version?, error? }
  *
  * 'ready': staged, replaced on quit. 'available': newer, but this copy can't
- * replace itself (see installTarget), so the user downloads it.
+ * replace itself (see installTarget), so the user downloads it. 'skipped':
+ * newer, but the one the user went back from (goBack).
  */
 function createUpdater({
   currentVersion, exePath, home, publicKeyPem, feedUrl = FEED,
@@ -150,6 +168,15 @@ function createUpdater({
 }) {
   const dir = path.join(home, 'updates')
   const target = installTarget(exePath, { writable })
+  // Not named .app: macOS would list a second YT Feed, and could hand it links.
+  const kept = path.join(dir, 'previous', 'app')
+  const skipFile = path.join(dir, 'skipped')
+  const keptVersion = target ? versionOf(kept) : ''
+  // Only an older one: after a copy of the app put in place by hand, what's
+  // kept may be this version or a newer one.
+  const previous = keptVersion && compareVersions(keptVersion, currentVersion) < 0
+    ? { name: keptVersion.replace('-', '.'), version: keptVersion } : null
+  let goingBack = false
   let state = { phase: 'idle' }
   let staged = null   // the verified app, waiting in dir
   let stagedVersion = null
@@ -211,8 +238,9 @@ function createUpdater({
   /** Look for a newer release, and stage it if this copy can replace itself.
    *  Even when an update is already staged, re-checking picks up any newer
    *  release that came out since so restarting jumps straight to the latest.
+   *  `anyway` takes the one the user went back from, too.
    *  Resolves to the state it ends in; never rejects. */
-  function check() {
+  function check({ anyway = false } = {}) {
     if (busy) return busy
     const hadStaged = Boolean(staged)
     busy = (async () => {
@@ -236,6 +264,12 @@ function createUpdater({
         const baseline = stagedVersion || currentVersion
         if (compareVersions(m.version, baseline) <= 0) {
           if (!hadStaged) set({ phase: 'idle' })
+          return state
+        }
+        if (anyway) fs.rmSync(skipFile, { force: true })
+        const skipped = readSkipped()
+        if (skipped && compareVersions(m.version, skipped) <= 0) {
+          if (!hadStaged) set({ phase: 'skipped', name: m.name, version: m.version })
           return state
         }
         if (!target) { set({ phase: 'available', name: m.name, version: m.version }); return state }
@@ -265,14 +299,31 @@ function createUpdater({
     return busy
   }
 
-  /** Swap the staged app in once this process exits; `relaunch` opens it
-   *  after. Called as the app quits. Once only; false if nothing's staged. */
+  function readSkipped() {
+    try { return fs.readFileSync(skipFile, 'utf8').trim() } catch { return '' }
+  }
+
+  /** Have the next quit put the previous version back in place of this one,
+   *  and leave this one alone from then on. Rejects if the kept app isn't whole. */
+  async function goBack() {
+    if (!previous) throw new Error('There is no earlier version to go back to.')
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', kept])
+    fs.writeFileSync(skipFile, currentVersion)
+    goingBack = true
+  }
+
+  /** Swap the staged app in once this process exits, or the previous one after
+   *  goBack(); `relaunch` opens it after. Called as the app quits. Once only;
+   *  false if there's nothing to swap in. */
   function installOnQuit({ relaunch = false, pid = process.pid } = {}) {
-    if (!staged || !target || installed) return false
+    const next = goingBack ? kept : staged
+    if (!next || !target || installed) return false
     installed = true
+    fs.mkdirSync(dir, { recursive: true })
     const script = path.join(dir, 'swap.sh')
     fs.writeFileSync(script, SWAP_SCRIPT, { mode: 0o755 })
-    spawn('/bin/bash', [script, String(pid), staged, target, relaunch ? '1' : '0'], {
+    // Going back leaves nothing to go back to: this version was the trouble.
+    spawn('/bin/bash', [script, String(pid), next, target, relaunch ? '1' : '0', goingBack ? '' : kept], {
       detached: true, stdio: 'ignore',
     }).unref()
     return true
@@ -287,7 +338,7 @@ function createUpdater({
 
   function stop() { for (const t of timers) clearTimeout(t); timers = [] }
 
-  return { check, installOnQuit, schedule, stop, get state() { return state }, canInstall: Boolean(target) }
+  return { check, goBack, previous, installOnQuit, schedule, stop, get state() { return state }, canInstall: Boolean(target) }
 }
 
 module.exports = {

@@ -954,4 +954,11 @@ export const ko: Record<string, string> = {
   'Restore…': '복원…',
   'Your library goes back to how it was then, and anything deleted since returns. What you have now is saved as a backup first. If you use sync, your other Macs follow.': '라이브러리가 그때 상태로 돌아가고, 그 후 삭제한 항목도 돌아옵니다. 현재 내용은 먼저 백업으로 저장됩니다. 동기화를 사용하면 다른 Mac에도 반영됩니다.',
   'Restore this backup': '이 백업 복원',
+  '{name} is the version you went back from. The next one installs as usual.': '{name}은(는) 되돌리기 전에 쓰던 버전입니다. 다음 버전은 평소처럼 설치됩니다.',
+  'Update to {name}': '{name}(으)로 업데이트',
+  'Couldn’t go back: {error}': '되돌리지 못했습니다: {error}',
+  'Go back to {name}…': '{name}(으)로 되돌리기…',
+  'Go back': '되돌리기',
+  'Restarting…': '다시 시작하는 중…',
+  'YT Feed restarts as {name}. Your library stays as it is, and the copy made before the update is in Backups if you need it.': 'YT Feed가 {name} 버전으로 다시 시작됩니다. 라이브러리는 그대로이며, 필요하면 업데이트 전에 만든 사본이 백업에 있습니다.',
 }

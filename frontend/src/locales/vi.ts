@@ -954,4 +954,11 @@ export const vi: Record<string, string> = {
   'Restore…': 'Khôi phục…',
   'Your library goes back to how it was then, and anything deleted since returns. What you have now is saved as a backup first. If you use sync, your other Macs follow.': 'Thư viện của bạn trở về như lúc đó, và những gì đã xóa sau đó sẽ quay lại. Dữ liệu hiện tại được sao lưu trước. Nếu bạn dùng đồng bộ, các máy Mac khác cũng thay đổi theo.',
   'Restore this backup': 'Khôi phục bản sao lưu này',
+  '{name} is the version you went back from. The next one installs as usual.': '{name} là phiên bản bạn đã bỏ để quay về bản trước. Phiên bản tiếp theo sẽ cài đặt như thường lệ.',
+  'Update to {name}': 'Cập nhật lên {name}',
+  'Couldn’t go back: {error}': 'Không thể quay về: {error}',
+  'Go back to {name}…': 'Quay về {name}…',
+  'Go back': 'Quay về',
+  'Restarting…': 'Đang khởi động lại…',
+  'YT Feed restarts as {name}. Your library stays as it is, and the copy made before the update is in Backups if you need it.': 'YT Feed khởi động lại với phiên bản {name}. Thư viện của bạn giữ nguyên, và bản sao tạo trước khi cập nhật nằm trong mục Sao lưu nếu bạn cần.',
 }
