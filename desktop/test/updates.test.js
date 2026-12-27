@@ -304,6 +304,8 @@ test('a newer release replaces an already-staged update so restarting jumps to l
   assert.equal(u.installOnQuit({ pid: app.pid }), true)
   const plist = path.join(installed, 'Contents', 'Info.plist')
   await waitFor(() => fs.existsSync(plist) && fs.readFileSync(plist, 'utf8').includes('<string>v3</string>'))
+  // The script sets the replaced one aside after that: the folder is still in use.
+  await waitFor(() => !fs.existsSync(`${installed}.replaced-by-update`))
 })
 
 test('manifest rejects oversized downloads and download stream aborts when bytes exceed m.size', async (t) => {

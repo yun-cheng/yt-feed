@@ -37,8 +37,10 @@ const YOUTUBE = !process.argv.includes('--no-youtube')
 const APP_BUNDLE = path.join(desktop, 'dist', 'mac-arm64', 'YT Feed.app')
 const RESOURCES = path.join(APP_BUNDLE, 'Contents', 'Resources')
 
+let live = null   // the app now running, for a failure to shut down
+
 async function launch() {
-  const app = await electron.launch(PACKAGED
+  const app = live = await electron.launch(PACKAGED
     ? { executablePath: path.join(APP_BUNDLE, 'Contents', 'MacOS', 'YT Feed'), args: [], env }
     : { args: [desktop], env })
   // Found by its address: the tab strip is a page too, and on a slow machine
@@ -57,6 +59,16 @@ async function launch() {
   }
   await page.getByText('My Feed').first().waitFor({ timeout: 30000 })
   return { app, page }
+}
+
+/** Shut down an app a failed check left running: its services would hold the
+ *  ports against the next run. */
+async function shutDown() {
+  let child = null
+  try { child = live?.process() } catch { /* Playwright let go of it: it has quit */ }
+  if (!child || child.exitCode !== null) return
+  await Promise.race([quit(live).catch(() => {}), wait(15000)])
+  if (child.exitCode === null) child.kill('SIGKILL')
 }
 
 /** What the services said, before the home they wrote it in goes. */
@@ -235,6 +247,14 @@ try {
     }
     throw new Error(`no such page: ${app.windows().map((p) => p.url())}`)
   }
+  // Closed for Playwright too: a slow machine still lists the closing page for
+  // a while, and pageWith would hand it out as the next one like it.
+  const closeTab = async (id, p) => {
+    await hook('closeTab', id)
+    for (const until = Date.now() + 15000; !p.isClosed(); await wait(50)) {
+      if (Date.now() > until) throw new Error(`a closed tab is still there: ${p.url()}`)
+    }
+  }
   const before = (await allTabs()).length
   await openUrl(`ytfeed://watch/${VIDEO}?t=5`)
   await pageWith((u) => u.pathname === `/watch/${VIDEO}`)
@@ -247,7 +267,7 @@ try {
   assert.equal(now[0].tabs.length, before + 1, 'a link that names no video opens nothing')
   assert.equal(now[0].active, 1, 'shown')
   step('a ytfeed:// link opens its video in a new tab beside yours; one that names none is ignored')
-  await hook('closeTab', now[0].tabs[1].id)
+  await closeTab(now[0].tabs[1].id, await pageWith((u) => u.pathname === `/watch/${VIDEO}`))
 
   // Direct loopback handoff used by the Chrome extension when the Mac app is
   // running: opens the same watch tab without Chrome's per-site protocol prompt.
@@ -261,7 +281,7 @@ try {
   now = await tabs()
   assert.deepEqual(now[0].tabs.map((t) => t.path), ['/settings', `/watch/${VIDEO}`])
   step('POST /api/desktop/open opens a video tab directly in the running Mac app')
-  await hook('closeTab', now[0].tabs[1].id)
+  await closeTab(now[0].tabs[1].id, await pageWith((u) => u.pathname === `/watch/${VIDEO}`))
 
   // The mouse's back and forward buttons (preload.js); Playwright's mouse has
   // no such buttons, so the events the page would get.
@@ -288,7 +308,7 @@ try {
   })
   await watchTab.waitForFunction(() => window.location.pathname === '/', null, { timeout: 15000 })
   now = await tabs()
-  await hook('closeTab', now[0].tabs[1].id)
+  await closeTab(now[0].tabs[1].id, watchTab)
   step('Back with no prior history returns a non-home tab to the homepage')
 
   // Tabs and windows. The menu's items, clicked as the menu would.
@@ -656,6 +676,7 @@ try {
   console.log('ok')
 } catch (e) {
   showLogs()
+  await shutDown().catch(() => {})
   throw e
 } finally {
   fs.rmSync(home, { recursive: true, force: true })
