@@ -6,10 +6,14 @@ import type { TimeRange } from '../lib/timeWindow'
 import VideoRow from './VideoRow'
 import { addChannel, lookupChannel } from '../lib/channels'
 import type { ChannelLookup } from '../lib/channels'
+import ChannelBrowse from './ChannelBrowse'
 import ChannelHeader from './ChannelHeader'
 import ChannelTags from './ChannelTags'
 import ChannelArchive, { useArchiveStatus } from './ChannelArchive'
 import { locale, t, tn } from '../lib/i18n'
+import { BROWSE_DEFAULT } from '../lib/channelBrowse'
+import type { BrowseView } from '../lib/channelBrowse'
+import { onYouTube } from '../lib/links'
 import { TITLE_RANK, useDocumentTitle } from '../lib/title'
 
 type ChannelInfo = {
@@ -69,11 +73,19 @@ type Props = {
   onBuildingChange?: (building: boolean) => void
   // Report whether the channel has any topics at all (window-independent).
   onHasTopicsChange?: (has: boolean) => void
+  /** Whether the app holds this channel, once it's known. One it doesn't is
+   *  shown straight off YouTube, where the bar and the sidebar filters mean
+   *  nothing, so App puts them away. */
+  onHeldChange?: (held: boolean) => void
+  // What a channel we don't hold is showing (see ChannelBrowse).
+  browse?: BrowseView
+  onBrowseChange?: (v: BrowseView, replace?: boolean) => void
+  onChannelClick?: (channelId: string) => void
 }
 
 const CHANNEL_PAGE_SIZE = 60
 
-export default function ChannelPage({ channelId, age, sort, onSortChange, watchLaterIds, onToggleWatchLater, onDownload, downloadIds, onHideChannel, shorts = false, labelFilter = null, q = '', onVocabChange, onBuildingChange, onHasTopicsChange, progressById, watchStatuses, summarisedOnly, lengths }: Props) {
+export default function ChannelPage({ channelId, age, sort, onSortChange, watchLaterIds, onToggleWatchLater, onDownload, downloadIds, onHideChannel, shorts = false, labelFilter = null, q = '', onVocabChange, onBuildingChange, onHasTopicsChange, progressById, watchStatuses, summarisedOnly, lengths, onHeldChange, browse = BROWSE_DEFAULT, onBrowseChange, onChannelClick }: Props) {
   const [channel, setChannel] = useState<ChannelInfo | null>(null)
   const [videos, setVideos] = useState<VideoItem[]>([])
   const [total, setTotal] = useState(0)
@@ -84,7 +96,11 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
   // uploader, a link from anywhere — and "Channel not found" was a dead end
   // when the channel plainly exists and could simply be added.
   const [unknown, setUnknown] = useState<ChannelLookup | null>(null)
+  const [lookedUp, setLookedUp] = useState(false)
   const [addingUnknown, setAddingUnknown] = useState(false)
+  // The channel the server said isn't ours. Its filters have nothing to filter
+  // here, so changing one mustn't ask again and start the page over.
+  const notOursRef = useRef<string | null>(null)
   // Matched on the id, so the last channel's name doesn't stay in the tab
   // while the next one loads.
   useDocumentTitle(
@@ -182,9 +198,11 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
         signal: controller.signal,
       })
       if (seq !== pageSeqRef.current || controller.signal.aborted) return
+      if (res.status === 404) notOursRef.current = channelId
       if (!res.ok) throw new Error('Not found')
       const d: ChannelResponse = await res.json()
       if (seq !== pageSeqRef.current || controller.signal.aborted) return
+      onHeldChange?.(true)
       setChannel(d.channel)
       setTotal(d.total || 0)
       setVideos((prev) => replace ? (d.videos || []) : [...prev, ...(d.videos || [])])
@@ -195,7 +213,7 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     } finally {
       if (pageAbortRef.current === controller) pageAbortRef.current = null
     }
-  }, [channelId, age, sort, shorts, labelFilter, q, watchStatuses, summarisedOnly, lengths, initChannelLabels])
+  }, [channelId, age, sort, shorts, labelFilter, q, watchStatuses, summarisedOnly, lengths, initChannelLabels, onHeldChange])
   fetchPageRef.current = fetchPage
 
   // A finished fill means rows the current query never saw. Refetch page 0 the
@@ -247,8 +265,10 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
 
   // Reset to the first page when the channel or filters change.
   useEffect(() => {
+    if (notOursRef.current === channelId) return
+    notOursRef.current = null
     let cancelled = false
-    setLoading(true); setNotFound(false); setUnknown(null); setVideos([]); setTotal(0)
+    setLoading(true); setNotFound(false); setUnknown(null); setLookedUp(false); setVideos([]); setTotal(0)
     fetchPage(0, true)
       .catch(() => { if (!cancelled) setNotFound(true) })
       .finally(() => { if (!cancelled) setLoading(false) })
@@ -257,7 +277,7 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
       pageSeqRef.current += 1
       pageAbortRef.current?.abort()
     }
-  }, [fetchPage])
+  }, [fetchPage, channelId])
 
   // We don't hold this channel — ask YouTube who it is, so the page can show
   // the real thing and offer to add it rather than just refusing.
@@ -269,9 +289,16 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     onBuildingChange?.(false)
     onHasTopicsChange?.(false)
     let cancelled = false
-    lookupChannel(channelId).then((info) => { if (!cancelled) setUnknown(info) })
+    lookupChannel(channelId)
+      .catch(() => null)
+      .then((info) => {
+        if (cancelled) return
+        setUnknown(info)
+        setLookedUp(true)
+        onHeldChange?.(false)
+      })
     return () => { cancelled = true }
-  }, [notFound, channelId, onVocabChange, onBuildingChange, onHasTopicsChange])
+  }, [notFound, channelId, onVocabChange, onBuildingChange, onHasTopicsChange, onHeldChange])
 
   const addUnknown = useCallback(async () => {
     setAddingUnknown(true)
@@ -281,11 +308,13 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     if (!res) return
     // It's one of ours now: drop the not-found state and load the page for real.
     // Its videos are still arriving — the poll below is what brings them in.
+    notOursRef.current = null
     setNotFound(false)
     setUnknown(null)
     setLoading(true)
+    onBrowseChange?.(BROWSE_DEFAULT, true)
     fetchPageRef.current(0, true).finally(() => setLoading(false))
-  }, [channelId])
+  }, [channelId, onBrowseChange])
 
   // A channel added moments ago is still being scanned. Refetch until it isn't,
   // so the grid fills itself rather than waiting to be reloaded by hand. The
@@ -319,11 +348,11 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
 
   if (notFound || !channel) {
     // The lookup is still out, or it came back with nothing (a deleted channel,
-    // or no network) — which is the only case left with nothing to show.
+    // or no network), which is the only case left with nothing to show.
     if (!unknown) {
       return (
         <div className="flex items-center justify-center h-64 text-shade-aa">
-          {t('Channel not found.')}
+          {lookedUp ? t('Channel not found.') : t('Loading...')}
         </div>
       )
     }
@@ -343,11 +372,19 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
             </button>
           }
         />
-        <p className="text-sm text-shade-99">
-          {addingUnknown
-            ? t('Fetching its recent videos…')
-            : t('You\'re not following this channel, so there\'s nothing of theirs here yet. Adding it fetches their recent uploads and keeps them coming.')}
-        </p>
+        <ChannelBrowse
+          key={unknown.youtube_id}
+          channel={unknown}
+          view={browse}
+          onViewChange={(v, replace) => onBrowseChange?.(v, replace)}
+          q={q}
+          onChannelClick={(id) => onChannelClick?.(id)}
+          watchLaterIds={watchLaterIds}
+          onToggleWatchLater={onToggleWatchLater}
+          onDownload={onDownload}
+          downloadIds={downloadIds}
+          progressById={progressById}
+        />
       </div>
     )
   }
@@ -427,7 +464,7 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
         <VideoRow
           progressById={progressById}
           group={{ name: ch.title, icon: '', sort_order: 0, videos }}
-          onChannelClick={(id) => window.open(`https://www.youtube.com/channel/${id}`, '_blank')}
+          onChannelClick={(id) => window.open(onYouTube(`https://www.youtube.com/channel/${id}`), '_blank')}
           sort={sort}
           watchLaterIds={watchLaterIds}
           onToggleWatchLater={onToggleWatchLater}

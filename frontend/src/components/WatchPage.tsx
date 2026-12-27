@@ -49,7 +49,7 @@ import { CAPTION_DISPLAY_DEFAULTS, CAPTION_PREFS_KEY, CAPTION_SIZE_MAX, CAPTION_
 import { savePref } from '../lib/prefs'
 import { EMBED_RANGE, FILE_RANGE, holdKeys, nextSkip, rememberSpeed, stepSpeed, toggleBadge, toggleSpeed, announce } from '../lib/speedKeys'
 import SpeedBadge from './SpeedBadge'
-import { opensElsewhere } from '../lib/links'
+import { onYouTube, opensElsewhere } from '../lib/links'
 
 // Turn YouTube's own controls off and drive the embed with OUR control bar — the
 // same one a downloaded file gets.
@@ -3197,7 +3197,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                           <span>{t('{count} views', { count: formatCount(meta.view_count) })}</span>
                           <span className="text-shade-99">·</span>
                           <span>{timeAgo(meta.published_at)}</span>
-                          {meta.view_count > 0 && (
+                          {meta.view_count > 0 && !meta.rough && (
                             <>
                               <span className="text-shade-99">·</span>
                               <span>{t('{count} likes', { count: formatCount(meta.like_count) })}</span>
@@ -4126,7 +4126,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
         // otherwise, and two copies of the same audio is a worse greeting than
         // having to press play again.
         p?.pauseVideo()
-        window.open(`${youtubeUrl}&t=${at}s#ytfeed-web`, '_blank', 'noopener,noreferrer')
+        window.open(onYouTube(`${youtubeUrl}&t=${at}s`), '_blank', 'noopener,noreferrer')
       }}
       // Two placements: a button in our row, or a floating pill in the
       // bottom-right corner over YouTube's chrome, on the button-row line so it
@@ -4187,7 +4187,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             <span>{t('{count} views', { count: formatCount(meta.view_count) })}</span>
             <span className="text-shade-99">·</span>
             <span>{timeAgo(meta.published_at)}</span>
-            {meta.view_count > 0 && (
+            {meta.view_count > 0 && !meta.rough && (
               <>
                 <span className="text-shade-99">·</span>
                 <span>{t('{count} likes', { count: formatCount(meta.like_count) })}</span>
@@ -4827,7 +4827,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
             <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" aria-hidden />
             <p className="text-sm text-shade-aa">{t('Embedding disabled — loading direct stream…')}</p>
             <a
-              href={`${youtubeUrl}#ytfeed-web`}
+              href={onYouTube(youtubeUrl)}
               target="_blank"
               rel="noreferrer"
               className="text-xs text-white/60 hover:text-white transition-colors"
@@ -4841,7 +4841,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/95 px-6 text-center">
             <p className="text-sm text-shade-aa">This video can’t be played in-app (the uploader disabled embedding).</p>
             <a
-              href={`${youtubeUrl}#ytfeed-web`}
+              href={onYouTube(youtubeUrl)}
               target="_blank"
               rel="noreferrer"
               className="rounded-full bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 transition-colors"

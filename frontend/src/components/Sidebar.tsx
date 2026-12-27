@@ -68,6 +68,8 @@ type Props = {
   channelLabels?: LabelCount[] | null
   channelLabelsBuilding?: boolean
   channelHasTopics?: boolean
+  // Off for a channel you don't follow, which has none to list.
+  channelTopics?: boolean
   selectedLabel?: string | null
   onToggleLabel?: (label: string) => void
 }
@@ -472,7 +474,7 @@ const PresetSection = ({
 
 const ALL_FILTERS = { watchStatus: true, tags: true, hidden: true, contentMode: true, summarised: true, length: true }
 
-export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag, onSetTags, page, onPageChange, onHome, onToggleCollapse, onClearFilter, collapsed, watchLaterCount, likedCount, summariesCount, downloadsCount, playlistsCount, importedCount, localFoldersCount, watchStatuses, onToggleWatchStatus, watchStatusOptions = WATCH_STATUSES, tagFilteredCounts, filters = ALL_FILTERS, lengths, onToggleLength, presets, activePresetId, onSavePreset, onApplyPreset, onDeletePreset, hiddenCount, showHidden, onToggleShowHidden, summarisedOnly, onToggleSummarised, channelMode, channelLabels, channelLabelsBuilding, channelHasTopics, selectedLabel, onToggleLabel }: Props) {
+export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag, onSetTags, page, onPageChange, onHome, onToggleCollapse, onClearFilter, collapsed, watchLaterCount, likedCount, summariesCount, downloadsCount, playlistsCount, importedCount, localFoldersCount, watchStatuses, onToggleWatchStatus, watchStatusOptions = WATCH_STATUSES, tagFilteredCounts, filters = ALL_FILTERS, lengths, onToggleLength, presets, activePresetId, onSavePreset, onApplyPreset, onDeletePreset, hiddenCount, showHidden, onToggleShowHidden, summarisedOnly, onToggleSummarised, channelMode, channelLabels, channelLabelsBuilding, channelHasTopics, channelTopics = true, selectedLabel, onToggleLabel }: Props) {
   const showHiddenToggle = filters.hidden && !!hiddenCount
   // Only where this app manages a sync server, for its owner.
   const admin = useSyncAdmin()
@@ -901,7 +903,7 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
           {filters.summarised && (
             <SummarySection on={summarisedOnly} onToggle={onToggleSummarised} />
           )}
-          <div>
+          {channelTopics && <div>
           <div className="flex items-center gap-1.5 mb-3 text-xs uppercase tracking-wider font-medium text-shade-99">
             <span>🏷️</span>
             <span>{t('Topics')}</span>
@@ -945,7 +947,7 @@ export default function Sidebar({ tags, selectedTags, onToggleTag, onExcludeTag,
               })}
             </div>
           )}
-          </div>
+          </div>}
         </div>
       ) : (
       /* Tag groups */

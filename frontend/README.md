@@ -713,8 +713,13 @@ the only way one can get there. Two entry points, one pair of calls
   since the server refuses those.
 - **`/channel/:id` for a channel we don't hold** used to say "Channel not
   found." and stop. It now looks the channel up and renders its real header with
-  an *Add to your feed* button — which is what you want, because the way you
-  arrive here is by clicking through to the uploader of an imported video.
+  an *Add to your feed* button, over **`ChannelBrowse.tsx`**: the channel's
+  videos, Shorts, streams and playlists straight off YouTube, in YouTube's own
+  orders. You get here from the uploader of an imported video, or from a channel
+  in a YouTube search. Our time window, sorts and sidebar filters work on videos
+  the library holds, so `App` puts them away while it's up (`onHeldChange`).
+  Which list is showing is `lib/channelBrowse.ts`, kept in the URL (`tab`,
+  `order`, `list`), so back steps out of a playlist.
 
 Both channel pages draw that header through **`ChannelHeader.tsx`**, which is
 where the avatar, name, subscriber count, description (with its own Show
@@ -827,6 +832,8 @@ components/
                                   matching and ranking are the server's
   ChannelHeader.tsx               avatar/name/subs/description/YouTube link —
                                   shared by the held and not-yet-added pages
+  ChannelBrowse.tsx               a channel you don't follow: YouTube's lists of
+                                  it, a search inside it, a playlist opened
   AddChannelDialog.tsx            paste a link or @handle, preview, add
   ChannelTags.tsx                 per-channel label editor (apply/remove/suggest)
   ChannelArchive.tsx              how much of a channel's history is held, and
@@ -2722,6 +2729,7 @@ problem.
 | `Comments.test.tsx` | that nothing is fetched before the tab opens, that the panel on the video and the tab share one fetch and the panel's side button moves it, that coming back to it refetches nothing, a sort picked before opening fetching in that order, that a new video starts closed without fetching, the replies walk following the comments on its own (and failing without disturbing them), a chain of replies nested under one count and one toggle, a timestamp in a comment seeking the player, and disabled vs empty |
 | `presets.test.ts` | filter presets: what a page captures, what it trims on the way back in, when a preset counts as the one in force, and an empty watch list counting as a selection where a null one doesn't — and the length buckets, whose empty list is the default and so counts as nothing; plus the three calls behind the row, where an unreachable server has to read as "no presets" and a refused save as nothing added |
 | `channels.test.ts` | the two calls behind all three ways of adding a channel by hand: the query encoded rather than pasted into the URL, a lookup miss answered in place instead of toasted (it's the call's ordinary negative answer), and a failed *add* still shouting — since that one you asked for |
+| `ChannelBrowse.test.tsx` | the page of a channel you don't follow: which list each control asks for, a playlist opened and left, the next page by its token, cards leaving out what YouTube's lists don't say, one lookup however the search changes, and a list that can't be read still offering to add the channel |
 | `ChannelPage.test.tsx` | a channel page confined to a search: the words riding along beside the window and the sort, trimmed (and blank meaning no search at all), the list starting again rather than appending when they change, and an empty result naming both the words and the range; plus the length buckets going to the server, this list being paged |
 | `shortcuts.test.ts` | the key table: what a keypress means, a capital and a shifted punctuation key reading as the key under it, an override answering on the new key and no longer the old one, a stored value it can't use dropped rather than shadowing a default, and the conflict the editor asks about — against the draft being edited, not the keys in force; and the danmaku on `n` unless something was moved there first |
 | `playbackSpeeds.test.ts` | the speed list: what a stored value is tidied into (sorted, de-duplicated, normal speed forced in, capped in length), what the settings field accepts and what it refuses outright, and `nextSpeed` stepping through *your* list from the nearest speed and stopping at both ends |

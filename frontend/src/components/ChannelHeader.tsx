@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { formatCount } from '../lib/richText'
 import { t } from '../lib/i18n'
+import { onYouTube } from '../lib/links'
 
 type Channel = {
   youtube_id: string
@@ -90,7 +91,7 @@ export default function ChannelHeader({ channel, aside, children, actions }: Pro
             held channel has always had it; anything the page adds goes below,
             so the two pages read the same way down to the point they differ. */}
         <a
-          href={`https://www.youtube.com/channel/${channel.youtube_id}`}
+          href={onYouTube(`https://www.youtube.com/channel/${channel.youtube_id}`)}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-block mt-2 text-xs text-blue-400 hover:text-blue-300"

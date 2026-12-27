@@ -104,6 +104,10 @@ a channel's page, the LLM also sorts its videos into topics of their own, so you
 can filter the channel by topic. A channel's older videos can be fetched back to
 its first upload.
 
+A channel you don't follow has a page too: its videos, Shorts, streams and
+playlists as YouTube lists them, latest, popular or oldest first, with a search
+inside it. Nothing of it is saved until you add it to your feed.
+
 ### 5. Your library
 
 ![History: resume bars and Watched badges](docs/screenshots/history.png)

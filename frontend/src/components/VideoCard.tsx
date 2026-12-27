@@ -1269,17 +1269,22 @@ function VideoCard({ video, isHovered, onHover, onChannelClick, sort, isWatchLat
             </a>
           )}
           {/* Channel — a real link to the channel page (right-click → open in new tab) */}
-          <a
+          {(!video.rough || video.channel_id) && <a
             href={`/channel/${video.channel_id}`}
             onClick={(e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(video.channel_id) }}
             className="inline-block text-xs text-shade-aa mt-0.5 hover:text-blue-400 transition-colors"
           >
             {video.channel_name || t('Unknown')}
-          </a>
+          </a>}
           <p className="text-xs text-shade-99 mt-0.5">
             {(() => {
               const likeRate = video.view_count > 0 ? (video.like_count / video.view_count) * 100 : null
-              const stats: { key: string; label: string }[] = [
+              const stats: { key: string; label: string }[] = video.rough ? [
+                // Only what YouTube's list said: a Short has no age there, a
+                // finished stream no view count.
+                ...(video.view_count > 0 ? [{ key: 'views', label: t('{count} views', { count: formatCount(video.view_count) }) }] : []),
+                ...(video.published_at ? [{ key: 'newest', label: timeAgo(video.published_at) }] : []),
+              ] : [
                 { key: 'views', label: t('{count} views', { count: formatCount(video.view_count) }) },
                 { key: 'score', label: video.score.toFixed(1) + ' v/h' },
                 { key: 'likes', label: t('{count} likes', { count: formatCount(video.like_count) }) },

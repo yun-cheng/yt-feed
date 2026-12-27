@@ -9,7 +9,7 @@
  * finding nothing says so in terms of BOTH the words and the window — the
  * window being as likely a reason for an empty search as the words are.
  */
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ChannelPage from '../components/ChannelPage'
 import { ALL_RANGE } from '../lib/timeWindow'
@@ -169,6 +169,25 @@ describe('ChannelPage — searching inside the channel', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.getByText('Result for fast')).toBeInTheDocument()
     expect(screen.queryByText('Result for slow')).toBeNull()
+  })
+})
+
+describe('ChannelPage — the ways out to YouTube', () => {
+  // Without the mark, the Mac app opens its own page for the channel instead.
+  const MARKED = 'https://www.youtube.com/channel/chan1#ytfeed-web'
+
+  it('marks "Open on YouTube" to stay on YouTube', async () => {
+    show()
+    expect(await screen.findByText('Open on YouTube →')).toHaveAttribute('href', MARKED)
+  })
+
+  it("marks a card's channel name too, since this is already its page", async () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    rows = [{ ...video('v1', 'Pasta tonight'), channel_name: 'Cooking channel' } as ReturnType<typeof video>]
+    show()
+    fireEvent.click(await screen.findByText('Cooking channel'))
+    expect(open).toHaveBeenCalledWith(MARKED, '_blank')
   })
 })
 

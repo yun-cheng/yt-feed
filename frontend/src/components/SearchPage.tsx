@@ -4,6 +4,7 @@ import VideoRow from './VideoRow'
 import type { VideoItem, WatchProgress } from '../App'
 import type { SearchMode } from './TopBar'
 import { getLang, t } from '../lib/i18n'
+import { opensElsewhere } from '../lib/links'
 
 type ChannelHit = {
   youtube_id: string
@@ -363,40 +364,21 @@ export default function SearchPage({
                           key={c.youtube_id}
                           className="flex items-center gap-3 p-2 rounded-lg hover:bg-shade-27 transition-colors"
                         >
-                          {c.in_feed ? (
-                            <button
-                              type="button"
-                              onClick={() => onChannelClick(c.youtube_id)}
-                              className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
-                            >
-                              {c.thumbnail_url ? (
-                                <img src={c.thumbnail_url} alt="" className="w-10 h-10 rounded-full flex-shrink-0 object-cover" />
-                              ) : (
-                                <div className="w-10 h-10 rounded-full flex-shrink-0 bg-shade-27" />
-                              )}
-                              <div className="min-w-0">
-                                <div className="text-sm text-white truncate">{c.title}</div>
-                                {meta && <div className="text-xs text-shade-99 truncate">{meta}</div>}
-                              </div>
-                            </button>
-                          ) : (
-                            <a
-                              href={`https://www.youtube.com/channel/${c.youtube_id}#ytfeed-web`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex items-center gap-3 flex-1 min-w-0 text-left"
-                            >
-                              {c.thumbnail_url ? (
-                                <img src={c.thumbnail_url} alt="" className="w-10 h-10 rounded-full flex-shrink-0 object-cover" />
-                              ) : (
-                                <div className="w-10 h-10 rounded-full flex-shrink-0 bg-shade-27" />
-                              )}
-                              <div className="min-w-0">
-                                <div className="text-sm text-white truncate">{c.title}</div>
-                                {meta && <div className="text-xs text-shade-99 truncate">{meta}</div>}
-                              </div>
-                            </a>
-                          )}
+                          <a
+                            href={`/channel/${c.youtube_id}`}
+                            onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); onChannelClick(c.youtube_id) }}
+                            className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                          >
+                            {c.thumbnail_url ? (
+                              <img src={c.thumbnail_url} alt="" className="w-10 h-10 rounded-full flex-shrink-0 object-cover" />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full flex-shrink-0 bg-shade-27" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-sm text-white truncate">{c.title}</div>
+                              {meta && <div className="text-xs text-shade-99 truncate">{meta}</div>}
+                            </div>
+                          </a>
                           {c.in_feed ? (
                             <span className="text-xs text-shade-99 px-2.5 py-1 rounded-full bg-shade-27 flex-shrink-0">
                               {t('In My Feed')}

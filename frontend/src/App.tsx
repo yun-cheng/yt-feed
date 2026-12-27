@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { apiFetch } from './lib/api'
 import * as undoable from './lib/undo'
+import { BROWSE_DEFAULT, parseBrowse, writeBrowse } from './lib/channelBrowse'
+import type { BrowseView } from './lib/channelBrowse'
 import { captureFilters, forPage, hasAnyFilter, isActive, listPresets, savePreset, deletePreset } from './lib/presets'
 import type { Preset } from './lib/presets'
 import Toaster from './components/Toaster'
@@ -76,6 +78,9 @@ export type VideoItem = {
   duration_seconds: number
   is_short?: boolean
   score: number
+  // Read off one of YouTube's lists (a channel you don't follow): the view
+  // count and the age are rounded, and there's no like count to show.
+  rough?: boolean
   // When this row joined the list it came from — set on Watch Later and
   // Imported, absent in the feed, where there's no such moment.
   created_at?: string | null
@@ -396,6 +401,8 @@ type QueryState = {
   length: string[]
   q: string
   searchMode: SearchMode
+  // A channel you don't follow: which of its lists is showing.
+  browse: BrowseView
 }
 
 function parseQuery(page: Page): QueryState {
@@ -414,6 +421,7 @@ function parseQuery(page: Page): QueryState {
     length: p.get('length')?.split(',').filter(Boolean) ?? [],
     q: p.get('q') || '',
     searchMode: page === 'search' && p.get('source') === 'youtube' ? 'youtube' : 'feed',
+    browse: page === 'channel' ? parseBrowse(p) : BROWSE_DEFAULT,
   }
 }
 
@@ -432,6 +440,7 @@ export type UrlState = {
   length?: string[]
   q?: string
   searchMode?: SearchMode
+  browse?: BrowseView
 }
 
 export function buildPath(s: UrlState): string {
@@ -451,6 +460,7 @@ export function buildPath(s: UrlState): string {
     params.set('watch', s.watch.length ? s.watch.join(',') : 'none')
   }
   if (page === 'channel' && s.label) params.set('label', s.label)
+  if (page === 'channel' && s.browse) writeBrowse(params, s.browse)
   if (USES_HIDDEN.has(page) && s.showHidden) params.set('hidden', '1')
   if (USES_SUMMARISED.has(page) && s.summarised) params.set('summarised', '1')
   if (USES_LENGTH.has(page) && s.length?.length) params.set('length', s.length.join(','))
@@ -555,6 +565,7 @@ function stateFromUrl() {
     summariesWatchStatuses: owns('summaries') && q.watch !== null ? q.watch : defaultsFor('summaries').watch,
     historyWatchStatuses: owns('history') && q.watch !== null ? q.watch : defaultsFor('history').watch,
     selectedLabel: owns('channel') ? q.label : null,
+    browse: q.browse,
   }
 }
 
@@ -817,6 +828,20 @@ export default function App() {
   const [channelLabelsBuilding, setChannelLabelsBuilding] = useState(false)
   const [channelHasTopics, setChannelHasTopics] = useState(false)
   const [selectedLabel, setSelectedLabel] = useState<string | null>(init.selectedLabel)
+  // A channel you don't follow is shown straight off YouTube, in YouTube's own
+  // lists; `channelBrowse` is which one. Our window, sorts and filters have
+  // nothing to work on there, so they're put away while it's up.
+  const [channelHeld, setChannelHeld] = useState(true)
+  const [channelBrowse, setChannelBrowse] = useState<BrowseView>(init.browse)
+  const browsing = page === 'channel' && !channelHeld
+  const changeChannelBrowse = useCallback((v: BrowseView, replace = false) => {
+    // Its URL follows by the ordinary filter sync; the entry is what back needs.
+    if (!replace) {
+      history.pushState(null, '', location.href)
+      mainRef.current?.scrollTo({ top: 0 })
+    }
+    setChannelBrowse(v)
+  }, [])
   const [loading, setLoading] = useState(true)
   // Every page's window + sort, at once. The page being shown reads `view`;
   // the others sit where you left them until you go back.
@@ -1610,6 +1635,7 @@ export default function App() {
       setSummariesWatchStatuses(s.summariesWatchStatuses)
       setHistoryWatchStatuses(s.historyWatchStatuses)
       setSelectedLabel(s.selectedLabel)
+      setChannelBrowse(s.browse)
       mainRef.current?.scrollTo({ top: 0 })
       setTopbarPinned(true)
     }
@@ -1867,9 +1893,10 @@ export default function App() {
     // writing it anyway would turn it into a search on the next reload.
     q: page in SEARCHABLE_PAGES && searchPage !== page ? '' : searchInput,
     searchMode,
+    browse: channelBrowse,
   }), [page, selectedChannelId, selectedPlaylistId, selectedTags, view, contentMode,
     watchStatuses, channelWatchStatuses, historyWatchStatuses, playlistWatchStatuses, likedWatchStatuses, summariesWatchStatuses, selectedLabel,
-    showHidden, summarisedOnly, lengths, searchInput, searchPage, searchMode])
+    showHidden, summarisedOnly, lengths, searchInput, searchPage, searchMode, channelBrowse])
 
   // replaceState for reactive filter changes (tags, window, sort, …) — no new history entry
   const syncUrl = useCallback(() => {
@@ -2280,7 +2307,7 @@ export default function App() {
 
   // Is a search narrowing the channel page right now? Relevance is only on
   // offer while one is — it's Meilisearch's order for the query's hits.
-  const searchingChannel = page === 'channel'
+  const searchingChannel = page === 'channel' && !browsing
     && searchChannel === selectedChannelId
     && scopedQuery.trim().length > 0
 
@@ -2339,6 +2366,7 @@ export default function App() {
     resetView('channel')
     setChannelWatchStatuses(defaultsFor('channel').watch)
     setSelectedLabel(null)
+    setChannelBrowse(BROWSE_DEFAULT)
     mainRef.current?.scrollTo({ top: 0 })
   }
 
@@ -2472,8 +2500,9 @@ export default function App() {
   // `length: null` — nothing to say — rather than the accident of whatever the
   // buckets were left at.
   const sidebarFilters = useMemo(
-    () => pageFilters(page, contentMode === 'shorts'),
-    [page, contentMode])
+    // Browsing a channel you don't follow offers what the search page does: nothing.
+    () => pageFilters(browsing ? 'search' : page, contentMode === 'shorts'),
+    [page, contentMode, browsing])
 
   // ---- Saved filter presets -------------------------------------------------
   // A preset is a filter set with a name, and nothing else: no page, no sort,
@@ -2676,6 +2705,7 @@ export default function App() {
           lengths={modeLengths}
           onToggleLength={toggleLength}
           channelMode={page === 'channel'}
+          channelTopics={!browsing}
           channelLabels={channelLabelVocab}
           channelLabelsBuilding={channelLabelsBuilding}
           channelHasTopics={channelHasTopics}
@@ -2706,7 +2736,7 @@ export default function App() {
             view. Passing no window is what hides the slider, so the one table
             that keeps `age` out of the URL keeps it out of the bar too. */}
         <TopBar
-          variant={topBarVariant(page)}
+          variant={browsing ? 'search' : topBarVariant(page)}
           onImport={page === 'imported' ? () => setImportOpen(true) : undefined}
           contentMode={contentMode}
           onContentModeChange={sidebarFilters.contentMode ? setContentMode : undefined}
@@ -2733,7 +2763,7 @@ export default function App() {
                   ? (searchChannel ? clearSearchScope : scopeSearchToChannel)
                   : undefined
           }
-          age={USES_WINDOW.has(page) ? view.age : undefined}
+          age={USES_WINDOW.has(page) && !browsing ? view.age : undefined}
           onAgeChange={setAge}
           count={page === 'feed' ? feedTotal : undefined}
           sort={view.sort}
@@ -3005,6 +3035,10 @@ export default function App() {
             onVocabChange={setChannelLabelVocab}
             onBuildingChange={setChannelLabelsBuilding}
             onHasTopicsChange={setChannelHasTopics}
+            onHeldChange={setChannelHeld}
+            browse={channelBrowse}
+            onBrowseChange={changeChannelBrowse}
+            onChannelClick={selectChannel}
             progressById={progressById}
             watchStatuses={channelWatchStatuses}
             summarisedOnly={summarisedOnly}

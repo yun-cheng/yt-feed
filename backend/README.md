@@ -367,6 +367,16 @@ Resolving is two-tier, cheapest first:
 what the add dialog and the you-don't-hold-this-channel page show you *before*
 offering to add anything.
 
+`GET /api/channels/{id}/browse` is the rest of that page (`channel_browse.py`):
+one page of the channel's videos, Shorts, streams or playlists (`tab`, `sort`),
+a search inside it (`q`), what one playlist holds (`playlist`), or the next page
+of any of them (`continuation`). It reads YouTube's own web page, the way
+`youtube_search.py` does, so it spends no quota and writes nothing. The lists
+round their view counts and ages and carry no likes, so its videos go out marked
+`rough`. A tab the channel hasn't got comes back empty: YouTube answers with the
+Home tab, which is told apart by its title. An answer it can't read is a 502,
+never an empty list.
+
 **The first scan is a background task, and must stay one.** `scan_channel_videos`
 calls yt-dlp straight from async code, so for the twenty-odd seconds it runs the
 event loop stops dead. Awaited inside the request handler, that freeze lands
@@ -2470,6 +2480,7 @@ no per-test decorator). What's covered:
 | `test_video_length.py` | the runtime buckets: each boundary second belonging to the longer one, an unprobed duration belonging to none, both ways of meaning "any length", an unknown name dropped rather than refused, `total` counting what you'll be shown, and a channel page filtering the same way |
 | `test_search.py` | searching inside one channel: which rows survive the text filter, the window and the sort still applying over them, relevance keeping Meilisearch's order through the ranking pass (and falling back to the default with no query to be relevant to), and nothing matching being an empty page rather than an unfiltered one — plus `matching_video_ids` itself against a stubbed index: a blank query asking it nothing, the request confined to the one channel with the cap as its limit, a hit with no id dropped before it reaches a `WHERE`, and an index that is down answering with no results rather than a 500 |
 | `test_search_sync.py` | keeping Meilisearch in step without flooding it: a scan pushing only the videos it touched, with their channel's name; nothing pushed onto a queue of waiting pushes, settings tasks not counting as one; startup leaving an index in step alone and rebuilding one that isn't; a full reindex taking out what the database no longer has, page by page |
+| `test_channel_browse.py` | a channel's lists off YouTube's web page: a video, a stream, a Short, a playlist and another channel's video each read, a tab the channel hasn't got told apart from its Home, an order asked for by the tab's own token, and a page that stopped making sense reported as a failure |
 | `test_channel_search.py` | filtering the Channels page by `?q=`: names and topics both matching, relevance leading with the name that starts with the query while any other sort keeps the page's own order, a typo reaching a channel only through the stubbed index, and a dead index still matching what it plainly can rather than emptying the page |
 | `test_caption_translation.py` | the source a translation starts from (the language spoken, when the uploaded subtitles are all in another; a track asked for by name), and the AI translation's store: each line kept against its source sentence, a line the model didn't return shown as its source but not kept (so it's asked for again), and a row from before `by_source` read by the split it was numbered against — or dropped when a line in it is its own source |
 | `test_captions.py` | sentence grouping (a title like "Mr." ends no sentence; a hand-made track that writes no stops breaks at its speaker tags and capitals, one that does reads a capital as a name; a sentence that never stops ends past the cap; each is up only until its own lines end), numbered-reply parsing (a reply short at the end is a shifted one), and a track download that fails once being retried rather than cached as no captions |

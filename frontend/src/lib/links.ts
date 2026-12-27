@@ -16,3 +16,11 @@ export function isSafeHttpsUrl(raw: unknown): raw is string {
     return false
   }
 }
+
+/** A YouTube address that opens on YouTube. The Mac app and the browser
+ *  extension turn a plain YouTube link into the app's own page for that video
+ *  or channel; the mark (the same in `desktop/links.js` and the extension)
+ *  tells both to leave this one be. Every "Open on YouTube" goes through here. */
+export function onYouTube(url: string) {
+  return `${url}#ytfeed-web`
+}

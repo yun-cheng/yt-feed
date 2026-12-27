@@ -50,6 +50,7 @@ test('links tagged for the browser stay out of the app, and only YouTube links g
   const tagged = markBrowserUrl(yt)
   assert.equal(tagged, `${yt}${BROWSER_HASH}`)
   assert.equal(youtubePath(tagged), null)
+  assert.equal(youtubePath(`https://www.youtube.com/channel/UCBR8-60-B28hp2BmDPdntcQ${BROWSER_HASH}`), null)
   assert.equal(markBrowserUrl('https://example.com/page'), 'https://example.com/page')
 })
 

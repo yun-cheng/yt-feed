@@ -235,6 +235,37 @@ async def lookup_channel(
     return await _channel_summary(db, info)
 
 
+@router.get("/{channel_id}/browse")
+async def browse_channel(
+    channel_id: str,
+    tab: str = Query(default="videos", pattern="^(videos|shorts|live|playlists)$"),
+    sort: str = Query(default="latest", pattern="^(latest|popular|oldest)$"),
+    q: str = Query(default="", max_length=200, description="search inside the channel"),
+    playlist: str = Query(default="", max_length=64, description="open one of its playlists"),
+    continuation: str = Query(default="", max_length=8000),
+    _user: User = Depends(auth.account),
+):
+    """What a channel you don't follow has, straight off YouTube.
+
+    Costs no quota and writes nothing (see app/channel_browse.py). `/videos`
+    below is the page for a channel in the catalog.
+    """
+    from app import channel_browse
+    from app.channel_lookup import _ID_RE
+
+    if not _ID_RE.match(channel_id):
+        raise HTTPException(400, "Not a channel id")
+    if playlist and not channel_browse.PLAYLIST_ID_RE.match(playlist):
+        raise HTTPException(400, "Not a playlist id")
+    try:
+        return await channel_browse.browse(
+            channel_id, tab=tab, sort=sort, q=q.strip(), playlist=playlist, continuation=continuation,
+        )
+    except channel_browse.BrowseUnavailable as e:
+        print(f"[channels] browsing {channel_id}: {e}")
+        raise HTTPException(502, "YouTube's list for this channel couldn't be read.")
+
+
 # One first-scan per channel at a time, so a double-click doesn't run two.
 _scan_jobs: dict[str, asyncio.Task] = {}
 
