@@ -1285,10 +1285,12 @@ function VideoCard({ video, isHovered, onHover, onChannelClick, sort, isWatchLat
                 ...(video.view_count > 0 ? [{ key: 'views', label: t('{count} views', { count: formatCount(video.view_count) }) }] : []),
                 ...(video.published_at ? [{ key: 'newest', label: timeAgo(video.published_at) }] : []),
               ] : [
-                { key: 'views', label: t('{count} views', { count: formatCount(video.view_count) }) },
-                { key: 'score', label: video.score.toFixed(1) + ' v/h' },
-                { key: 'likes', label: t('{count} likes', { count: formatCount(video.like_count) }) },
-                ...(likeRate !== null ? [{ key: 'like%', label: likeRate.toFixed(1) + '%' }] : []),
+                // A zero is a count nobody learned (a video saved from outside
+                // the feed), or hidden likes: left out rather than shown as 0.
+                ...(video.view_count > 0 ? [{ key: 'views', label: t('{count} views', { count: formatCount(video.view_count) }) }] : []),
+                ...(video.score > 0 ? [{ key: 'score', label: video.score.toFixed(1) + ' v/h' }] : []),
+                ...(video.like_count > 0 ? [{ key: 'likes', label: t('{count} likes', { count: formatCount(video.like_count) }) }] : []),
+                ...(likeRate ? [{ key: 'like%', label: likeRate.toFixed(1) + '%' }] : []),
                 { key: 'newest', label: timeAgo(video.published_at) },
               ]
               return stats.map(({ key, label }, i) => {

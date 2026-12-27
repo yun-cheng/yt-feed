@@ -188,7 +188,7 @@ def test_failures_are_still_mentioned_once_something_works():
     ytdl.note_success()
 
     text = ytdl.status()["text"]
-    assert "Working" in text and "failure" in text
+    assert "Working" in text and "Failures" in text
 
 
 def test_the_status_says_what_it_is_using(monkeypatch):
@@ -198,7 +198,7 @@ def test_the_status_says_what_it_is_using(monkeypatch):
     runtime_config.invalidate()
     ytdl.note_success()
 
-    assert "using a proxy" in ytdl.status()["text"]
+    assert "Using a proxy" in ytdl.status()["text"]
 
 
 async def test_the_status_endpoint_shapes_it_for_the_settings_page(client):

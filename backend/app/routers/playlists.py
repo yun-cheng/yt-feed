@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import auth, quota, receipts, users, youtube_api
 from app.database import async_session
 from app.models import Playlist, PlaylistItem, User, Video
+from app.ranking import saved_score
 # See watch_later.py — the module, not the function, so a monkeypatch reaches it.
 from app.routers import imported
 
@@ -93,7 +94,7 @@ def _video_dict(it: PlaylistItem) -> dict:
         "published_at": it.published_at,
         "view_count": it.view_count,
         "like_count": it.like_count,
-        "score": it.score,
+        "score": saved_score(it.score, it.view_count, it.published_at),
     }
 
 

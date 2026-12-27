@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { apiFetch } from '../lib/api'
 import type { LocalFolder } from '../lib/local'
 import { t, tn } from '../lib/i18n'
+import { desktopApp } from '../lib/desktopApp'
 
 type Props = {
   folders: LocalFolder[]
@@ -22,15 +23,20 @@ export default function LocalPage({ folders, onOpen, onAdd, onRemove }: Props) {
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState('')
 
-  const submit = async () => {
-    if (!path.trim() || adding) return
+  const add = async (folder: string) => {
+    if (!folder || adding) return
     setAdding(true)
     setError('')
-    const err = await onAdd(path.trim())
+    const err = await onAdd(folder)
     setAdding(false)
     if (err) setError(err)
     else setPath('')
   }
+  const submit = () => add(path.trim())
+
+  // The Mac app is on the machine that reads the folder, so there the system's
+  // own picker can name it.
+  const chooseFolder = desktopApp()?.chooseFolder
 
   return (
     <div className="px-6 py-4">
@@ -38,7 +44,7 @@ export default function LocalPage({ folders, onOpen, onAdd, onRemove }: Props) {
         <div className="mb-6">
           <h2 className="text-lg font-semibold text-white">{t('Local folders')}</h2>
           <p className="mt-1 text-sm text-shade-99">
-            {t('Point this at a directory on the machine running the backend and its videos show up here as a feed. Files are only ever read — removing a folder from this list never touches what\'s on disk.')}
+            {t('Add a folder of videos on the computer YT Feed runs on, and they show up here as a feed. YT Feed only reads the files: taking a folder off this list leaves them as they are.')}
           </p>
         </div>
 
@@ -58,6 +64,15 @@ export default function LocalPage({ folders, onOpen, onAdd, onRemove }: Props) {
           >
             {adding ? t('Scanning…') : t('Add folder')}
           </button>
+          {chooseFolder && (
+            <button
+              onClick={() => void chooseFolder().then((folder) => { if (folder) { setPath(folder); void add(folder) } })}
+              disabled={adding}
+              className="rounded-lg bg-shade-27 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-shade-3a disabled:opacity-40"
+            >
+              {t('Choose a folder…')}
+            </button>
+          )}
         </div>
         {error && <p className="-mt-6 mb-8 text-sm text-red-400">{error}</p>}
 

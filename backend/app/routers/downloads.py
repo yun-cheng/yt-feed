@@ -18,6 +18,7 @@ from app import auth, loudness, ytdl
 from app.config import settings
 from app.database import async_session
 from app.models import Download, User
+from app.ranking import saved_score
 # See watch_later.py — the module, not the function, so a monkeypatch reaches it.
 from app.routers import imported
 
@@ -72,7 +73,7 @@ def _serialize(d: Download) -> dict:
         "published_at": d.published_at or "",
         "view_count": d.view_count or 0,
         "like_count": d.like_count or 0,
-        "score": d.score or 0.0,
+        "score": saved_score(d.score, d.view_count, d.published_at),
         "status": d.status,
         "error": d.error or "",
         "filesize": d.filesize or 0,

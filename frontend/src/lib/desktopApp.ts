@@ -17,6 +17,8 @@ export interface DesktopApp {
   goBack?(): Promise<void>
   restartToUpdate(): Promise<void>
   openDownloadPage(): Promise<void>
+  /** The system's folder picker; null when cancelled. */
+  chooseFolder?(): Promise<string | null>
   onUpdateState(cb: (s: UpdateState) => void): () => void
   /** Resolves once this page's tab is on screen (see lib/tabShown). Absent in
    *  versions of the app before tabs. */

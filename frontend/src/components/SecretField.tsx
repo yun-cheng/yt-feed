@@ -36,8 +36,9 @@ export type SecretView = {
   default?: boolean
 }
 
-export default function SecretField({ settingKey, view, multiline, placeholder, testable, busy, onSave }: {
+export default function SecretField({ settingKey, label, view, multiline, placeholder, testable, busy, onSave }: {
   settingKey: string
+  label?: string
   view: SecretView
   multiline?: boolean
   placeholder?: string
@@ -114,6 +115,7 @@ export default function SecretField({ settingKey, view, multiline, placeholder, 
         // a textarea has no masked mode, and a cookie jar is too long to check by
         // eye anyway — which is what the paste needs.
         {...(multiline ? { rows: 4 } : { type: 'password' })}
+        aria-label={label}
         value={draft}
         disabled={busy}
         spellCheck={false}

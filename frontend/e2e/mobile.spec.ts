@@ -17,6 +17,15 @@ for (const path of ['/', '/settings', '/history', '/downloads']) {
   })
 }
 
+test('the search box keeps clear of the bell, scope button and all', async ({ page }) => {
+  // Two buttons, the scope and the Videos / Shorts switch: the fullest the bar gets.
+  await page.goto('/history')
+  const scope = (await page.getByRole('button', { name: 'Search only history' }).boundingBox())!
+  const bell = (await page.getByRole('button', { name: 'Notifications' }).boundingBox())!
+  expect(scope.x + scope.width).toBeLessThan(bell.x)
+  expect((await page.getByRole('combobox', { name: 'Search' }).boundingBox())!.width).toBeGreaterThan(30)
+})
+
 test('the watch page fits', async ({ page }) => {
   await watch(page, 'e2ePlayer00')
   expect(await overflow(page)).toBeLessThanOrEqual(0)

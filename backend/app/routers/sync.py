@@ -33,7 +33,7 @@ async def sync_status():
     never what the key is."""
     # `last_ok` lets the welcome screen wait for the first round after signing in
     # before it opens the app, which reads its lists once.
-    return {"on": sync.configured() is not None, "text": sync.status_text(), "last_ok": sync.status.last_ok}
+    return {"on": sync.configured() is not None, **sync.status_line(), "last_ok": sync.status.last_ok}
 
 
 @router.post("/now")

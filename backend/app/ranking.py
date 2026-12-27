@@ -30,6 +30,22 @@ def score_video(view_count: int, published_at: datetime) -> float:
     return view_count / (hours + HOT_HOUR_OFFSET)
 
 
+def saved_score(score: float | None, view_count: int | None, published_at: datetime | str | None) -> float:
+    """The score a saved copy of a video shows (History, Watch Later, ...).
+
+    The copy keeps the one its card had. Saved from a page that had none, by
+    the extension say, it's worked out from the copy's own views and date.
+    """
+    if score or not view_count or not published_at:
+        return score or 0.0
+    if isinstance(published_at, str):
+        try:
+            published_at = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+        except ValueError:
+            return 0.0
+    return round(score_video(view_count, published_at), 2)
+
+
 # The ladder of day boundaries a window's edges may sit on. The UI's two-handled
 # slider snaps to these, so every range that can arrive is one of the pairs the
 # ladder allows.

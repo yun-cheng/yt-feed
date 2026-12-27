@@ -351,8 +351,21 @@ export default function ChannelPage({ channelId, age, sort, onSortChange, watchL
     // or no network), which is the only case left with nothing to show.
     if (!unknown) {
       return (
-        <div className="flex items-center justify-center h-64 text-shade-aa">
-          {lookedUp ? t('Channel not found.') : t('Loading...')}
+        <div className="flex h-64 flex-col items-center justify-center gap-2 px-6 text-center text-shade-aa">
+          {lookedUp ? (
+            <>
+              <p>{t('Channel not found.')}</p>
+              <p className="text-xs text-shade-99">{t('It may have been deleted, or you may be offline.')}</p>
+              <a
+                href={onYouTube(`https://www.youtube.com/channel/${channelId}`)}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 rounded-full bg-shade-27 px-4 py-1.5 text-sm text-white hover:bg-shade-3a"
+              >
+                {t('Open on YouTube')}
+              </a>
+            </>
+          ) : t('Loading...')}
         </div>
       )
     }

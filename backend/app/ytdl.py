@@ -14,7 +14,7 @@ that is very hard to read: titles arrive, captions don't.
 **Saying so when it isn't working.** A blocked deployment doesn't look blocked
 from inside the app. It looks like channels with no new videos, previews that
 never load, a download stuck at "error". So failures are recorded as they happen
-and `status_text()` says what has been going on — shown under the cookies field
+and `status()` says what has been going on — shown under the cookies field
 on the settings page, which is where somebody trying to fix this is looking.
 
 Deliberately NOT a unification of the nine option dicts. Their other settings
@@ -32,6 +32,7 @@ from typing import Any
 
 from app import runtime_config
 from app.config import settings
+from app.statusline import at, line, part
 
 # What YouTube says when it wants a signed-in session. Matched on so that the one
 # failure with a known remedy can be reported as itself rather than as "extraction
@@ -150,57 +151,38 @@ def opts(**extra: Any) -> dict[str, Any]:
     return out
 
 
-def _ago(then: float | None) -> str:
-    if then is None:
-        return "never"
-    secs = int(time.time() - then)
-    if secs < 90:
-        return "just now"
-    if secs < 3600:
-        return f"{secs // 60}m ago"
-    if secs < 86400:
-        return f"{secs // 3600}h ago"
-    return f"{secs // 86400}d ago"
-
-
 def status() -> dict[str, Any]:
     """How extraction has been going, for the settings page's live status line.
 
     Phrased for the person reading it under the cookies field: whether the last
     scan worked, and if things are failing, whether it is the failure cookies fix.
     """
-    using = []
-    if runtime_config.youtube_cookies_file():
-        using.append("cookies")
-    if runtime_config.youtube_proxy():
-        using.append("a proxy")
-    with_what = f" (using {' and '.join(using)})" if using else ""
-
     if _bot_checks:
-        text = (
-            f"YouTube asked us to confirm we're not a bot {_bot_checks} "
-            f"time{'s' if _bot_checks > 1 else ''}, last {_ago(_last_error_at)}"
-            f"{with_what}. Cookies from a signed-in browser, or a proxy, is what "
-            "answers that."
-        )
+        parts = [part(
+            "YouTube asked to confirm you’re not a bot (times: {n}, last {ago}). "
+            "Cookies from a signed-in browser, or a proxy, is what answers that.",
+            n=_bot_checks, ago=at(_last_error_at))]
     elif _last_ok is None and _errors:
-        text = (
-            f"{_errors} extraction failure{'s' if _errors > 1 else ''} and nothing "
-            f"through yet{with_what}. Last: {_last_error}"
-        )
+        parts = [part("Nothing has come through from YouTube yet. Failures: {n}. Last: {error}",
+                      n=_errors, error=_last_error)]
     elif _last_ok is None:
-        text = f"Nothing fetched yet — the first scan runs shortly after startup{with_what}."
-    elif _errors:
-        text = (
-            f"Working — last scan {_ago(_last_ok)}{with_what}. "
-            f"{_errors} failure{'s' if _errors > 1 else ''} along the way, "
-            f"last {_ago(_last_error_at)}."
-        )
+        parts = [part("Nothing fetched yet. The first scan runs shortly after startup.")]
     else:
-        text = f"Working — last scan {_ago(_last_ok)}{with_what}."
+        parts = [part("Working. Last scan {ago}.", ago=at(_last_ok))]
+        if _errors:
+            parts.append(part("Failures along the way: {n}, last {ago}.",
+                              n=_errors, ago=at(_last_error_at)))
+
+    cookies, proxy = runtime_config.youtube_cookies_file(), runtime_config.youtube_proxy()
+    if cookies and proxy:
+        parts.append(part("Using cookies and a proxy."))
+    elif cookies:
+        parts.append(part("Using cookies."))
+    elif proxy:
+        parts.append(part("Using a proxy."))
 
     return {
-        "text": text,
+        **line(*parts),
         "ok": _errors == 0 or _last_ok is not None,
         "blocked": _bot_checks > 0,
         "failures": _errors,

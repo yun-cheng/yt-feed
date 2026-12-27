@@ -492,6 +492,8 @@ function markLine(note: string, found: string, aside?: string) {
 
 export default function WatchPage({ videoId, video, nextFilter = '', startAt, initialPanel, onChannelClick, onDownload, isDownloaded, hasLocalFile, downloadsKnown, rating = 'none', onRate }: Props) {
   const [meta, setMeta] = useState<VideoItem | null>(video ?? null)
+  // The server knows nothing of this video and YouTube gave nothing for it.
+  const [missing, setMissing] = useState(false)
   // Remember the rating when this video first opened so toggling Like locally
   // adjusts the displayed count by +1 / -1 without double-counting already-liked videos.
   const baseRatingRef = useRef<{ videoId: string; rating: 'like' | 'dislike' | 'none' }>({ videoId, rating })
@@ -501,7 +503,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const likeDelta = (rating === 'like' ? 1 : 0) - (baseRatingRef.current.rating === 'like' ? 1 : 0)
   const shownLikeCount = Math.max(0, (meta?.like_count ?? 0) + likeDelta)
   useDocumentTitle(
-    meta?.youtube_id === videoId ? meta.title : null,
+    meta?.youtube_id === videoId ? meta.title : missing ? t('Video unavailable') : null,
     TITLE_RANK.video,
     meta?.youtube_id === videoId ? meta.channel_thumbnail : null,
   )
@@ -1503,11 +1505,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   // only source of metadata.
   useEffect(() => {
     setMeta(video ?? null)
+    setMissing(false)
     let cancelled = false
     apiFetch(`/api/feed/video/${videoId}`)
       .then((r) => r.json())
       .then((d: VideoItem) => {
-        if (cancelled || !d?.youtube_id) return
+        if (cancelled) return
+        if (!d?.youtube_id) { setMissing(!video); return }
         setMeta(d)
         // A channel outside the catalog whose count was never learned: asked
         // once, and kept by the server for its other videos.
@@ -2927,7 +2931,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
   const shownInfoTitle =
     showInfoTranslated && infoTranslation?.status === 'done' && infoTranslation.title
       ? infoTranslation.title
-      : (meta?.title ?? '…')
+      : (meta?.title ?? (missing ? t('Video unavailable') : '…'))
   const shownInfoDescription =
     showInfoTranslated && infoTranslation?.status === 'done' && infoTranslation.description
       ? infoTranslation.description
@@ -3714,7 +3718,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
               disabled={captionDisplayIsDefault}
               className="w-full px-3 py-1.5 text-left text-shade-cc hover:bg-white/10 disabled:text-shade-66 disabled:hover:bg-transparent"
             >
-              Reset position and size
+              {t('Reset position and size')}
             </button>
           </div>
         </div>
@@ -4816,7 +4820,7 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
                 onClick={() => setNextDismissed(true)}
                 className="mt-3 text-xs text-shade-aa transition-colors hover:text-white"
               >
-                Dismiss
+                {t('Dismiss')}
               </button>
             </div>
           </div>
@@ -4837,9 +4841,13 @@ export default function WatchPage({ videoId, video, nextFilter = '', startAt, in
           </div>
         )}
 
-        {embedError && !useNativeVideo && (
+        {(embedError || (missing && playerGen === 0)) && !useNativeVideo && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black/95 px-6 text-center">
-            <p className="text-sm text-shade-aa">This video can’t be played in-app (the uploader disabled embedding).</p>
+            <p className="text-sm text-shade-aa">
+              {missing
+                ? t('This video isn’t available. It may be private or deleted, or you may be offline.')
+                : t('The uploader doesn’t let this video play outside YouTube.')}
+            </p>
             <a
               href={onYouTube(youtubeUrl)}
               target="_blank"

@@ -5,6 +5,7 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import SettingsPage from '../components/SettingsPage'
+import { setLangSetting } from '../lib/i18n'
 
 const spec = [
   { key: 'theme', type: 'choice', label: 'Theme', description: 'd', group: 'Appearance', scope: 'user',
@@ -25,6 +26,28 @@ function serve(owner: boolean) {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); window.history.pushState(null, '', '/') })
+
+describe('a status line', () => {
+  it('reads in the language of the app, and its switch and tab are named', async () => {
+    const setting = { key: 'sync_on', type: 'bool', label: 'Library', description: 'd', group: 'Library', scope: 'user', status: '/api/line' }
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => new Response(JSON.stringify(
+      String(url) === '/api/settings' ? { settings: [setting], values: { sync_on: true } }
+        : String(url) === '/api/line' ? {
+          text: 'English', sep: ' ', parts: [
+            { text: 'Videos synced to YouTube: {n}.', vars: { n: 1234 } },
+            { text: 'Working. Last scan {ago}.', vars: { ago: { at: Date.now() / 1000 - 125 } } },
+          ],
+        } : {}))))
+    window.history.pushState(null, '', '/settings/library')
+    setLangSetting('zh-Hant')
+    try {
+      render(<SettingsPage />)
+      expect(await screen.findByText('已同步到 YouTube 的影片：1,234。 運作正常。上次掃描：2 分鐘前。')).toBeInTheDocument()
+      expect(screen.getByRole('switch', { name: '媒體庫' })).toBeInTheDocument()
+      expect(document.title).toMatch(/^媒體庫 - /)
+    } finally { setLangSetting('en') }
+  })
+})
 
 describe('settings, in layers', () => {
   it('opens on a list of sections, yours first and the keys after', async () => {

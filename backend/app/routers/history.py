@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import app_settings, auth, receipts
 from app.database import async_session
 from app.models import User, WatchHistory, YouTubeHistoryWriteback
+from app.ranking import saved_score
+from app.statusline import line, part
 
 router = APIRouter(prefix="/history")
 
@@ -86,7 +88,7 @@ def _serialize(h: WatchHistory) -> dict:
         "view_count": h.view_count or 0,
         "like_count": h.like_count or 0,
         "is_short": bool(h.is_short),
-        "score": h.score or 0.0,
+        "score": saved_score(h.score, h.view_count, h.published_at),
         "position_seconds": h.position_seconds or 0.0,
         "watched": bool(h.watched),
         "watched_at": h.updated_at.isoformat() if h.updated_at else None,
@@ -196,14 +198,13 @@ async def youtube_writeback_status(
     synced = sum(1 for r in rows if r.synced_at is not None)
     err_entry = _writeback_last_error.get(user.id)
     if err_entry and datetime.utcnow() - err_entry[0] <= _WRITEBACK_ERR_TTL:
-        return {"text": f"Last YouTube sync failed: {err_entry[1]}"}
+        return line(part("Last YouTube sync failed: {error}", error=err_entry[1]))
     if pending:
-        noun = "video" if pending == 1 else "videos"
-        return {"text": f"{pending} {noun} waiting for Chrome extension ({synced} synced)."}
+        return line(part("Videos waiting for the Chrome extension: {n}. Synced: {synced}.",
+                         n=pending, synced=synced))
     if synced:
-        noun = "video" if synced == 1 else "videos"
-        return {"text": f"{synced} {noun} synced to YouTube."}
-    return {"text": "Ready — watches in YT Feed will sync via Chrome."}
+        return line(part("Videos synced to YouTube: {n}.", n=synced))
+    return line(part("Ready: what you watch in YT Feed syncs through Chrome."))
 
 
 @router.get("/{video_id}")

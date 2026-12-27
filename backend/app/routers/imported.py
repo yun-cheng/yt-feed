@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import auth, quota, receipts, ytdl
 from app.database import async_session
 from app.models import Channel, ImportedVideo, User, UserImport
-from app.ranking import score_video
+from app.ranking import saved_score, score_video
 from app.youtube_api import fetch_channel_avatars, take_quota_delta
 
 router = APIRouter(prefix="/imported")
@@ -208,7 +208,7 @@ def _serialize(v: ImportedVideo) -> dict:
         "view_count": v.view_count or 0,
         "like_count": v.like_count or 0,
         "is_short": bool(v.is_short),
-        "score": v.score or 0.0,
+        "score": saved_score(v.score, v.view_count, v.published_at),
         "created_at": v.created_at.isoformat() if v.created_at else None,
         "channel_subscribers": v.channel_subscribers,
     }

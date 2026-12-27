@@ -1579,6 +1579,13 @@ function appBridge() {
   handle('updates:go-back', () => { if (updater) return goBackAVersion() })
   handle('updates:restart', () => { if (updater?.state.phase === 'ready') restartToUpdate() })
   handle('updates:download-page', () => { void shell.openExternal(updates.RELEASES) })
+  ipcMain.handle('folder:choose', async (e) => {
+    if (!isAppUrl(e.senderFrame?.url || '')) throw new Error('not the app')
+    const at = tabOfContents(e.sender)
+    const opts = { properties: ['openDirectory'] }
+    const r = at?.frame ? await dialog.showOpenDialog(at.frame.win, opts) : await dialog.showOpenDialog(opts)
+    return r.canceled ? null : r.filePaths[0] ?? null
+  })
   // A page asks whether its tab is on screen yet: at once if it is, else when
   // you come to it (see markSeen).
   ipcMain.handle('tab:when-shown', (e) => {

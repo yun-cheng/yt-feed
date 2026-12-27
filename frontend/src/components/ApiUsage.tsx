@@ -184,7 +184,7 @@ function DailyMiniChart({
                   className={`w-full rounded-t ${d.value > 0 ? 'opacity-85' : 'bg-shade-22'}`}
                 />
               </div>
-              <span className="text-[10px] text-shade-88 tabular-nums">{shortDate(d.day)}</span>
+              <span className="text-[10px] text-shade-99 tabular-nums">{shortDate(d.day)}</span>
             </div>
           )
         })}

@@ -39,6 +39,11 @@ describe('VideoCard', () => {
     expect(screen.getByText(/1\.5M views/)).toBeInTheDocument()
   })
 
+  it('leaves out counts nobody learned instead of showing zeros', () => {
+    render(<VideoCard video={{ ...mockVideo, view_count: 0, like_count: 0, score: 0 }} isHovered={false} onHover={vi.fn()} onChannelClick={vi.fn()} />)
+    expect(screen.getByText(/2h ago/).closest('p')).toHaveTextContent(/^2h ago$/)
+  })
+
   it('formats duration correctly', () => {
     render(<VideoCard video={mockVideo} isHovered={false} onHover={vi.fn()} onChannelClick={vi.fn()} />)
     // 1234s = 20:34

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import auth
 from app.database import async_session
 from app.models import User, WatchLater
+from app.ranking import saved_score
 # The module rather than the function: `imported` owns avatar-filling, and the
 # tests reach in and replace it there. A `from … import` would bind a copy that
 # a monkeypatch on the module can no longer reach.
@@ -49,7 +50,7 @@ def _serialize(w: WatchLater) -> dict:
         "published_at": w.published_at,
         "view_count": w.view_count,
         "like_count": w.like_count,
-        "score": w.score,
+        "score": saved_score(w.score, w.view_count, w.published_at),
         # When you saved it — the axis the page both orders and windows by, the
         # same way Imported uses its `created_at` and History its `watched_at`.
         # Publish date is a property of the video; this is the only record of

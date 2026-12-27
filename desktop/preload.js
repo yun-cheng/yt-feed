@@ -1,6 +1,6 @@
 // What the app's own page may ask of the app around it: its version, and its
-// updates (Settings shows them), and whether its tab is on screen yet. Nothing
-// else crosses: no Node, no files.
+// updates (Settings shows them), a folder you pick, and whether its tab is on
+// screen yet. Nothing else crosses: no Node, no files.
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('ytfeedApp', {
@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('ytfeedApp', {
   goBack: () => ipcRenderer.invoke('updates:go-back'),
   restartToUpdate: () => ipcRenderer.invoke('updates:restart'),
   openDownloadPage: () => ipcRenderer.invoke('updates:download-page'),
+  /** The system's folder picker, for Local folders: the path, or null. */
+  chooseFolder: () => ipcRenderer.invoke('folder:choose'),
   /** Resolves once this page's tab is on screen: at once, unless it was
    *  opened behind the one you're in (⌘-click), and then when you come to it. */
   whenShown: () => ipcRenderer.invoke('tab:when-shown'),

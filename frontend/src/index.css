@@ -443,3 +443,9 @@ button, a, [role="button"] {
 .preview-dim {
   animation: previewLoaderIn 1500ms ease-in forwards;
 }
+
+/* A picture with no address (nobody learned one): its plain background, as for
+   one that fails to load (lib/brokenPictures.ts), instead of its title. */
+img:not([src]) {
+  content: url('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7');
+}

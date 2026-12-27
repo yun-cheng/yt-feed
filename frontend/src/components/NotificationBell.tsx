@@ -107,7 +107,7 @@ export default function NotificationBell() {
                 onClick={() => clearNotifications()}
                 className="text-xs text-shade-aa transition-colors hover:text-white"
               >
-                Clear all
+                {t('Clear all')}
               </button>
             )}
           </div>

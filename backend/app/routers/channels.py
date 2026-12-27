@@ -703,26 +703,26 @@ async def archive_summary(_user: User = Depends(auth.account)):
     what you're committing to belongs next to the switch that commits it.
     """
     from app.archive import library_summary
+    from app.statusline import line, part
 
     s = await library_summary()
     if s["channels_total"] == 0:
-        return {**s, "text": "No channels yet."}
+        return {**s, **line(part("No channels yet."))}
     if s["channels_pending"] == 0:
-        return {**s, "text": f"Complete — all {s['channels_total']} channels fully fetched."}
+        return {**s, **line(part("Complete: all {n} channels fully fetched.", n=s["channels_total"]))}
 
-    videos = f"{s['videos_remaining']:,} videos"
+    parts = [
+        part("{done} of {total} channels complete",
+             done=s["channels_complete"], total=s["channels_total"]),
+        part("{n} videos left to fetch", n=s["videos_remaining"]),
+    ]
     if s["channels_unsized"]:
-        # Saying "plus N not yet sized" beats folding them into a total that
-        # would then be quietly wrong.
-        videos += f" (plus {s['channels_unsized']} channels not yet sized)"
-    days = "about a day" if s["days_estimate"] <= 1 else f"about {s['days_estimate']} days"
-    return {
-        **s,
-        "text": (
-            f"{s['channels_complete']} of {s['channels_total']} channels complete · "
-            f"{videos} left to fetch · {days} at the daily budget"
-        ),
-    }
+        # Saying "N not yet sized" beats folding them into a total that would
+        # then be quietly wrong.
+        parts.append(part("{n} channels not yet sized", n=s["channels_unsized"]))
+    parts.append(part("about a day at the daily budget") if s["days_estimate"] <= 1
+                 else part("about {n} days at the daily budget", n=s["days_estimate"]))
+    return {**s, **line(*parts, sep=" · ")}
 
 
 @router.get("/{channel_id}/archive")

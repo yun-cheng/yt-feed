@@ -42,6 +42,7 @@ from typing import Any, Callable
 import httpx
 
 from app import runtime_config
+from app.statusline import at, line, part
 from app.config import settings
 
 # How often a Mac pushes what changed here and pulls what changed elsewhere.
@@ -165,21 +166,24 @@ def _failed(error: str, *, refused: bool = False) -> None:
     status.failing_since = status.failing_since or time.time()
 
 
-def status_text() -> str:
+def status_line() -> dict[str, Any]:
     if not configured():
-        return "Off. Set the sync server's address and your sync key to turn it on."
+        return line(part("Off. Set the sync server's address and your sync key to turn it on."))
     if status.error:
-        return f"Not syncing: {status.error}"
+        return line(part("Not syncing: {error}", error=status.error))
     if status.last_ok is None:
-        return "Starting…"
-    secs = int(time.time() - status.last_ok)
-    ago = "just now" if secs < 60 else f"{secs // 60} min ago"
-    text = f"In sync, checked {ago}. {status.pushed} changes sent, {status.pulled} received since the app started."
+        return line(part("Starting…"))
+    parts = [part("In sync, checked {ago}. {pushed} changes sent, {pulled} received since the app started.",
+                  ago=at(status.last_ok), pushed=status.pushed, pulled=status.pulled)]
     ai = status.ai or {}
     if ai.get("allowed") and ai.get("available") and not runtime_config.openrouter_api_key():
-        text += (f" AI features use the shared key: ${ai.get('spent_usd', 0):.2f} of "
-                 f"${ai.get('cap_usd', 0):.2f} this month.")
-    return text
+        parts.append(part("AI features use the shared key: ${spent} of ${cap} this month.",
+                          spent=f"{ai.get('spent_usd', 0):.2f}", cap=f"{ai.get('cap_usd', 0):.2f}"))
+    return line(*parts)
+
+
+def status_text() -> str:
+    return status_line()["text"]
 
 
 # ── The local bookkeeping ────────────────────────────────────────────

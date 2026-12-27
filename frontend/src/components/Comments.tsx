@@ -703,7 +703,7 @@ export const CommentList = memo(function CommentList({ videoId, feed, sort, onSo
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 ${note} text-shade-aa`}>
           {t('Couldn\'t load the comments.')}
           <button onClick={feed.retry} className="font-medium text-tint-3ea6ff hover:text-tint-6cbcff">
-            Try again
+            {t('Try again')}
           </button>
         </div>
       )}

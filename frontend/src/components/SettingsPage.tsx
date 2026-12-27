@@ -20,7 +20,9 @@ import { setShortcutOverrides } from '../lib/shortcuts'
 import { setSpeedKeys } from '../lib/speedKeys'
 import { setVideoPanelDefault } from '../lib/videoPanel'
 import { setThemeSetting } from '../lib/theme'
-import { setLangSetting, setTranslateSetting, t } from '../lib/i18n'
+import { locale, setLangSetting, setTranslateSetting, t } from '../lib/i18n'
+import { timeAgo } from '../lib/time'
+import { TITLE_RANK, useDocumentTitle } from '../lib/title'
 import AppVersion from './AppVersion'
 
 type SettingSpec = {
@@ -47,6 +49,16 @@ type SettingSpec = {
  * knows a setting may have something current to say, not what any particular
  * setting says.
  */
+type StatusPart = { text: string; vars: Record<string, string | number | { at: number | null }> }
+
+/** One sentence of a status line (backend/app/statusline.py) in this language. */
+function sentence({ text, vars }: StatusPart): string {
+  return t(text, Object.fromEntries(Object.entries(vars).map(([k, v]) => [k,
+    typeof v === 'number' ? v.toLocaleString(locale())
+      : typeof v === 'string' ? v
+        : v.at === null ? '—' : timeAgo(new Date(v.at * 1000).toISOString()).toLowerCase()])))
+}
+
 function StatusLine({ path, refreshKey }: { path: string; refreshKey: unknown }) {
   const [text, setText] = useState<string | null>(null)
 
@@ -54,7 +66,7 @@ function StatusLine({ path, refreshKey }: { path: string; refreshKey: unknown })
     let live = true
     apiFetch(path, { quiet: true })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (live) setText(d?.text ?? null) })
+      .then((d) => { if (live) setText(d?.parts ? d.parts.map(sentence).join(d.sep ?? ' ') : d?.text ?? null) })
       .catch(() => { if (live) setText(null) })
     return () => { live = false }
   }, [path, refreshKey])
@@ -160,11 +172,12 @@ function ExtensionKey() {
 }
 
 /** A setting with a fixed set of answers. Labels arrive in English from the spec. */
-function Choice({ value, options, busy, onChange }: {
-  value: string; options: { value: string; label: string }[]; busy: boolean; onChange: (v: string) => void
+function Choice({ label, value, options, busy, onChange }: {
+  label: string; value: string; options: { value: string; label: string }[]; busy: boolean; onChange: (v: string) => void
 }) {
   return (
     <select
+      aria-label={label}
       value={value}
       disabled={busy}
       onChange={(e) => onChange(e.target.value)}
@@ -175,10 +188,11 @@ function Choice({ value, options, busy, onChange }: {
   )
 }
 
-function Toggle({ on, busy, onChange }: { on: boolean; busy: boolean; onChange: (v: boolean) => void }) {
+function Toggle({ label, on, busy, onChange }: { label: string; on: boolean; busy: boolean; onChange: (v: boolean) => void }) {
   return (
     <button
       role="switch"
+      aria-label={label}
       aria-checked={on}
       disabled={busy}
       onClick={() => onChange(!on)}
@@ -283,6 +297,11 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
     }
   }, [])
 
+  // Each section names its own tab.
+  const titled = data && sectionsFor([...new Set(data.settings.map((s) => s.group))], data.owner !== false)
+    .find((s) => s.id === sectionId)?.title
+  useDocumentTitle(titled && t(titled), TITLE_RANK.item)
+
   if (error && !data) {
     return <div className="px-6 py-8 text-sm text-shade-aa">{error}</div>
   }
@@ -315,7 +334,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                     <span className="block truncate text-xs text-shade-99">{labels.join(' · ')}</span>
                   )}
                 </span>
-                <span aria-hidden className="text-lg text-shade-66">›</span>
+                <span aria-hidden className="text-lg text-shade-99">›</span>
               </button>
             )
           })}
@@ -329,7 +348,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
     <div className="px-6 py-4 max-w-2xl">
       <button
         onClick={back}
-        className="mb-2 cursor-pointer text-sm text-shade-aa hover:text-white"
+        className="-ml-2 -mt-2 mb-0.5 cursor-pointer px-2 py-2 text-sm text-shade-aa hover:text-white"
       >
         ‹ {t('Settings')}
       </button>
@@ -403,9 +422,10 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                     // goes.
                     <SecretField
                       settingKey={spec.key}
+                      label={t(spec.label)}
                       view={(data.values[spec.key] ?? {}) as SecretView}
                       multiline={spec.multiline}
-                      placeholder={spec.placeholder}
+                      placeholder={spec.placeholder && t(spec.placeholder)}
                       testable={spec.testable}
                       busy={busy === spec.key}
                       onSave={(v) => update(spec.key, v)}
@@ -420,6 +440,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                 </div>
                 {spec.type === 'choice' && spec.options && (
                   <Choice
+                    label={t(spec.label)}
                     value={String(data.values[spec.key] ?? '')}
                     options={spec.options}
                     busy={busy === spec.key}
@@ -428,6 +449,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
                 )}
                 {spec.type === 'bool' && (
                   <Toggle
+                    label={t(spec.label)}
                     on={Boolean(data.values[spec.key])}
                     busy={busy === spec.key}
                     onChange={(v) => update(spec.key, v)}

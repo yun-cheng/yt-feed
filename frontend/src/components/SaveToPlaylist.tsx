@@ -189,7 +189,7 @@ export default function SaveToPlaylist({ video, onBack }: Props) {
               className="w-full bg-shade-12 border border-shade-3a rounded px-2 py-1.5 text-sm text-white outline-none focus:border-tint-3ea6ff"
             />
             <div className="flex justify-end gap-2 text-sm">
-              <button onClick={() => { setCreating(false); setNewName('') }} className="px-3 py-1 text-shade-aa hover:text-white">Cancel</button>
+              <button onClick={() => { setCreating(false); setNewName('') }} className="px-3 py-1 text-shade-aa hover:text-white">{t('Cancel')}</button>
               <button onClick={createAndAdd} disabled={!newName.trim()} className="px-3 py-1 rounded-full bg-white text-black font-medium disabled:opacity-40">{t('Create')}</button>
             </div>
           </div>

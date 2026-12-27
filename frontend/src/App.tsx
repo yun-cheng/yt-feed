@@ -2746,7 +2746,7 @@ export default function App() {
 
         {selectedTags.length > 0 && sidebarFilters.tags && (
           <div className="sticky z-10 px-4 py-2 border-b border-shade-27 bg-shade-0d flex items-center gap-2" style={{ top: isMobile ? 0 : topbarHeight }}>
-            <span className="text-xs text-shade-99 font-medium">Filters:</span>
+            <span className="text-xs text-shade-99 font-medium">{t('Filters:')}</span>
             <div className="flex flex-wrap gap-1.5">
               {selectedTags.map((tag) => {
                 const name = tagName(tag)

@@ -24,8 +24,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import app_settings, auth, quota, youtube_api
 from app.database import async_session
 from app.models import Channel, ImportedVideo, User, Video, VideoRating
-from app.ranking import score_video
+from app.ranking import saved_score, score_video
 from app.routers import imported
+from app.statusline import line, part
 
 router = APIRouter(prefix="/likes")
 
@@ -81,7 +82,7 @@ def _serialize(r: VideoRating) -> dict:
         "view_count": r.view_count or 0,
         "like_count": r.like_count or 0,
         "is_short": bool(r.is_short),
-        "score": r.score or 0.0,
+        "score": saved_score(r.score, r.view_count, r.published_at),
         "created_at": r.updated_at.isoformat() if r.updated_at else None,
     }
 
@@ -543,15 +544,15 @@ async def likes_sync_status(
         last_error = err_entry[1]
 
     if not enabled:
-        status_line = "Off"
+        now = {"text": None}  # the switch beside it says so
     elif last_error:
-        status_line = f"Sync issue: {last_error}"
+        now = line(part("Last YouTube sync failed: {error}", error=last_error))
     elif pending_wb:
-        status_line = f"{pending_wb} change{'s' if pending_wb != 1 else ''} waiting for Chrome extension"
+        now = line(part("Likes and dislikes waiting for the Chrome extension: {n}.", n=pending_wb))
     elif synced_at:
-        status_line = f"Synced with YouTube ({liked_count} liked)"
+        now = line(part("In sync with YouTube. Liked videos: {n}.", n=liked_count))
     else:
-        status_line = "Waiting for Chrome extension to sync"
+        now = line(part("Waiting for the Chrome extension to sync."))
 
     return {
         "enabled": enabled,
@@ -560,7 +561,7 @@ async def likes_sync_status(
         "sync_requested": sync_requested,
         "synced_at": synced_at.isoformat() if synced_at else None,
         "last_error": last_error,
-        "status_line": status_line,
+        **now,
     }
 
 

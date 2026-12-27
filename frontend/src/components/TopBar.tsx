@@ -181,7 +181,7 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
         <div className={`flex items-center gap-3 pl-4 flex-shrink-0 ${onContentModeChange ? '' : 'md:hidden'}`}>
           <button
             onClick={onToggleCollapse}
-            className="text-shade-aa hover:text-white transition-colors flex-shrink-0 md:hidden"
+            className="-m-2 p-2 text-shade-aa hover:text-white transition-colors flex-shrink-0 md:hidden"
             aria-label={t('Toggle sidebar')}
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -191,7 +191,7 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
           {onContentModeChange && <ContentModeSwitch mode={contentMode} onChange={onContentModeChange} />}
         </div>
 
-        <div className="flex-1 flex justify-center min-w-0 px-2 md:px-4">
+        <div className="flex-1 flex justify-center min-w-0 pl-2 pr-1 sm:px-2 md:px-4">
           <div
             ref={searchBoxRef}
             onBlur={(e) => {
@@ -217,13 +217,18 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
                       if (!trimmedQuery) inputRef.current?.focus()
                     }}
                     aria-pressed={searchMode === 'feed' && !scoped}
-                    className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
+                    aria-label={t('My Feed')}
+                    className={`px-2.5 py-1.5 sm:py-1 rounded-full transition-colors cursor-pointer ${
                       searchMode === 'feed' && !scoped
                         ? 'bg-white text-black font-medium'
                         : 'text-shade-aa hover:text-white'
                     }`}
                   >
-                    {t('My Feed')}
+                    {/* A phone has no room for the word beside the scope button. */}
+                    <svg className="h-4 w-4 sm:hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
+                    </svg>
+                    <span className="hidden sm:inline">{t('My Feed')}</span>
                   </button>
                   <button
                     type="button"
@@ -233,7 +238,7 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
                     }}
                     aria-pressed={searchMode === 'youtube'}
                     aria-label={t('Search YouTube')}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-full transition-colors cursor-pointer ${
                       searchMode === 'youtube'
                         ? 'bg-white text-black font-medium'
                         : 'text-shade-aa hover:text-white'
@@ -296,7 +301,7 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
                 }}
                 placeholder={searchMode === 'youtube' ? t('Search YouTube') : t('Search')}
                 aria-label={t('Search')}
-                className="flex-1 min-w-0 bg-transparent pl-3.5 pr-2 py-1.5 text-sm text-white placeholder-shade-71 outline-none"
+                className="flex-1 min-w-0 bg-transparent pl-2 sm:pl-3.5 pr-1 sm:pr-2 py-1.5 text-sm text-white placeholder-shade-71 outline-none"
               />
               {onScopeToggle && searchMode === 'feed' && (
                 /* One button, two states — the same words either way, because
@@ -307,20 +312,25 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
                   aria-pressed={scoped}
                   aria-label={t('Search only {scope}', { scope: scopeLabel.replace(/^In /, '') })}
                   title={t('Search only {scope}', { scope: scopeLabel.replace(/^In /, '') })}
-                  className={`flex items-center gap-1 mr-1 pl-1.5 pr-2 py-0.5 rounded-full text-xs transition-colors flex-shrink-0 ${
+                  className={`flex items-center gap-1 mr-1 px-1.5 py-1.5 sm:pr-2 sm:py-0.5 rounded-full text-xs transition-colors flex-shrink-0 ${
                     scoped
                       ? 'bg-white text-black font-medium'
                       : 'bg-shade-27 text-shade-aa hover:text-white hover:bg-shade-3a'
                   }`}
                 >
                   <svg
-                    className={`w-3 h-3 transition-opacity ${scoped ? 'opacity-100' : 'opacity-0'}`}
+                    className={`hidden w-3 h-3 transition-opacity sm:block ${scoped ? 'opacity-100' : 'opacity-0'}`}
                     viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3}
                     aria-hidden="true"
                   >
                     <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                   </svg>
-                  {scopeLabel}
+                  {/* On a phone the words would push the box over the bell: a funnel
+                      instead, lit when the search is confined. */}
+                  <svg className="h-4 w-4 sm:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 5h16l-6 7.5V19l-4-2v-4.5L4 5z" />
+                  </svg>
+                  <span className="hidden sm:inline">{scopeLabel}</span>
                 </button>
               )}
               {searchQuery ? (
@@ -332,14 +342,14 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
                     onSearchChange?.('')
                   }}
                   aria-label={t('Clear search')}
-                  className="px-2 text-shade-aa hover:text-white"
+                  className="px-2.5 py-2 text-shade-aa hover:text-white"
                 >
                   <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
               ) : (
-                <span className="px-3 text-shade-99">
+                <span className="px-2 sm:px-3 text-shade-99">
                   <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 10a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
@@ -401,7 +411,7 @@ export default function TopBar({ variant = 'feed', age, onAgeChange, count, sort
         {/* Right: the bell — on every page, because background work can finish
             while you are on any of them — plus the page's own action, which
             today only the Imported page has. */}
-        <div className="flex items-center gap-1 px-4 flex-shrink-0">
+        <div className="flex items-center gap-1 pl-0 pr-2 sm:px-4 flex-shrink-0">
           {onImport && (
             <button
               onClick={onImport}
