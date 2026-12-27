@@ -144,6 +144,10 @@ def configured() -> tuple[str, str] | None:
 class Status:
     last_ok: float | None = None
     error: str = ""
+    # When it stopped working, while it doesn't (app/problems.py), and whether
+    # that's the server not knowing the key.
+    failing_since: float | None = None
+    refused: bool = False
     pushed: int = 0
     pulled: int = 0
     # What the server said about sharing its owner's AI key with this account,
@@ -154,6 +158,11 @@ class Status:
 
 
 status = Status()
+
+
+def _failed(error: str, *, refused: bool = False) -> None:
+    status.error, status.refused = error, refused
+    status.failing_since = status.failing_since or time.time()
 
 
 def status_text() -> str:
@@ -330,6 +339,35 @@ def snapshot(conn: sqlite3.Connection) -> None:
                 f"WHERE {t.only_sql(table)}{owner_filter} "
                 f"ON CONFLICT (tbl, k) DO NOTHING")
         _set_state(conn, "snapshot", json.dumps(sorted(done | {t.name for t in todo})))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+# Set in the database a backup puts back (app/backup.py), until it's been acted on.
+RESTORED = "restored"
+
+
+def send_restored(conn: sqlite3.Connection) -> None:
+    """After a restore: everything in it counts as changed now, so it wins over
+    what the server has, the deletions since included. What was added since
+    stays, here and on your other Macs, because nothing here speaks against it."""
+    if not _state(conn, RESTORED):
+        return
+    todo = [t for t in TABLES if _columns(conn, t.name)]
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for t in todo:
+            table = f'"{t.name}"'
+            owner_filter = f" AND {table}.user_id = {_OWNER_SQL}" if t.user else ""
+            conn.execute(
+                f"INSERT INTO sync_outbox (tbl, k, changed_at, deleted) "
+                f"SELECT '{t.name}', {_key_sql(t, table)}, {NOW_MS}, 0 FROM {table} "
+                f"WHERE {t.only_sql(table)}{owner_filter} "
+                f"ON CONFLICT (tbl, k) DO UPDATE SET changed_at = excluded.changed_at, deleted = 0")
+        _set_state(conn, "snapshot", json.dumps(sorted(_snapshotted(conn) | {t.name for t in todo})))
+        conn.execute("DELETE FROM sync_state WHERE name = ?", (RESTORED,))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -622,6 +660,7 @@ def sync_now(push_only: bool = False) -> None:
             if _state(conn, "identity") != identity:
                 conn.execute("DELETE FROM sync_state WHERE name IN ('snapshot', 'cursor')")
                 _set_state(conn, "identity", identity)
+            send_restored(conn)
             snapshot(conn)
             with client_for(*cfg) as client:
                 me = client.get("/v1/me")
@@ -635,13 +674,18 @@ def sync_now(push_only: bool = False) -> None:
                     n, more = pull_once(conn, client)
                     status.pulled += n
             status.last_ok, status.error = time.time(), ""
+            status.failing_since, status.refused = None, False
             _scan_new_channels()
         except httpx.HTTPStatusError as e:
-            status.error = ("the server doesn't know this sync key" if e.response.status_code == 401
-                            else f"the server answered {e.response.status_code}")
+            refused = e.response.status_code == 401
+            _failed("the server doesn't know this sync key" if refused
+                    else f"the server answered {e.response.status_code}", refused=refused)
             raise
         except httpx.HTTPError as e:
-            status.error = f"can't reach the server ({type(e).__name__})"
+            _failed(f"can't reach the server ({type(e).__name__})")
+            raise
+        except Exception as e:
+            _failed(str(e)[:200] or type(e).__name__)
             raise
         finally:
             conn.close()
@@ -686,8 +730,8 @@ async def loop() -> None:
             elif was_on:
                 await asyncio.to_thread(turned_off)
         except Exception as e:  # noqa: BLE001 — reported in status; the next tick retries
-            if not status.error:
-                status.error = str(e)[:200]
+            if status.failing_since is None:  # turning it off, or opening the database
+                _failed(str(e)[:200] or type(e).__name__)
             print(f"[sync] {status.error}", flush=True)
         was_on = on
         _wake.clear()

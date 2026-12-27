@@ -169,6 +169,8 @@ export const DYNAMIC_MESSAGES: string[] = [
   'Your account on the sync server, the same on each of your Macs. Whoever has it can read and change everything that syncs, so treat it like a password.',
   'Sync server admin key',
   'For whoever runs the sync server. Adds an Admin page to the sidebar, where you share the server and your AI key with friends by their Google email, each up to a monthly amount. It\'s the ADMIN_KEY secret on the server (sync/README.md).',
+  // Backups (components/SettingsPage.tsx)
+  'Backups',
   // API usage (components/SettingsPage.tsx & components/ApiUsage.tsx)
   'API usage',
   'Feed & video stats',

@@ -929,6 +929,11 @@ components/
                                   (彈幕), and its button and settings on the bar
   DanmakuPhrases.tsx              what the chat is saying together, counted at
                                   the picture's right while it flies
+  ProblemNotice.tsx               the line at the top when sync, scans, backups
+                                  or the backend stop working, with the button
+                                  that mends it; most serious first, and a
+                                  dismissed one is said again a day later
+  Backups.tsx                     the library's backups, in Settings
   Toaster.tsx                     the app's single toast surface: errors, and
                                   the removals you can still take back
   NotificationBell.tsx            the bell in every TopBar: what finished while
@@ -2619,7 +2624,7 @@ Picking anything from the drawer closes it; a filter click inside it does not.
 
 **The top bar is fixed, so a notice rides in it.** Below `md` the bar is
 `fixed` and slides away as you scroll, with `<main>` padded by its measured
-height. A notice above the page — the expired-token banner — would sit under it
+height. A notice above the page (`ProblemNotice`) would sit under it
 there, unseen, and push the page down by its own height. So on a phone it renders
 inside the bar, on the header's ground (its tint is see-through, and the page
 scrolls beneath), and is measured with it; on a desktop it stays above the page.

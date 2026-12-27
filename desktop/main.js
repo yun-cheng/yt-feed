@@ -384,7 +384,11 @@ function wireTab(frame, tab) {
   wc.on('page-title-updated', (_e, title) => { tab.title = title; sendState(owner()); saveSoon() })
   wc.on('did-start-loading', () => { tab.loading = true; sendState(owner()) })
   wc.on('did-stop-loading', () => { tab.loading = false; sendState(owner()) })
-  wc.on('did-navigate', () => { tab.url = wc.getURL(); sendState(owner()); saveSoon() })
+  wc.on('did-navigate', () => { tab.url = wc.getURL(); tab.failedUrl = null; sendState(owner()); saveSoon() })
+  wc.on('did-fail-load', (_e, code, _what, url, isMain) => {
+    if (isMain && code !== -3 && isAppUrl(url)) tab.failedUrl = url // -3: another page was asked for instead
+  })
+  wc.on('render-process-gone', (_e, { reason }) => pageGone(wc, tab, reason))
   wc.on('did-navigate-in-page', () => { tab.url = wc.getURL(); navLog('page now', tab.url); sendState(owner()); saveSoon() })
   wc.on('audio-state-changed', (e) => { tab.audible = !!e.audible; sendState(owner()) })
   // The page's icon: the channel's avatar on a video or channel page, the
@@ -449,6 +453,26 @@ function wireTab(frame, tab) {
   wc.on('will-navigate', keepInside)
   wc.on('will-redirect', keepInside)
   wc.on('context-menu', (_e, params) => showContextMenu(owner(), params, tab))
+}
+
+// Reloads of a page whose process died, before leaving it be.
+const PAGE_RELOADS = 3
+
+/** The page's own process died (out of memory, a crash in the video decoder):
+ *  a blank tab. Load it again, unless it goes on dying. */
+function pageGone(wc, tab, reason) {
+  if (quitting || reason === 'clean-exit' || wc.isDestroyed()) return
+  const now = Date.now()
+  tab.died = [...(tab.died || []).filter((at) => now - at < 5 * 60 * 1000), now]
+  console.error('page process gone:', reason, tab.url)
+  if (tab.died.length <= PAGE_RELOADS) setTimeout(() => { if (!wc.isDestroyed()) wc.reload() }, 300)
+}
+
+/** A page that couldn't load because the backend was away. */
+function retryFailed(tab) {
+  const url = tab.failedUrl
+  tab.failedUrl = null
+  if (url && !tab.view.webContents.isDestroyed()) void tab.view.webContents.loadURL(url).catch(() => {})
 }
 
 /** Seen: a tab opened behind, come to at last, lets its video start. */
@@ -1715,14 +1739,18 @@ async function start() {
     startupAbort = new AbortController()
     running = await services.startAll({
       home: HOME, resources, execPath: process.execPath,
-      openUrl: bridge.url, openToken: bridge.token,
+      openUrl: bridge.url, openToken: bridge.token, version: app.getVersion(),
       signal: startupAbort.signal,
+      // The backend stopped by itself and is back (services.js, keepRunning).
+      // The pages waited, saying so (ProblemNotice); only one that was being
+      // loaded in between has nothing to show.
+      onBackendUp: () => { for (const f of frameList()) for (const t of f.tabs) retryFailed(t) },
+      onBackendGone: (service) => {
+        if (quitting) return
+        for (const f of frameList()) void showStatus('YT Feed keeps stopping.', `Quit it and open it again. If that doesn't help, see ${service.log}`, f)
+      },
     })
     startupAbort = null
-    running.backend.child.on('exit', () => {
-      if (quitting) return
-      for (const f of frameList()) void showStatus('YT Feed stopped unexpectedly.', `See ${running.backend.log}`, f)
-    })
     await claimIfUnclaimed()
     // A new version's first launch: forget the window's cached pages, or it
     // can go on running the old version's page (it did, before the backend

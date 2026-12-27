@@ -112,6 +112,18 @@ def note_success() -> None:
     _last_ok = time.time()
 
 
+def last_ok() -> float | None:
+    return _last_ok
+
+
+def last_error() -> str:
+    return _last_error
+
+
+def bot_checks() -> int:
+    return _bot_checks
+
+
 def opts(**extra: Any) -> dict[str, Any]:
     """The shared floor, plus whatever this call site needs.
 

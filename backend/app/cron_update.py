@@ -259,8 +259,9 @@ async def label_channel_shorts(channel_id: str) -> int:
     return fixed
 
 
-async def run_update():
-    """Main cron task: update all channels and batch-fetch stats."""
+async def run_update() -> int:
+    """Main cron task: update all channels and batch-fetch stats. Returns how
+    many channels it went through."""
     await init_db()
 
     async with async_session() as session:
@@ -417,6 +418,7 @@ async def run_update():
         print(f"  [search] reindexed {counts['videos']} videos, {counts['channels']} channels")
     except Exception as e:
         print(f"  [search] reindex skipped: {e}")
+    return len(channels)
 
 
 if __name__ == "__main__":

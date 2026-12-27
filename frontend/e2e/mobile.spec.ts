@@ -29,12 +29,12 @@ test('the sidebar opens from its button', async ({ page }) => {
 })
 
 test('a notice above the page rides in the top bar, where it can be seen and dismissed', async ({ page }) => {
-  // Said when a YouTube connection has died; the scratch server never had one.
-  await page.route('**/api/youtube-token*', (route) => route.fulfill({ json: { ok: false } }))
+  // The scratch server has nothing wrong with it.
+  await page.route('**/api/problems*', (route) => route.fulfill({ json: { problems: [{ id: 'youtube', since: null, detail: '' }], restored: null } }))
   // Out of the fixed bar, the bar covered it and its height opened a gap
   // above the page instead.
   await page.goto('/')
-  const notice = page.getByText(/YouTube API token is expired/)
+  const notice = page.getByText(/YouTube sign-in has expired/)
   const bar = page.locator('div.fixed.top-0.z-20').first()
   const box = async (l: typeof bar) => (await l.boundingBox())!
   await expect(notice).toBeInViewport()

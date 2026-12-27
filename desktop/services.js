@@ -88,7 +88,7 @@ function writeNodeShim(runDir, execPath) {
   return file
 }
 
-function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodePath = '', openUrl = '', openToken = '' }) {
+function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodePath = '', openUrl = '', openToken = '', version = '' }) {
   const extraPath = ['/opt/homebrew/bin', '/usr/local/bin']  // ffmpeg, for now
   const pathList = [...(base.PATH || '').split(':').filter(Boolean)]
   for (const p of extraPath) if (!pathList.includes(p)) pathList.push(p)
@@ -105,6 +105,8 @@ function backendEnv({ base = process.env, dataDir, spaDir, port, meiliUrl, nodeP
     PYTHONUNBUFFERED: '1',
     // Said in /api/health, so the browser extension opens videos here.
     YTFEED_DESKTOP: '1',
+    // A new one backs the library up before it touches it (backend/app/backup.py).
+    ...(version ? { YTFEED_VERSION: version } : {}),
     ...(nodePath ? { YTDLP_NODE_PATH: nodePath } : {}),
     ...(openUrl ? { YTFEED_DESKTOP_OPEN_URL: openUrl } : {}),
     ...(openToken ? { YTFEED_DESKTOP_OPEN_TOKEN: openToken } : {}),
@@ -128,11 +130,18 @@ function meiliArgs({ dataDir, port }) {
     '--env', 'development', '--no-analytics']
 }
 
-/** The log for one service, with the previous run's kept beside it. */
+// Past runs whose logs are kept. More than one, so the run that crashed is
+// still there after the restart, and after the one that follows an update.
+const OLD_LOGS = 5
+
+/** The log for one service, with the previous runs' kept beside it (.1 is the
+ *  last one). */
 function openLog(logsDir, name) {
   fs.mkdirSync(logsDir, { recursive: true })
   const file = path.join(logsDir, `${name}.log`)
-  try { fs.renameSync(file, `${file}.1`) } catch { /* first run */ }
+  for (let n = OLD_LOGS; n > 0; n--) {
+    try { fs.renameSync(n === 1 ? file : `${file}.${n - 1}`, `${file}.${n}`) } catch { /* not that many yet */ }
+  }
   return { file, fd: fs.openSync(file, 'a') }
 }
 
@@ -284,10 +293,79 @@ async function waitUntilUp(url, { service, ms = 60000, every = 200, fetchImpl = 
     (service ? ` (see ${service.log})` : ''))
 }
 
+// How long to wait before each restart, and the window they're counted in: a
+// service that stops more often than this in ten minutes won't stay up.
+const RESTART_DELAYS = [300, 2000, 5000, 15000, 30000]
+const RESTART_WINDOW_MS = 10 * 60 * 1000
+
+/** Keep a service up: `launch()` starts it again whenever it stops without
+ *  being asked to. `onUp` each time it's back; `onGiveUp` once, when it has
+ *  stopped too often to go on trying.
+ *
+ *  Returns { service, stop }: the one running now, and the way to stop it for
+ *  good, a restart under way included. */
+function keepRunning(first, launch, {
+  onUp = () => {}, onGiveUp = () => {}, delays = RESTART_DELAYS, windowMs = RESTART_WINDOW_MS,
+} = {}) {
+  let service = first
+  let stopped = false
+  let wake = () => {}
+  let restarting = null
+  const stops = []
+
+  const pause = (ms) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    wake = () => { clearTimeout(timer); resolve() }
+  })
+
+  async function restart() {
+    for (;;) {
+      const now = Date.now()
+      while (stops.length && now - stops[0] > windowMs) stops.shift()
+      if (stops.length >= delays.length) { onGiveUp(service); return }
+      stops.push(now)
+      await pause(delays[stops.length - 1])
+      if (stopped) return
+      try {
+        const next = await launch()
+        service = next
+        if (stopped) { await next.stop(); return }
+        watch()
+        onUp(next)
+        return
+      } catch { /* it didn't come up: that counts as another stop */ }
+      if (stopped) return
+    }
+  }
+
+  function watch() {
+    const gone = () => { if (!stopped) restarting = restart().finally(() => { restarting = null }) }
+    if (service.exited) gone()
+    else service.child.once('exit', gone)
+  }
+  watch()
+
+  return {
+    get service() { return service },
+    async stop() {
+      stopped = true
+      wake()
+      // One starting right now isn't `service` yet, but it is running.
+      await Promise.all([service.stop(), restarting && stopAll()])
+      await restarting
+    },
+  }
+}
+
 /** Start both, Meilisearch first so the backend's startup reindex finds it.
  *  Search is optional: without the binary, or if it won't come up, the app
- *  still starts and search returns nothing. */
-async function startAll({ home, resources, env = process.env, execPath = null, openUrl = '', openToken = '', signal = null }) {
+ *  still starts and search returns nothing. Both are started again if they
+ *  stop later (keepRunning); `onBackendUp` and `onBackendGone` say how that
+ *  went for the backend. */
+async function startAll({
+  home, resources, env = process.env, execPath = null, openUrl = '', openToken = '', version = '', signal = null,
+  onBackendUp, onBackendGone,
+}) {
   const dirs = layout(home)
   fs.mkdirSync(dirs.data, { recursive: true })
   const p = ports(env)
@@ -296,13 +374,23 @@ async function startAll({ home, resources, env = process.env, execPath = null, o
 
   if (signal?.aborted) throw new Error('startup canceled')
 
+  // Started again later, a service that doesn't come up is stopped: it would
+  // hold its port against the next try.
+  const again = (launch, url, ms) => async () => {
+    const service = launch()
+    try { await waitUntilUp(url, { service, ms }) } catch (e) { await service.stop(); throw e }
+    return service
+  }
+
+  const launchMeili = () => startService({
+    name: 'meili', command: resources.meili,
+    args: meiliArgs({ dataDir: dirs.data, port: p.meili }),
+    // Meilisearch writes dumps and snapshots into its working directory.
+    cwd: dirs.data, env, dirs, marker: 'meilisearch',
+  })
+  let meili = null
   if (resources.meili) {
-    const meili = startService({
-      name: 'meili', command: resources.meili,
-      args: meiliArgs({ dataDir: dirs.data, port: p.meili }),
-      // Meilisearch writes dumps and snapshots into its working directory.
-      cwd: dirs.data, env, dirs, marker: 'meilisearch',
-    })
+    meili = launchMeili()
     started.push(meili)
     try {
       await waitUntilUp(`${meiliUrl}/health`, { service: meili, ms: 15000, signal })
@@ -320,20 +408,22 @@ async function startAll({ home, resources, env = process.env, execPath = null, o
     throw new Error('startup canceled')
   }
 
-  const backend = startService({
+  const healthUrl = `http://127.0.0.1:${p.app}/api/health`
+  const launchBackend = () => startService({
     name: 'backend', command: resources.python,
     args: backendArgs({ backendDir: resources.backendDir, port: p.app, packaged: resources.packaged }),
     cwd: dirs.data,
     env: backendEnv({
       base: env, dataDir: dirs.data, spaDir: resources.spaDir, port: p.app, meiliUrl,
       nodePath: execPath ? writeNodeShim(dirs.run, execPath) : '',
-      openUrl, openToken,
+      openUrl, openToken, version,
     }),
     dirs, marker: 'uvicorn',
   })
+  const backend = launchBackend()
   started.push(backend)
   try {
-    await waitUntilUp(`http://127.0.0.1:${p.app}/api/health`, { service: backend, ms: 90000, signal })
+    await waitUntilUp(healthUrl, { service: backend, ms: 90000, signal })
   } catch (e) {
     await Promise.all(started.map((s) => s.stop()))
     throw e
@@ -342,14 +432,17 @@ async function startAll({ home, resources, env = process.env, execPath = null, o
     await Promise.all(started.map((s) => s.stop()))
     throw new Error('startup canceled')
   }
+  const kept = [keepRunning(backend, again(launchBackend, healthUrl, 90000), { onUp: onBackendUp, onGiveUp: onBackendGone })]
+  if (meili) kept.push(keepRunning(meili, again(launchMeili, `${meiliUrl}/health`, 15000)))
   return {
-    dirs, ports: p, backend, services: started,
+    dirs, ports: p,
+    get backend() { return kept[0].service },
     url: `http://localhost:${p.app}`,
-    stop: () => Promise.all(started.map((s) => s.stop())),
+    stop: () => Promise.all(kept.map((k) => k.stop())),
   }
 }
 
 module.exports = {
   DEFAULT_PORT, layout, ports, findExecutable, devResources, packagedResources, backendEnv, backendArgs,
-  meiliArgs, writeNodeShim, reapStale, startService, waitUntilUp, startAll, hasActive, stopAll,
+  meiliArgs, writeNodeShim, reapStale, startService, openLog, waitUntilUp, keepRunning, startAll, hasActive, stopAll,
 }

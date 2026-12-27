@@ -203,3 +203,86 @@ test('waiting resolves once the address answers', async () => {
   await s.waitUntilUp('http://x/api/health', { every: 1, fetchImpl })
   assert.equal(calls, 3)
 })
+
+/** A service of the test's own: a child that stops when told to. */
+function fakeService(name = 'svc') {
+  const { EventEmitter } = require('node:events')
+  const svc = { name, child: new EventEmitter(), exited: null, stops: 0 }
+  svc.die = () => { svc.exited = { code: 1 }; svc.child.emit('exit', 1) }
+  svc.stop = async () => { svc.stops++; if (!svc.exited) svc.die() }
+  return svc
+}
+const soon = (ms = 20) => new Promise((r) => setTimeout(r, ms))
+
+test('a service that stops is started again, and again', async () => {
+  const launched = []
+  const up = []
+  const first = fakeService()
+  const kept = s.keepRunning(first, async () => { const n = fakeService(); launched.push(n); return n },
+    { delays: [1, 1, 1], onUp: (n) => up.push(n) })
+  first.die()
+  await soon()
+  assert.equal(kept.service, launched[0])
+  launched[0].die()
+  await soon()
+  assert.equal(launched.length, 2)
+  assert.deepEqual(up, launched)
+  await kept.stop()
+  assert.equal(launched[1].stops, 1)
+  await soon()
+  assert.equal(launched.length, 2, 'stopped for good')
+})
+
+test('one that keeps stopping, or never comes up, is given up on', async () => {
+  let tries = 0
+  let gaveUp = 0
+  const first = fakeService()
+  s.keepRunning(first, async () => { tries++; throw new Error('port taken') },
+    { delays: [1, 1, 1], onGiveUp: () => gaveUp++ })
+  first.die()
+  await soon(60)
+  assert.deepEqual([tries, gaveUp], [3, 1])
+})
+
+test('stops long apart are each a first one', async () => {
+  let gaveUp = 0
+  let now = fakeService()
+  const kept = s.keepRunning(now, async () => (now = fakeService()),
+    { delays: [1, 1], windowMs: 30, onGiveUp: () => gaveUp++ })
+  for (let i = 0; i < 5; i++) { now.die(); await soon(45) }
+  assert.equal(gaveUp, 0)
+  await kept.stop()
+})
+
+test('quitting during a restart starts nothing', async () => {
+  let tries = 0
+  const first = fakeService()
+  const kept = s.keepRunning(first, async () => { tries++; return fakeService() }, { delays: [60000] })
+  first.die()
+  await kept.stop() // at once, not after the minute
+  assert.equal(tries, 0)
+  // And one coming up as the app quits is stopped too.
+  let ready
+  const late = fakeService()
+  const second = fakeService()
+  const other = s.keepRunning(second, () => new Promise((r) => { ready = () => r(late) }), { delays: [1] })
+  second.die()
+  await soon()
+  const stopped = other.stop()
+  ready()
+  await stopped
+  assert.equal(late.stops, 1)
+})
+
+test('the last few runs keep their logs', () => {
+  const home = tmp()
+  const dirs = s.layout(home)
+  for (let i = 1; i <= 8; i++) {
+    const { fd } = s.openLog(dirs.logs, 'demo')
+    fs.writeSync(fd, `run ${i}`)
+    fs.closeSync(fd)
+  }
+  assert.deepEqual(fs.readdirSync(dirs.logs).sort(), ['demo.log', 'demo.log.1', 'demo.log.2', 'demo.log.3', 'demo.log.4', 'demo.log.5'])
+  assert.equal(fs.readFileSync(path.join(dirs.logs, 'demo.log.1'), 'utf8'), 'run 7')
+  assert.equal(fs.readFileSync(path.join(dirs.logs, 'demo.log.5'), 'utf8'), 'run 3')
+})

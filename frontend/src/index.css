@@ -67,6 +67,9 @@
   --color-shade-dd: var(--shade-dd);
   --color-shade-ee: var(--shade-ee);
   --color-shade-f1: var(--shade-f1);
+  --color-tint-notice: var(--tint-notice);
+  --color-tint-notice-line: var(--tint-notice-line);
+  --color-tint-notice-text: var(--tint-notice-text);
   --color-tint-3ea6ff: var(--tint-3ea6ff);
   --color-tint-65b8ff: var(--tint-65b8ff);
   --color-tint-6cbcff: var(--tint-6cbcff);
@@ -131,6 +134,10 @@
   --shade-dd: #ddd;
   --shade-ee: #eee;
   --shade-f1: #f1f1f1;
+  /* Something stopped working: the notice at the top. */
+  --tint-notice: #33270d;
+  --tint-notice-line: #5c4a1c;
+  --tint-notice-text: #fcd34d;
   --tint-3ea6ff: #3ea6ff;
   --tint-65b8ff: #65b8ff;
   --tint-6cbcff: #6cbcff;
@@ -195,6 +202,9 @@
   --shade-dd: #2b2b2b;
   --shade-ee: #1f1f1f;
   --shade-f1: #1a1a1a;
+  --tint-notice: #fff4d6;
+  --tint-notice-line: #ecd08a;
+  --tint-notice-text: #6b4700;
   --tint-3ea6ff: #065fd4;
   --tint-65b8ff: #0b57d0;
   --tint-6cbcff: #0b57d0;

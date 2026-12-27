@@ -188,6 +188,11 @@ everything else works.
 - **Closing the last window** keeps the app in the menu bar, so scans carry on
   and the window comes back at once, as it was. **Quit** stops both services first. A process a
   crashed run left behind is stopped on the next launch (its pid is in `run/`).
+- **A service that stops by itself is started again** (`keepRunning` in
+  `services.js`), waiting longer each time; the pages stay as they were and say
+  they're reconnecting. Five stops in ten minutes and the window says so
+  instead, naming the log. A page whose own process dies is loaded again. This is
+  also how a restored backup goes in: the backend stops, and starts on it.
 - **The player** gets what the extension's player half does in a browser,
   built in (`player.js`): at launch the app makes a small extension of its own
   from `extension/embed.css`, `embed-boost.js` and `embed-quality.js` (one copy of
@@ -222,8 +227,8 @@ everything else works.
 
 | Folder | Holds |
 |---|---|
-| `data/` | the backend's data folder: the database, downloads, keys, the search index |
-| `logs/` | `backend.log` and `meili.log`, with the previous run's beside each as `.1` |
+| `data/` | the backend's data folder: the database, its backups, downloads, keys, the search index |
+| `logs/` | `backend.log` and `meili.log`, each line with its time, and the last five runs' beside each (`.1` is the latest) |
 | `run/` | pid files while it runs, and the player extension made at launch |
 | `browser/` | the windows' own cookies and caches, and the tabs to bring back (`tabs.json`) |
 

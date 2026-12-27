@@ -99,9 +99,7 @@ try {
   await page.getByText('My Feed').first().waitFor()
 
   // A fresh install never connected YouTube; that's not a token gone bad.
-  const token = await page.evaluate(() => fetch('/api/youtube-token').then((r) => r.json()))
-  assert.deepEqual(token, { ok: null, reason: 'not connected' })
-  assert.equal(await page.getByText('Re-authenticate').count(), 0, 'no token banner')
+  assert.deepEqual(await page.evaluate(() => fetch('/api/problems').then((r) => r.json())), { problems: [], restored: null })
 
   const me = await page.evaluate(() => fetch('/api/auth/me').then((r) => r.json()))
   assert.ok(me && me.id, `signed in as the owner: ${JSON.stringify(me)}`)
@@ -115,6 +113,49 @@ try {
   // last-version: which version ran last, so a new one starts on a fresh cache.
   assert.deepEqual(fs.readdirSync(home).sort(), ['browser', 'data', 'last-version', 'logs', 'run'])
   step('the database, logs, pid files and browser profile are all in its own folder')
+
+  // The backend dying is a pause, not the end: it's started again, and the page
+  // carries on where it was.
+  const pid = () => { try { return fs.readFileSync(path.join(home, 'run', 'backend.pid'), 'utf8').trim() } catch { return '' } }
+  const backAfter = async (old) => {
+    const until = Date.now() + 60000
+    while (Date.now() < until) {
+      if (pid() && pid() !== old && await up(`${origin}/api/health`)) return
+      await wait(200)
+    }
+    throw new Error('the backend did not come back')
+  }
+  const died = pid()
+  await page.evaluate(() => { window.stillHere = true })
+  process.kill(Number(died), 'SIGKILL')
+  await backAfter(died)
+  assert.equal(await page.evaluate(() => window.stillHere), true, 'the page was left alone')
+  step('a backend that dies is started again')
+
+  // A backup and back, through the app's own page.
+  const api = (p, body) => page.evaluate(async ([p, body]) => {
+    const r = await fetch(p, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!r.ok) throw new Error(`${p}: ${r.status} ${await r.text()}`)
+    return r.json()
+  }, [p, body])
+  const names = async () => (await api('/api/playlists')).map((l) => l.name)
+  await api('/api/playlists', { name: 'Before' })
+  await page.goto(`${origin}/settings/backups`)
+  await page.getByRole('button', { name: 'Back up now' }).click()
+  await page.getByText('You made it').waitFor()
+  await api('/api/playlists', { name: 'After' })
+  assert.deepEqual((await names()).sort(), ['After', 'Before'])
+  const replaced = pid()
+  await page.evaluate(() => { window.stillHere = true })
+  await page.getByRole('button', { name: 'Restore…' }).click()
+  await page.getByRole('button', { name: 'Restore this backup' }).click()
+  await backAfter(replaced)
+  await page.waitForFunction(() => !window.stillHere, null, { timeout: 30000 })
+  await page.getByText('Before a restore').waitFor()
+  assert.deepEqual(await names(), ['Before'])
+  step('a restore puts the library back, and the page loads again on it')
+  await page.goto(origin)
+  await page.getByText('My Feed').first().waitFor()
 
   const tabs = () => app.evaluate(() => globalThis.ytfeedTabs.windows())
   await app.evaluate(() => globalThis.ytfeedTabs.closeWindow(0))

@@ -9,6 +9,7 @@ import SecretField, { type SecretView } from './SecretField'
 import SyncSignIn from './SyncSignIn'
 import ConnectYouTube from './ConnectYouTube'
 import ApiUsage from './ApiUsage'
+import Backups from './Backups'
 import { SETTINGS_SAVED } from '../lib/syncAdmin'
 import type { PageDefaultOverrides } from '../lib/pageDefaults'
 import { setCaptionDefaults } from '../lib/captionDefaults'
@@ -74,7 +75,7 @@ export const SETTINGS_NAVIGATED = 'ytfeed:settings-navigated'
 
 const sectionFromPath = () => window.location.pathname.match(/^\/settings\/([a-z-]+)/)?.[1] ?? ''
 
-type Section = { id: string; title: string; groups: string[]; people?: boolean; extension?: boolean; youtube?: boolean; usage?: boolean }
+type Section = { id: string; title: string; groups: string[]; people?: boolean; extension?: boolean; youtube?: boolean; usage?: boolean; backups?: boolean }
 
 // The order of the first layer: your own preferences, then what's the owner's.
 const ORDER = ['Appearance', 'Language', 'Player', 'Pages', 'Library', 'Sync', 'Services']
@@ -94,6 +95,7 @@ function sectionsFor(groups: string[], owner: boolean): Section[] {
     youtube: g === 'Sync',
   }))
   if (owner) {
+    list.push({ id: 'backups', title: 'Backups', groups: [], backups: true })
     list.push({ id: 'api-usage', title: 'API usage', groups: [], usage: true })
     list.push({ id: 'people', title: 'People', groups: [], people: true })
   }
@@ -299,6 +301,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
           {sections.map((sec) => {
             const labels = data.settings.filter((s) => sec.groups.includes(s.group)).map((s) => t(s.label))
             if (sec.extension) labels.push(t('Your API key'))
+            if (sec.backups) labels.push(t('Daily copies of your library, and going back to one'))
             if (sec.usage) labels.push(t('YouTube Data API'), t('AI (OpenRouter)'))
             return (
               <button
@@ -436,6 +439,7 @@ export default function SettingsPage({ onPageDefaultsChange }: PageProps = {}) {
       )}
 
       {section.usage && <ApiUsage />}
+      {section.backups && <Backups />}
       {section.people && <People bare />}
       {section.extension && <ExtensionKey />}
       {section.youtube && <ConnectYouTube heading />}

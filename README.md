@@ -243,8 +243,10 @@ before the app will start. The matching `.env` variables still work as
 bootstrap defaults if you prefer files — see [`.env.example`](.env.example).
 
 One volume holds everything the app writes: the database, downloads,
-thumbnails, the OAuth token and the generated session key. Backing that up is
-the whole backup story.
+thumbnails, the OAuth token and the generated session key. The app copies the
+database into `backups/` in there every day, and Settings → Backups goes back to
+one. Those copies guard against a bad update or a mistake; copy the volume
+somewhere else to guard against losing the disk.
 
 **On a public address, set `PUBLIC_URL`.** It marks the session cookie `Secure`
 (on plain http a `Secure` cookie is never stored, so sign-in appears to do

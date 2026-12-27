@@ -15,11 +15,12 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from starlette.middleware.sessions import SessionMiddleware
 
-from app import bootstrap, users
+from app import backup, bootstrap, logstamp, problems, users, ytdl
 from app.config import settings
 from app.database import async_session, init_db
 from app.models import User
 from app.routers import feed, channels, subscriptions, downloads, hidden, imported, history, local, bookmarks, people, ask, summaries, notifications, presets, prefs, notes, dictionary, chat
+from app.routers import backups as backups_router
 from app.routers import search as search_router
 from app.routers import settings as settings_router
 from app.routers import setup as setup_router
@@ -46,6 +47,9 @@ RESYNC_INTERVAL_SECONDS = int(os.environ.get("RESYNC_INTERVAL_SECONDS", 24 * 60 
 RESYNC_STARTUP_DELAY_SECONDS = int(os.environ.get("RESYNC_STARTUP_DELAY_SECONDS", 5 * 60))
 # Backoff after a resync that couldn't run (dead token, YouTube hiccup).
 RESYNC_RETRY_SECONDS = int(os.environ.get("RESYNC_RETRY_SECONDS", 60 * 60))
+# Whether the day's backup is due is asked this often (app/backup.py).
+BACKUP_CHECK_SECONDS = int(os.environ.get("BACKUP_CHECK_SECONDS", 30 * 60))
+BACKUP_STARTUP_DELAY_SECONDS = int(os.environ.get("BACKUP_STARTUP_DELAY_SECONDS", 3 * 60))
 # Most channels the unattended job will delete in one go before refusing to.
 RESYNC_MAX_PRUNE = int(os.environ.get("RESYNC_MAX_PRUNE", 5))
 
@@ -53,6 +57,8 @@ RESYNC_MAX_PRUNE = int(os.environ.get("RESYNC_MAX_PRUNE", 5))
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print(bootstrap.data_dir_note(), flush=True)
+    # Before anything has the database open (see backup.py).
+    await asyncio.to_thread(backup.at_startup)
     await init_db()
     # After the schema exists, because it asks the database whether anybody owns
     # this deployment yet. Nothing else waits on it.
@@ -69,6 +75,7 @@ async def lifespan(app: FastAPI):
     # manual /api/refresh) are skipped rather than piling up.
     scheduler = asyncio.create_task(_scheduler_loop())
     resyncer = asyncio.create_task(_resync_loop())
+    backups = asyncio.create_task(_backup_loop())
     # Sync with your other Macs, when it's set up (app/sync.py).
     from app import sync
     sync.on_new_channels = _start_refresh_thread
@@ -76,7 +83,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        for task in (scheduler, resyncer, syncer):
+        for task in (scheduler, resyncer, backups, syncer):
             task.cancel()
             try:
                 await task
@@ -96,6 +103,17 @@ async def _scheduler_loop():
     while True:
         _start_refresh_thread()
         await asyncio.sleep(SCAN_INTERVAL_SECONDS)
+
+
+async def _backup_loop():
+    await asyncio.sleep(BACKUP_STARTUP_DELAY_SECONDS)
+    while True:
+        try:
+            if await asyncio.to_thread(backup.due):
+                await asyncio.to_thread(backup.create, "daily")
+        except Exception as e:  # noqa: BLE001 — shown as a problem; tried again next time round
+            print(f"[backup] {e}", flush=True)
+        await asyncio.sleep(BACKUP_CHECK_SECONDS)
 
 
 def _seconds_until_due(last: datetime | None) -> float:
@@ -227,6 +245,10 @@ async def _run_resync(user_id: int, out: dict | None = None) -> bool:
         _refreshing = False
 
 
+# The Mac app's log is a plain file, so its lines say when (Docker's do already).
+if settings.ytfeed_desktop:
+    logstamp.install()
+
 app = FastAPI(title="Personal YouTube Feed", lifespan=lifespan)
 
 # The data directory has to be usable before anything serves, and the session
@@ -277,6 +299,7 @@ app.add_middleware(
 
 app.include_router(people.router, prefix="/api")
 app.include_router(sync_router.router, prefix="/api")
+app.include_router(backups_router.router, prefix="/api")
 app.include_router(feed.router, prefix="/api")
 app.include_router(channels.router, prefix="/api")
 app.include_router(downloads.router, prefix="/api")
@@ -345,22 +368,16 @@ async def desktop_open(req: DesktopOpenRequest):
     return {"opened": True}
 
 
-@app.get("/api/youtube-token")
-async def youtube_token_status(force: bool = False):
-    """Token health for the stats API — the UI warns you to re-auth when it's dead."""
-    from app.youtube_api import youtube_credentials_status
-    return youtube_credentials_status(force=force)
-
-
 @app.get("/api/youtube/extraction-status")
 async def extraction_status():
     """Whether yt-dlp is getting through, in a sentence.
 
-    A different question from `/api/youtube-token` above, which is about the OAuth
-    token and the Data API. This one is about scraping youtube.com, which is what
-    the scan, captions, previews and downloads all go through — and which is what
-    a hosted deployment gets refused for. Rendered as the live status line under
-    the YouTube cookies setting, hence the `text` key (see `app_settings.Spec`).
+    A different question from whether the YouTube sign-in works (problems.py),
+    which is about the OAuth token and the Data API. This one is about scraping
+    youtube.com, which is what the scan, captions, previews and downloads all go
+    through — and which is what a hosted deployment gets refused for. Rendered as
+    the live status line under the YouTube cookies setting, hence the `text` key
+    (see `app_settings.Spec`).
     """
     from app import ytdl
     return ytdl.status()
@@ -397,7 +414,14 @@ def _start_refresh_thread() -> bool:
 
 async def _do_refresh():
     from app.cron_update import run_update
-    await run_update()
+
+    started, bot_checks = time.time(), ytdl.bot_checks()
+    try:
+        channels = await run_update()
+    except Exception as e:
+        problems.scan_failed(started, str(e) or type(e).__name__)
+        raise
+    problems.scan_finished(started, channels, bot_checks)
 
 
 @app.post("/api/refresh")

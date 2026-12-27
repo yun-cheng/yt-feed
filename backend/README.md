@@ -63,6 +63,9 @@ app/
                    session key, the setup token (see "Deploying it")
   runtime_config.py  keys as the code reads them: stored value, else .env
   ytdl.py          the shared yt-dlp options (cookies, proxy) + extraction health
+  backup.py        daily copies of the library, and putting one back at startup
+  problems.py      what has stopped working, for the notice at the top of the app
+  logstamp.py      the time on every line of the Mac app's log
   database.py      Async engine + session factory, schema create, tiny migrations
   models.py        SQLAlchemy tables (see "Data model")
 
@@ -2281,6 +2284,44 @@ runs unattended every 15 minutes across every channel, so "the last scan worked"
 says something about the deployment, where "a hover preview worked" is one video
 one person pointed at.
 
+### What has stopped working (`problems.py`)
+
+The scan, sync and the backups run unattended and retry by themselves, so a
+failure used to reach only the log. `GET /api/problems` lists the ones that
+last, for the owner, with since when; the page words them and offers the fix
+(`ProblemNotice.tsx`).
+
+| id | when |
+|---|---|
+| `library` / `backup` | the last backup failed: the library is damaged / anything else |
+| `recovered` | a damaged library was put back from a backup at startup |
+| `sync_key` | the sync server refuses the key: said at once |
+| `sync` | sync has failed for five minutes |
+| `scan_blocked` / `scan` | two scans in a row got nothing through: a bot check / anything else |
+| `youtube` | the YouTube sign-in has expired |
+| `subscriptions` | with sync on and no YouTube sign-in here: subscriptions brought in over two weeks ago |
+
+### Backups (`backup.py`)
+
+One zip per copy in `$DATA_DIR/backups/`: the database, taken with SQLite's
+backup call and `quick_check`ed, and `categories.yaml`. A day's copy is made when
+the newest is 24 hours old; the Mac app also makes one before a new version first
+opens the library (`YTFEED_VERSION`), and Settings makes one on request. Kept:
+seven daily ones, then one a week for a month, three from before updates, three
+from before restores, five made by hand.
+
+**A restore goes in at the next start**, before anything opens the database:
+`restore()` unpacks and checks the copy, `at_startup()` swaps it in. The library
+that was there is saved as a backup first. The keys (`app_settings`) stay today's.
+The Mac app restarts its backend by itself; on a server, restart it to finish.
+
+**With sync on**, a restore marks every synced row as changed now
+(`sync.send_restored`), so it wins over the server, deletions made since
+included, and your other Macs follow. Rows added since come back from the server.
+
+**A library that can't be opened at all** is put back from the newest good copy
+at startup, and the damaged file is kept beside it as `youtube_feed.db.damaged-…`.
+
 ---
 
 ## Concurrency notes (the non-obvious bits)
@@ -2442,6 +2483,9 @@ offending process frees them instantly (16,350 → 4). `lsof -nP -iTCP
 | POST | `/api/refresh` | manually trigger a scan (normally the scheduler handles it) |
 | GET | `/api/refresh/status` | `{running: bool}` |
 | GET | `/api/health` | liveness |
+| GET | `/api/problems` | what has stopped working, for the owner (`?fresh=1` asks about the YouTube sign-in again) |
+| GET / POST | `/api/backups` | the library's backups / make one now |
+| POST | `/api/backups/restore` | go back to one (`{name}`), at the next start |
 
 Interactive docs at `http://localhost:8000/docs` when the server is running.
 
@@ -2503,6 +2547,7 @@ no per-test decorator). What's covered:
 | `test_subscription_resync.py` | the prune's refusals — the one endpoint that deletes what you never named. An empty live list refused rather than obeyed (a 200 with nothing in it reads as "you subscribe to nothing", and the prune would take every channel and every video with it), expired auth refused the same way, a hand-added channel exempt because it will never be in the live list — and still hand-added after two resyncs with the metadata refresh running for real, while one YouTube starts listing becomes a subscription and goes when it's dropped — the dry run reporting the damage without doing any of it — and, so the tests above can't pass by the prune having simply stopped working, a dropped subscription still going with its videos |
 | `test_youtube_parsing.py` | the pure transforms on the ingest boundary, where a wrong answer is stored as fact rather than raised: ISO 8601 durations including the **day** component (`P1DT2H` — anything past 24 hours, which a time-only pattern read as zero and so filed under "under 5 minutes"), unparseable input costing one video its length instead of the batch, the thumbnail ladder, telling a spent quota from a dead token across a 403, and a yt-dlp entry with no date reading as now rather than 1970 |
 | `test_api_contract.py` | that every `/api/…` the frontend calls is a route this app serves. The two suites meet nowhere — the frontend stubs `fetch`, so it answers whatever URL it's handed — and a renamed route leaves both green while the feature is dead in the browser. Reads the call sites out of `frontend/src` and resolves each against the real route table |
+| `test_backup.py` | backups and problems: a copy holds what was still in the WAL, a damaged library is never kept as one, what's pruned, a restore whole or finished at the next start, a restore winning over later deletions on two synced Macs, and when each problem is said |
 | `test_bootstrap.py` | the first boot on an empty volume: the directories made, a session key generated (and stable across restarts, and different between two deployments, and left alone when one is configured), the setup token written and read back — and that `SKIP_CONFIG_ADOPTION` stops a test run inheriting the developer's live OAuth token, which is not hypothetical: the guard it replaced inferred wrong and a suite ran against real credentials |
 | `test_setup.py` | claiming a deployment nobody owns, which is mostly refusals: a stranger can't configure an unclaimed one (before this, an empty database meant nobody was signed in and nobody was turned away), a wrong token is refused, a claimed one asks you to sign in instead, and the second claim is a 409 — the token stays on disk, but the window it opens shuts the first time anybody walks through it |
 | `test_settings_secrets.py` | that a key never comes back out of the API it went in through, for every secret and not just the one; the tail-shaped hint; a stored value beating `.env` while an emptied field *removes* the row so the environment shows through again rather than the feature going quiet; a trailing newline stripped but a newline in the middle of a one-line credential refused; and the cookie jar reaching disk as a file yt-dlp can be handed |

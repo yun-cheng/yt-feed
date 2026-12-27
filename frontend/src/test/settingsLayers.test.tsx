@@ -35,6 +35,7 @@ describe('settings, in layers', () => {
     const rows = screen.getAllByRole('button').map((b) => b.textContent)
     expect(rows.map((r) => r!.replace(/›$/, ''))).toEqual([
       'AppearanceTheme', 'LanguageApp language', 'SyncSync server', 'ServicesOpenRouter API key',
+      'BackupsDaily copies of your library, and going back to one',
       'API usageYouTube Data API · AI (OpenRouter)', 'People',
     ])
     // Nothing from inside a section is on the list itself.
